@@ -1,0 +1,11 @@
+{{- if .Values.config.create }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "gitsize.fullname" . }}-config
+  labels:
+    {{- include "gitsize.labels" . | nindent 4 }}
+data:
+  .gitsize.yaml: |
+{{ .Values.config.data | indent 4 }}
+{{- end }}

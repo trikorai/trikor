@@ -1,0 +1,25 @@
+{
+  "provider": "aws",
+  "region": "us-east-1",
+  "asOf": "2026-12-01",
+  "note": "APPROXIMATE on-demand Linux list prices per vCPU-hour and GiB-hour by instance family, derived by splitting typical instance prices (e.g. m5.large ~$0.096/h) with the GCP cpu:memory ratio. Verify against the AWS pricing page before relying on them. Only a few common families are listed; unknown families fall back to the default.",
+  "default": "m5",
+  "spotDiscount": 0.65,
+  "families": {
+    "m5":   { "cpuCoreHour": 0.0316, "memGiBHour": 0.0042 },
+    "m5a":  { "cpuCoreHour": 0.0286, "memGiBHour": 0.0038 },
+    "m6i":  { "cpuCoreHour": 0.0316, "memGiBHour": 0.0042 },
+    "m6a":  { "cpuCoreHour": 0.0284, "memGiBHour": 0.0038 },
+    "m7i":  { "cpuCoreHour": 0.0335, "memGiBHour": 0.0044 },
+    "m6g":  { "cpuCoreHour": 0.0253, "memGiBHour": 0.0034 },
+    "m7g":  { "cpuCoreHour": 0.0267, "memGiBHour": 0.0036 },
+    "c5":   { "cpuCoreHour": 0.0335, "memGiBHour": 0.0045 },
+    "c6i":  { "cpuCoreHour": 0.0335, "memGiBHour": 0.0045 },
+    "c6g":  { "cpuCoreHour": 0.0272, "memGiBHour": 0.0036 },
+    "r5":   { "cpuCoreHour": 0.0316, "memGiBHour": 0.0039 },
+    "r6i":  { "cpuCoreHour": 0.0316, "memGiBHour": 0.0039 },
+    "t3":   { "cpuCoreHour": 0.0246, "memGiBHour": 0.0042 },
+    "t3a":  { "cpuCoreHour": 0.0222, "memGiBHour": 0.0038 },
+    "t4g":  { "cpuCoreHour": 0.0204, "memGiBHour": 0.0034 }
+  }
+}

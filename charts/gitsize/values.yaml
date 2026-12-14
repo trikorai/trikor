@@ -1,0 +1,56 @@
+image:
+  repository: ghcr.io/gitsize/gitsize
+  tag: "" # default: Chart.appVersion
+  pullPolicy: IfNotPresent
+
+# CronJob schedule (UTC). Default: Mondays 09:00.
+schedule: "0 9 * * 1"
+
+# Required: kube context is not used in-cluster; the CronJob talks to the local API.
+# Pass the GitOps repo and Prometheus URL via args / env.
+args:
+  - pr
+  - --create-pr
+  - --confidence=medium
+
+# Set via Secret (never commit tokens).
+envFromSecret: gitsize-secrets # keys: GITHUB_TOKEN or GITLAB_TOKEN, optional ANTHROPIC_API_KEY
+
+config:
+  # Mounted as /etc/gitsize/.gitsize.yaml
+  create: true
+  data: |
+    prometheus:
+      url: http://prometheus-server.monitoring.svc:80
+    window: 14d
+    namespaces:
+      exclude: [kube-system, kube-public, kube-node-lease]
+    kube:
+      # Widen beyond kind-gitsize for in-cluster CronJob use.
+      allowedContexts: [in-cluster]
+    git:
+      provider: github
+      repo: github.com/example/gitops
+      batch: per-file
+    explain:
+      enabled: false
+      redact: true
+
+serviceAccount:
+  create: true
+  name: gitsize
+
+rbac:
+  create: true
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

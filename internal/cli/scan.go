@@ -1,0 +1,272 @@
+package cli
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"fmt"
+	"io"
+	"slices"
+	"text/tabwriter"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/gitsize/gitsize/internal/collector/kube"
+	"github.com/gitsize/gitsize/internal/config"
+	"github.com/gitsize/gitsize/internal/domain"
+	"github.com/gitsize/gitsize/internal/recommender"
+)
+
+// usageConcurrency bounds parallel Prometheus calls (one worker per slot).
+const usageConcurrency = 8
+
+// Inventory lists cluster workloads and nodes. Implemented by kube.Inventory.
+type Inventory interface {
+	ListWorkloads(ctx context.Context, f kube.Filter) ([]domain.Workload, error)
+	ListNodes(ctx context.Context) ([]kube.Node, error)
+	NodesForWorkloads(ctx context.Context, ws []domain.Workload) (map[domain.WorkloadRef][]kube.Node, error)
+}
+
+// InventoryFactory builds an Inventory for an explicit kubeconfig + context + allowlist. Wired in main.go.
+type InventoryFactory func(kubeconfigPath, kubeContext string, allowed []string) (Inventory, error)
+
+// MetricsSource returns usage for one container. Implemented by prom.Source.
+type MetricsSource interface {
+	Usage(ctx context.Context, w domain.WorkloadRef, container string, window time.Duration) (domain.UsageStats, error)
+}
+
+// MetricsFactory builds a MetricsSource for a Prometheus URL. Wired in main.go.
+type MetricsFactory func(promURL string) MetricsSource
+
+// RatesFunc blends node prices into $/core-hour and $/GiB-hour; unknown lists unpriced instance types.
+type RatesFunc func(nodes []kube.Node) (cpuCoreHour, memGiBHour float64, unknown []string, err error)
+
+type scanFlags struct {
+	kubeconfig, kubeContext, selector, promURL, window string
+	namespaces                                         []string
+}
+
+func newScanCommand(deps Deps) *cobra.Command {
+	fl := &scanFlags{}
+	cmd := &cobra.Command{
+		Use:   "scan",
+		Short: "Show workloads, usage, and idle cost (usage needs --prometheus)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runScan(cmd, deps, fl)
+		},
+	}
+	addClusterFlags(cmd, fl)
+	return cmd
+}
+
+// addClusterFlags registers the flags shared by scan and recommend.
+func addClusterFlags(cmd *cobra.Command, fl *scanFlags) {
+	f := cmd.Flags()
+	f.StringVar(&fl.kubeContext, "context", "", "kube context to use (required; current-context is never used)")
+	f.StringVar(&fl.kubeconfig, "kubeconfig", "", "path to kubeconfig (default: $KUBECONFIG or ~/.kube/config)")
+	f.StringSliceVarP(&fl.namespaces, "namespace", "n", nil, "namespaces to scan (default: all, minus config excludes)")
+	f.StringVarP(&fl.selector, "selector", "l", "", "label selector, e.g. team=payments")
+	f.StringVar(&fl.promURL, "prometheus", "", "Prometheus URL (default: prometheus.url from config); enables usage + cost")
+	f.StringVar(&fl.window, "window", "", "usage window, e.g. 14d (default: window from config)")
+}
+
+// clusterData is everything scan and recommend read from the cluster and Prometheus.
+type clusterData struct {
+	cfg              config.Config
+	window           time.Duration
+	workloads        []domain.Workload
+	rows             []usageRow // nil when Prometheus is not configured
+	cpuRate, memRate float64
+	unknownTypes     []string
+	// ratesByRef is per-workload blend from the nodes its pods run on (§7); missing → cluster blend.
+	ratesByRef map[domain.WorkloadRef]recommender.Rates
+}
+
+// ratesFor returns per-workload rates when known, otherwise the cluster-wide blend.
+func (d *clusterData) ratesFor(ref domain.WorkloadRef) (cpuCoreHour, memGiBHour float64) {
+	if d.ratesByRef != nil {
+		if r, ok := d.ratesByRef[ref]; ok {
+			return r.CPUCoreHour, r.MemGiBHour
+		}
+	}
+	return d.cpuRate, d.memRate
+}
+
+// gather loads config, lists workloads, and (when a Prometheus URL is known) usage and prices.
+func gather(cmd *cobra.Command, deps Deps, fl *scanFlags) (*clusterData, error) {
+	path, err := cmd.Flags().GetString("config")
+	if err != nil {
+		return nil, fmt.Errorf("read --config flag: %w", err)
+	}
+	return gatherCtx(cmd.Context(), deps, fl, path, cmd.Flags().Changed("config"))
+}
+
+// gatherCtx is gather without cobra, so the MCP server can call it once per tool call.
+func gatherCtx(ctx context.Context, deps Deps, fl *scanFlags, configPath string, configMustExist bool) (*clusterData, error) {
+	cfg, err := config.LoadFile(configPath, configMustExist)
+	if err != nil {
+		return nil, err
+	}
+	d := &clusterData{cfg: cfg, window: time.Duration(cfg.Window)}
+	if fl.window != "" {
+		if d.window, err = config.ParseDuration(fl.window); err != nil {
+			return nil, fmt.Errorf("--window: %w", err)
+		}
+	}
+	promURL := cmp.Or(fl.promURL, cfg.Prometheus.URL)
+
+	// An explicit -n wins over config excludes (you asked for that namespace).
+	filter := kube.Filter{Namespaces: fl.namespaces, LabelSelector: fl.selector}
+	if len(fl.namespaces) == 0 {
+		filter.Namespaces = cfg.Namespaces.Include
+		filter.ExcludeNamespaces = cfg.Namespaces.Exclude
+	}
+
+	inv, err := deps.NewInventory(fl.kubeconfig, fl.kubeContext, cfg.Kube.AllowedContexts)
+	if err != nil {
+		return nil, err
+	}
+	if d.workloads, err = inv.ListWorkloads(ctx, filter); err != nil {
+		return nil, fmt.Errorf("list workloads in %s: %w", fl.kubeContext, err)
+	}
+	if promURL == "" {
+		return d, nil
+	}
+
+	nodes, err := inv.ListNodes(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list nodes in %s: %w", fl.kubeContext, err)
+	}
+	if d.cpuRate, d.memRate, d.unknownTypes, err = deps.Rates(nodes); err != nil {
+		return nil, fmt.Errorf("pricing: %w", err)
+	}
+	if byRef, err := inv.NodesForWorkloads(ctx, d.workloads); err != nil {
+		return nil, fmt.Errorf("nodes for workloads: %w", err)
+	} else if len(byRef) > 0 {
+		d.ratesByRef = map[domain.WorkloadRef]recommender.Rates{}
+		for ref, wn := range byRef {
+			cpu, mem, unk, err := deps.Rates(wn)
+			if err != nil {
+				return nil, fmt.Errorf("pricing %s: %w", ref, err)
+			}
+			d.ratesByRef[ref] = recommender.Rates{CPUCoreHour: cpu, MemGiBHour: mem}
+			d.unknownTypes = append(d.unknownTypes, unk...)
+		}
+	}
+	if d.rows, err = collectUsage(ctx, deps.NewMetrics(promURL), d.workloads, d.window); err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+func runScan(cmd *cobra.Command, deps Deps, fl *scanFlags) error {
+	d, err := gather(cmd, deps, fl)
+	if err != nil {
+		return err
+	}
+	out := cmd.OutOrStdout()
+	if d.rows == nil {
+		return printWorkloads(out, d.workloads)
+	}
+	rows := d.rows
+	for i := range rows {
+		r := &rows[i]
+		cpu, mem := d.ratesFor(r.workload.Ref)
+		r.idle = recommender.IdleMonthlyCost(r.container.Current, r.usage, r.workload.Replicas, cpu, mem)
+	}
+	slices.SortStableFunc(rows, func(a, b usageRow) int { return cmp.Compare(b.idle, a.idle) })
+	return printUsage(out, rows, d.window, d.cpuRate, d.memRate, d.unknownTypes)
+}
+
+type usageRow struct {
+	workload  domain.Workload
+	container domain.Container
+	usage     domain.UsageStats
+	idle      float64
+}
+
+// collectUsage fetches usage for every container with a fixed pool of workers.
+// The first error cancels the rest.
+func collectUsage(ctx context.Context, src MetricsSource, ws []domain.Workload, window time.Duration) ([]usageRow, error) {
+	rows := []usageRow{} // non-nil even when empty: nil means "no Prometheus" to callers
+	for _, w := range ws {
+		for _, c := range w.Containers {
+			rows = append(rows, usageRow{workload: w, container: c})
+		}
+	}
+	err := forEachLimit(ctx, len(rows), usageConcurrency, func(ctx context.Context, i int) error {
+		u, err := src.Usage(ctx, rows[i].workload.Ref, rows[i].container.Name, window)
+		rows[i].usage = u // each worker writes only its own index: no data race
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("collect usage: %w", err)
+	}
+	return rows, nil
+}
+
+func printUsage(out io.Writer, rows []usageRow, window time.Duration, cpuRate, memRate float64, unknown []string) error {
+	var buf bytes.Buffer
+	tw := tabwriter.NewWriter(&buf, 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintln(tw, "NAMESPACE\tKIND\tNAME\tREPLICAS\tCONTAINER\tCPU REQ\tCPU P95\tMEM REQ\tMEM MAX\tCOVERAGE\tIDLE $/MO")
+	var total float64
+	for _, r := range rows {
+		total += r.idle
+		cur := r.container.Current
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\t%s\t%.0f%%\t%.2f\n",
+			r.workload.Ref.Namespace, r.workload.Ref.Kind, r.workload.Ref.Name, r.workload.Replicas, r.container.Name,
+			milli(cur.CPURequestMilli), milli(r.usage.CPUP95Milli), mib(cur.MemRequestBytes), mib(r.usage.MemMaxBytes),
+			r.usage.DataCoverage*100, r.idle)
+	}
+	_ = tw.Flush()
+	_, _ = fmt.Fprintf(&buf, "\nTotal idle: $%.2f/month over %d containers (window %s; $%.6f/core-h, $%.6f/GiB-h)\n",
+		total, len(rows), config.Duration(window), cpuRate, memRate)
+	if len(unknown) > 0 {
+		_, _ = fmt.Fprintf(&buf, "Note: unpriced instance types %q were priced at the default family.\n", unknown)
+	}
+	if _, err := out.Write(buf.Bytes()); err != nil {
+		return fmt.Errorf("write table: %w", err)
+	}
+	return nil
+}
+
+// printWorkloads renders into a buffer (writes to a bytes.Buffer cannot fail),
+// then writes once so there is a single error to check.
+func printWorkloads(out io.Writer, ws []domain.Workload) error {
+	var buf bytes.Buffer
+	tw := tabwriter.NewWriter(&buf, 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintln(tw, "NAMESPACE\tKIND\tNAME\tREPLICAS\tCONTAINER\tCPU REQ\tCPU LIM\tMEM REQ\tMEM LIM\tHPA")
+	for _, w := range ws {
+		hpa := "-"
+		if w.HPA.Enabled {
+			hpa = fmt.Sprintf("%d-%d", w.HPA.MinReplicas, w.HPA.MaxReplicas)
+		}
+		for _, c := range w.Containers {
+			r := c.Current
+			_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\t%s\t%s\n",
+				w.Ref.Namespace, w.Ref.Kind, w.Ref.Name, w.Replicas, c.Name,
+				milli(r.CPURequestMilli), milli(r.CPULimitMilli), mib(r.MemRequestBytes), mib(r.MemLimitBytes), hpa)
+		}
+	}
+	_ = tw.Flush()
+	if _, err := out.Write(buf.Bytes()); err != nil {
+		return fmt.Errorf("write table: %w", err)
+	}
+	return nil
+}
+
+func milli(v int64) string {
+	if v == 0 {
+		return "-"
+	}
+	return fmt.Sprintf("%dm", v)
+}
+
+func mib(v int64) string {
+	if v == 0 {
+		return "-"
+	}
+	return fmt.Sprintf("%dMi", v/(1<<20))
+}

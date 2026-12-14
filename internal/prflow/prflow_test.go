@@ -1,0 +1,269 @@
+package prflow
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gitsize/gitsize/internal/domain"
+	"github.com/gitsize/gitsize/internal/testutil"
+)
+
+func ref(name string) domain.WorkloadRef {
+	return domain.WorkloadRef{Cluster: "kind-gitsize", Namespace: "shop", Kind: domain.Deployment, Name: name}
+}
+
+func rec(name string, saving float64, conf domain.Confidence) domain.Recommendation {
+	return domain.Recommendation{
+		Workload: ref(name), MonthlySavings: saving, Confidence: conf,
+		Containers: []domain.ContainerRec{{
+			Container: "api",
+			Current:   domain.Resources{CPURequestMilli: 1000, MemRequestBytes: 2 << 30, MemLimitBytes: 2 << 30},
+			Proposed:  domain.Resources{CPURequestMilli: 500, MemRequestBytes: 1232 << 20, MemLimitBytes: 1232 << 20},
+			Usage:     domain.UsageStats{Window: 14 * 24 * time.Hour, CPUP95Milli: 200, MemMaxBytes: 1 << 30},
+			Reasons:   []string{"cpu: p95 200m, +15% headroom → 230m (was 1000m)", "cpu request: capped at -50% per PR → 500m (target 230m in a later PR)"},
+		}},
+	}
+}
+
+// mapLocator returns a fixed location per workload name; "boom" errors, "lost" is not found.
+type mapLocator map[string]string
+
+func (m mapLocator) Locate(_ context.Context, w domain.Workload) (*domain.SourceLocation, error) {
+	if w.Ref.Name == "boom" {
+		return nil, errors.New("argocd app x: remote chart unsupported")
+	}
+	f, ok := m[w.Ref.Name]
+	if !ok {
+		return nil, nil
+	}
+	return &domain.SourceLocation{FilePath: f, Format: domain.Manifest, Strategy: "search"}, nil
+}
+
+func TestPlan(t *testing.T) {
+	names := []string{"checkout", "cart", "boom", "lost", "ghost"}
+	var ws []domain.Workload
+	var recs []domain.Recommendation
+	for _, n := range names {
+		if n != "ghost" {
+			ws = append(ws, domain.Workload{Ref: ref(n)})
+		}
+		recs = append(recs, rec(n, 10, domain.High))
+	}
+	groups, skips := Plan(context.Background(), mapLocator{"checkout": "apps/shop.yaml", "cart": "apps/shop.yaml"}, ws, recs)
+	if len(groups) != 1 || len(groups[0].Recs) != 2 || len(groups[0].Locs) != 2 || groups[0].Loc.FilePath != "apps/shop.yaml" {
+		t.Fatalf("groups = %+v", groups)
+	}
+	want := map[string]string{"boom": "remote chart", "lost": "owner not found", "ghost": "not in inventory"}
+	if len(skips) != len(want) {
+		t.Fatalf("skips = %+v", skips)
+	}
+	for _, s := range skips {
+		if !strings.Contains(s.Reason, want[s.Workload.Name]) {
+			t.Errorf("skip %s reason = %q", s.Workload.Name, s.Reason)
+		}
+	}
+}
+
+type fakeRepo struct {
+	log       []string
+	failPush  bool
+	dirtyDiff string
+}
+
+func (f *fakeRepo) Dir() string { return "/repo" }
+func (f *fakeRepo) Checkout(_ context.Context, b, base string) error {
+	f.log = append(f.log, "checkout "+b+" "+base)
+	return nil
+}
+func (f *fakeRepo) Diff(context.Context) (string, error) { return f.dirtyDiff, nil }
+func (f *fakeRepo) Reset(context.Context) error          { f.log = append(f.log, "reset"); return nil }
+func (f *fakeRepo) Commit(_ context.Context, m string) error {
+	f.log = append(f.log, "commit "+m)
+	return nil
+}
+func (f *fakeRepo) Push(_ context.Context, b string) error {
+	if f.failPush {
+		return errors.New("push denied")
+	}
+	f.log = append(f.log, "push "+b)
+	return nil
+}
+
+type fakePatcher struct{ applied int }
+
+func (*fakePatcher) Supports(f domain.SourceFormat) bool { return f == domain.Manifest }
+func (p *fakePatcher) Apply(string, domain.SourceLocation, domain.Recommendation) ([]string, error) {
+	p.applied++
+	return []string{"f"}, nil
+}
+
+type fakeValidator struct{ fail bool }
+
+func (fakeValidator) Snapshot(context.Context, string, domain.SourceLocation) ([]byte, error) {
+	return []byte("x"), nil
+}
+func (v fakeValidator) Check([]byte, []byte, domain.SourceLocation, domain.Recommendation) error {
+	if v.fail {
+		return errors.New("image changed")
+	}
+	return nil
+}
+
+func group(recs ...domain.Recommendation) Group {
+	loc := domain.SourceLocation{FilePath: "apps/shop.yaml", Format: domain.Manifest, Strategy: "search"}
+	g := Group{Loc: loc, Recs: recs}
+	for range recs {
+		g.Locs = append(g.Locs, loc)
+	}
+	return g
+}
+
+func TestRunDryRun(t *testing.T) {
+	repo := &fakeRepo{dirtyDiff: "+cpu: 500m"}
+	p := &fakePatcher{}
+	res := Runner{Repo: repo, Base: "main", Patchers: []Patcher{p}, Validator: fakeValidator{}}.Run(context.Background(), []Group{group(rec("checkout", 24.8, domain.High))})
+	if len(res) != 1 || res[0].Err != nil || res[0].Diff != "+cpu: 500m" || res[0].PRURL != "" {
+		t.Fatalf("res = %+v", res)
+	}
+	if p.applied != 1 || strings.Join(repo.log, "|") != "checkout "+res[0].Branch+" main|reset" {
+		t.Errorf("log = %v", repo.log)
+	}
+	if !strings.HasPrefix(res[0].Branch, "gitsize/shop-checkout-") {
+		t.Errorf("branch = %s", res[0].Branch)
+	}
+}
+
+func TestRunCreatePR(t *testing.T) {
+	repo := &fakeRepo{}
+	var gotMarker, gotBody string
+	var gotLabels []string
+	open := func(_ context.Context, _, _, _, body, marker string, labels []string) (string, error) {
+		gotMarker, gotBody, gotLabels = marker, body, labels
+		return "https://github.com/acme/gitops/pull/7", nil
+	}
+	g := group(rec("checkout", 24.8, domain.High), rec("cart", 10, domain.Medium))
+	res := Runner{Repo: repo, Base: "main", Patchers: []Patcher{&fakePatcher{}}, Validator: fakeValidator{}, Open: open}.Run(context.Background(), []Group{g})
+	if res[0].Err != nil || res[0].PRURL == "" {
+		t.Fatalf("res = %+v", res[0])
+	}
+	if !strings.Contains(gotBody, gotMarker) || !strings.HasPrefix(gotMarker, "<!-- gitsize:id=") {
+		t.Errorf("marker %q not in body", gotMarker)
+	}
+	if strings.Join(gotLabels, ",") != "gitsize,cost-optimization,confidence:medium" {
+		t.Errorf("labels = %v", gotLabels)
+	}
+	if res[0].Title != "gitsize: rightsize 2 workloads in apps/shop.yaml — save ~$35/mo" {
+		t.Errorf("title = %q", res[0].Title)
+	}
+	if !strings.Contains(strings.Join(repo.log, "|"), "push gitsize/apps-shop-yaml-") {
+		t.Errorf("log = %v", repo.log)
+	}
+}
+
+type fakeExplain struct{ body string }
+
+func (f fakeExplain) PRBody(context.Context, []domain.Recommendation, string) (string, error) {
+	return f.body, nil
+}
+
+func TestRunCreatePRUsesExplainer(t *testing.T) {
+	repo := &fakeRepo{}
+	var gotBody string
+	open := func(_ context.Context, _, _, _, body, _ string, _ []string) (string, error) {
+		gotBody = body
+		return "https://github.com/acme/gitops/pull/8", nil
+	}
+	g := group(rec("checkout", 24.8, domain.High))
+	id := GroupID(g)
+	res := Runner{
+		Repo: repo, Base: "main", Patchers: []Patcher{&fakePatcher{}}, Validator: fakeValidator{},
+		Open: open, Explain: fakeExplain{body: "LLM rewrite without marker"},
+	}.Run(context.Background(), []Group{g})
+	if res[0].Err != nil {
+		t.Fatal(res[0].Err)
+	}
+	if !strings.Contains(gotBody, "LLM rewrite") || !strings.Contains(gotBody, Marker(id)) {
+		t.Fatalf("body = %q", gotBody)
+	}
+}
+
+func TestRunFailures(t *testing.T) {
+	tests := []struct {
+		name      string
+		repo      *fakeRepo
+		validator fakeValidator
+		patchers  []Patcher
+		want      string
+	}{
+		{"validation blocks the PR", &fakeRepo{}, fakeValidator{fail: true}, []Patcher{&fakePatcher{}}, "refusing to open a PR"},
+		{"no patcher for format", &fakeRepo{}, fakeValidator{}, nil, "no patcher"},
+		{"push fails", &fakeRepo{failPush: true}, fakeValidator{}, []Patcher{&fakePatcher{}}, "push denied"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			open := func(context.Context, string, string, string, string, string, []string) (string, error) {
+				t.Fatal("PR must not be opened")
+				return "", nil
+			}
+			res := Runner{Repo: tt.repo, Base: "main", Patchers: tt.patchers, Validator: tt.validator, Open: open}.
+				Run(context.Background(), []Group{group(rec("checkout", 5, domain.High))})
+			if res[0].Err == nil || !strings.Contains(res[0].Err.Error(), tt.want) {
+				t.Errorf("err = %v, want %q", res[0].Err, tt.want)
+			}
+			if tt.repo.log[len(tt.repo.log)-1] != "reset" {
+				t.Errorf("working tree must be reset after failure: %v", tt.repo.log)
+			}
+		})
+	}
+}
+
+func TestGroupIDStable(t *testing.T) {
+	a := GroupID(group(rec("checkout", 1, domain.High), rec("cart", 1, domain.High)))
+	b := GroupID(group(rec("cart", 99, domain.Low), rec("checkout", 5, domain.High)))
+	if a != b || len(a) != 12 {
+		t.Errorf("ids differ or bad length: %s %s", a, b)
+	}
+}
+
+func TestBodyGolden(t *testing.T) {
+	g := group(rec("checkout", 24.82, domain.High))
+	testutil.Golden(t, "prflow/body.md", []byte(Body(g, GroupID(g))))
+}
+
+func TestBranchName(t *testing.T) {
+	long := domain.WorkloadRef{Namespace: "ns", Kind: domain.Deployment, Name: strings.Repeat("a", 46) + "-b"}
+	tests := []struct {
+		name string
+		g    Group
+		want string
+	}{
+		{"single workload", Group{Recs: []domain.Recommendation{{Workload: ref("checkout")}}}, "gitsize/shop-checkout-abcdef"},
+		{"file path", Group{Loc: domain.SourceLocation{FilePath: "apps/Prod/values.yaml"}, Recs: make([]domain.Recommendation, 2)}, "gitsize/apps-prod-values-yaml-abcdef"},
+		{"cut never leaves a trailing dash", Group{Recs: []domain.Recommendation{{Workload: long}}}, "gitsize/ns-" + strings.Repeat("a", 46) + "-abcdef"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := BranchName(tt.g, "abcdef123456"); got != tt.want {
+				t.Errorf("got  %s\nwant %s", got, tt.want)
+			}
+		})
+	}
+}
+
+// A location must stay inside the clone: patchers join it onto the repo dir and write there.
+func TestRunRefusesPathOutsideRepo(t *testing.T) {
+	for _, path := range []string{"../../etc/x.yaml", "/etc/x.yaml"} {
+		t.Run(path, func(t *testing.T) {
+			g := group(rec("checkout", 24.8, domain.High))
+			g.Loc.FilePath, g.Locs[0].FilePath = path, path
+			p := &fakePatcher{}
+			res := Runner{Repo: &fakeRepo{}, Base: "main", Patchers: []Patcher{p}, Validator: fakeValidator{}}.Run(context.Background(), []Group{g})
+			if res[0].Err == nil || !strings.Contains(res[0].Err.Error(), "outside the repository") || p.applied != 0 {
+				t.Fatalf("err = %v, applied = %d", res[0].Err, p.applied)
+			}
+		})
+	}
+}

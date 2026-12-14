@@ -1,0 +1,139 @@
+// Package gitops wraps the `git` CLI for a disposable working clone. The user's own checkout
+// is never modified: everything happens in a temporary clone.
+package gitops
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+)
+
+// Author is the identity used for gitsize's commits in the temporary clone.
+const (
+	AuthorName  = "gitsize"
+	AuthorEmail = "gitsize@users.noreply.github.com"
+)
+
+// Repo is a clone in a temporary directory.
+type Repo struct {
+	dir   string
+	token string // HTTPS token, sent as an HTTP header via env (never in argv or URLs)
+}
+
+// Clone makes a shallow clone of src (a URL or a local path) into a new temp dir.
+func Clone(ctx context.Context, src, token string) (*Repo, error) {
+	dir, err := os.MkdirTemp("", "gitsize-repo-*")
+	if err != nil {
+		return nil, fmt.Errorf("temp dir: %w", err)
+	}
+	r := &Repo{dir: dir, token: token}
+	url := src
+	if abs, err := filepath.Abs(src); err == nil && isDir(abs) {
+		url = "file://" + abs // file:// makes --depth work for local repos
+	}
+	if _, err := r.git(ctx, "clone", "--depth", "1", "--no-single-branch", "--", url, dir); err != nil {
+		_ = os.RemoveAll(dir)
+		return nil, err
+	}
+	return r, nil
+}
+
+// Dir is the clone's working tree.
+func (r *Repo) Dir() string { return r.dir }
+
+// Cleanup deletes the clone.
+func (r *Repo) Cleanup() error { return os.RemoveAll(r.dir) }
+
+// DefaultBranch is the branch checked out after cloning.
+func (r *Repo) DefaultBranch(ctx context.Context) (string, error) {
+	return r.git(ctx, "rev-parse", "--abbrev-ref", "HEAD")
+}
+
+// RemoteURL is origin's URL.
+func (r *Repo) RemoteURL(ctx context.Context) (string, error) {
+	return r.git(ctx, "remote", "get-url", "origin")
+}
+
+// Checkout (re)creates branch from base.
+func (r *Repo) Checkout(ctx context.Context, branch, base string) error {
+	if strings.HasPrefix(branch, "-") || strings.HasPrefix(base, "-") {
+		return fmt.Errorf("checkout %q from %q: branch names cannot start with '-'", branch, base)
+	}
+	_, err := r.git(ctx, "checkout", "-q", "-B", branch, base)
+	return err
+}
+
+// Diff shows all working-tree changes, including new files.
+//
+// The clone is fresh, so every ignored file in it was written by gitsize (e.g. a patch under a
+// gitignored path): Diff, Commit and Reset therefore include ignored files (--force / -x).
+func (r *Repo) Diff(ctx context.Context) (string, error) {
+	if _, err := r.git(ctx, "add", "-A", "-N", "--force"); err != nil {
+		return "", err
+	}
+	return r.git(ctx, "--no-pager", "diff", "--no-color")
+}
+
+// Reset discards all working-tree changes.
+func (r *Repo) Reset(ctx context.Context) error {
+	if _, err := r.git(ctx, "reset", "-q", "--hard"); err != nil {
+		return err
+	}
+	_, err := r.git(ctx, "clean", "-q", "-fdx")
+	return err
+}
+
+// Commit stages everything and commits as gitsize.
+func (r *Repo) Commit(ctx context.Context, msg string) error {
+	if _, err := r.git(ctx, "add", "-A", "--force"); err != nil {
+		return err
+	}
+	_, err := r.git(ctx, "-c", "user.name="+AuthorName, "-c", "user.email="+AuthorEmail, "commit", "-q", "-m", msg)
+	return err
+}
+
+// Push force-pushes branch (gitsize owns its branches; re-runs update them).
+func (r *Repo) Push(ctx context.Context, branch string) error {
+	_, err := r.git(ctx, "push", "-q", "--force", "origin", "HEAD:refs/heads/"+branch)
+	return err
+}
+
+func (r *Repo) git(ctx context.Context, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", args...)
+	if args[0] != "clone" {
+		cmd.Dir = r.dir
+	}
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	if r.token != "" {
+		basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + r.token)) // keep in sync with redact
+		cmd.Env = append(cmd.Env,
+			"GIT_CONFIG_COUNT=1",
+			"GIT_CONFIG_KEY_0=http.extraHeader",
+			"GIT_CONFIG_VALUE_0=Authorization: Basic "+basic)
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("git %s: %w: %s", args[0], err, redact(strings.TrimSpace(stderr.String()), r.token))
+	}
+	return strings.TrimSpace(stdout.String()), nil
+}
+
+// redact hides the token in both forms git may print it: raw, and inside the Basic header.
+func redact(s, token string) string {
+	if token == "" {
+		return s
+	}
+	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
+	return strings.NewReplacer(basic, "***", token, "***").Replace(s)
+}
+
+func isDir(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && st.IsDir()
+}

@@ -1,0 +1,182 @@
+package argocd
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynfake "k8s.io/client-go/dynamic/fake"
+
+	"github.com/gitsize/gitsize/internal/domain"
+)
+
+const repoURL = "https://github.com/acme/gitops.git"
+
+func app(name string, source map[string]any, resources ...map[string]any) *unstructured.Unstructured {
+	res := make([]any, 0, len(resources))
+	for _, r := range resources {
+		res = append(res, r)
+	}
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1",
+		"kind":       "Application",
+		"metadata":   map[string]any{"name": name, "namespace": "argocd"},
+		"spec":       map[string]any{"source": source},
+		"status":     map[string]any{"resources": res},
+	}}
+}
+
+func client(objs ...runtime.Object) *dynfake.FakeDynamicClient {
+	return dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{ApplicationGVR: "ApplicationList"}, objs...)
+}
+
+func repo(t *testing.T, files map[string]string) string {
+	t.Helper()
+	root := t.TempDir()
+	for name, c := range files {
+		p := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(c), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+const deployYAML = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: checkout\nspec:\n  template:\n    spec:\n      containers:\n      - name: api\n"
+
+func checkout(labels map[string]string) domain.Workload {
+	return domain.Workload{
+		Ref:        domain.WorkloadRef{Namespace: "shop", Kind: domain.Deployment, Name: "checkout"},
+		Labels:     labels,
+		Containers: []domain.Container{{Name: "api"}},
+	}
+}
+
+// fakeHelm reports the sentinel only for "api.resources".
+type fakeHelm struct{}
+
+func (fakeHelm) Render(_ context.Context, _, _ string, _ []string, extra []byte) ([]byte, error) {
+	cpu := "1"
+	if strings.HasPrefix(string(extra), "api:\n  resources:") {
+		cpu = "777m"
+	}
+	return []byte("kind: Deployment\nmetadata:\n  name: checkout\nspec:\n  template:\n    spec:\n      containers:\n      - name: api\n        resources:\n          requests:\n            cpu: " + cpu + "\n"), nil
+}
+
+func TestLocate(t *testing.T) {
+	files := map[string]string{
+		"apps/shop/deploy.yaml":            deployYAML,
+		"overlays/prod/kustomization.yaml": "resources:\n- ../../base\n",
+		"charts/shop/Chart.yaml":           "apiVersion: v2\nname: shop\nversion: 0.1.0\n",
+		"charts/shop/values.yaml":          "api:\n  resources:\n    requests:\n      cpu: 1\n",
+		"charts/shop/values-prod.yaml":     "api:\n  resources:\n    requests:\n      cpu: 2\n",
+	}
+	src := func(path string, extra map[string]any) map[string]any {
+		m := map[string]any{"repoURL": repoURL, "path": path, "targetRevision": "main"}
+		for k, v := range extra {
+			m[k] = v
+		}
+		return m
+	}
+	byStatus := map[string]any{"kind": "Deployment", "name": "checkout", "namespace": "shop"}
+
+	tests := []struct {
+		name    string
+		app     *unstructured.Unstructured
+		labels  map[string]string
+		want    *domain.SourceLocation
+		wantErr string
+	}{
+		{
+			name: "plain manifests via instance label",
+			app:  app("shop", src("apps/shop", nil)), labels: map[string]string{InstanceLabel: "shop"},
+			want: &domain.SourceLocation{FilePath: "apps/shop/deploy.yaml", Format: domain.Manifest, Strategy: "argocd"},
+		},
+		{
+			name: "kustomize overlay via status.resources",
+			app:  app("shop-prod", src("overlays/prod", nil), byStatus),
+			want: &domain.SourceLocation{FilePath: "overlays/prod", Format: domain.Kustomize, Strategy: "argocd"},
+		},
+		{
+			name: "helm chart with value files",
+			app:  app("shop", src("charts/shop", map[string]any{"helm": map[string]any{"valueFiles": []any{"values-prod.yaml"}}}), byStatus),
+			want: &domain.SourceLocation{FilePath: "charts/shop/values-prod.yaml", Format: domain.HelmValues, Strategy: "argocd"},
+		},
+		{
+			name: "app from another repo is not ours",
+			app:  app("shop", map[string]any{"repoURL": "https://github.com/other/repo", "path": "x"}, byStatus),
+		},
+		{
+			name:    "remote chart unsupported",
+			app:     app("shop", map[string]any{"repoURL": repoURL, "chart": "nginx"}, byStatus),
+			wantErr: "remote Helm charts",
+		},
+		{
+			name:    "multi-source $values unsupported",
+			app:     app("shop", src("charts/shop", map[string]any{"helm": map[string]any{"valueFiles": []any{"$values/prod.yaml"}}}), byStatus),
+			wantErr: "multi-source",
+		},
+		{
+			name: "no matching app",
+			app:  app("other", src("apps/shop", nil)),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			l := &Locator{Client: client(tt.app), RepoDir: repo(t, files), RepoURL: "git@github.com:acme/gitops.git", Helm: fakeHelm{}}
+			got, err := l.Locate(context.Background(), checkout(tt.labels))
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.want == nil {
+				if got != nil {
+					t.Fatalf("want nil, got %+v", got)
+				}
+				return
+			}
+			if got == nil || got.FilePath != tt.want.FilePath || got.Format != tt.want.Format || got.Strategy != tt.want.Strategy || got.Revision != "main" {
+				t.Fatalf("got %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestNoArgoCDInstalled(t *testing.T) {
+	l := &Locator{Client: client(), RepoDir: t.TempDir(), RepoURL: repoURL}
+	got, err := l.Locate(context.Background(), checkout(nil))
+	if err != nil || got != nil {
+		t.Errorf("got %+v, %v", got, err)
+	}
+}
+
+func TestSameRepo(t *testing.T) {
+	tests := []struct {
+		a, b string
+		want bool
+	}{
+		{"https://github.com/acme/gitops.git", "git@github.com:acme/gitops.git", true},
+		{"https://GitHub.com/acme/gitops/", "ssh://git@github.com/acme/gitops", true},
+		{"https://github.com/acme/gitops", "https://github.com/acme/other", false},
+		{"", "", false},
+	}
+	for _, tt := range tests {
+		if got := SameRepo(tt.a, tt.b); got != tt.want {
+			t.Errorf("SameRepo(%q, %q) = %v", tt.a, tt.b, got)
+		}
+	}
+}

@@ -1,0 +1,199 @@
+package cli
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/gitsize/gitsize/internal/gitops"
+	"github.com/gitsize/gitsize/internal/locator/search"
+	"github.com/gitsize/gitsize/internal/patcher/manifest"
+	"github.com/gitsize/gitsize/internal/prflow"
+	"github.com/gitsize/gitsize/internal/validate"
+)
+
+// The stub inventory (scan_test.go) has shop/checkout with api 1000m / 2Gi (limit 2Gi), 3 replicas.
+const shopYAML = `# shop app
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: checkout
+  namespace: shop
+spec:
+  replicas: 3
+  template:
+    spec:
+      containers:
+        - name: api
+          image: checkout:1
+          resources:
+            requests:
+              cpu: 1000m   # keep this comment
+              memory: 2Gi
+            limits:
+              memory: 2Gi
+`
+
+func gitOrigin(t *testing.T) string {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "apps"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "apps", "shop.yaml"), []byte(shopYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main"}, {"add", "."},
+		{"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"},
+		{"config", "receive.denyCurrentBranch", "ignore"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	return dir
+}
+
+type openCall struct{ provider, remote, token, head, base, title, body, marker string }
+
+func prDeps(opened *[]openCall) Deps {
+	return Deps{PR: PRDeps{
+		CloneRepo: func(ctx context.Context, src, token string) (PRRepo, error) { return gitops.Clone(ctx, src, token) },
+		NewLocator: func(_ context.Context, repoDir, _, _, _ string, _ []string) (prflow.Locator, error) {
+			return search.Locator{RepoDir: repoDir}, nil
+		},
+		NewOpener: func(provider, remote, token string) (prflow.OpenPR, error) {
+			return func(_ context.Context, head, base, title, body, marker string, _ []string) (string, error) {
+				*opened = append(*opened, openCall{provider, remote, token, head, base, title, body, marker})
+				return "https://github.com/acme/gitops/pull/1", nil
+			}, nil
+		},
+		Patchers:  []prflow.Patcher{manifest.Patcher{}},
+		Validator: validate.Validator{},
+	}}
+}
+
+func TestPRDryRun(t *testing.T) {
+	t.Chdir(t.TempDir())
+	metricsErr = nil
+	origin := gitOrigin(t)
+	var opened []openCall
+	out, err := runWith(t, prDeps(&opened), "pr", "--context", "kind-gitsize", "--prometheus", "http://p", "--repo", origin, "--confidence", "low")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for _, want := range []string{
+		"-              cpu: 1000m   # keep this comment",
+		"+              cpu: 500m   # keep this comment",
+		"+              memory: 1232Mi",
+		"apps/shop.yaml (manifest, found via search)",
+		"dry run: nothing pushed",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	if len(opened) != 0 {
+		t.Error("dry run must not open PRs")
+	}
+	src, _ := os.ReadFile(filepath.Join(origin, "apps", "shop.yaml"))
+	if string(src) != shopYAML {
+		t.Error("the source repo must never be modified")
+	}
+}
+
+func TestPRCreate(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv(TokenEnv, "test-token")
+	metricsErr = nil
+	origin := gitOrigin(t)
+	var opened []openCall
+	out, err := runWith(t, prDeps(&opened), "pr", "--context", "kind-gitsize", "--prometheus", "http://p", "--repo", origin, "--confidence", "low", "--min-saving", "1000", "--create-pr")
+	if err != nil || !strings.Contains(out, "nothing to patch") {
+		t.Fatalf("high min-saving should leave nothing: %v\n%s", err, out)
+	}
+
+	out, err = runWith(t, prDeps(&opened), "pr", "--context", "kind-gitsize", "--prometheus", "http://p", "--repo", origin, "--confidence", "low", "--create-pr")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if len(opened) != 1 || opened[0].base != "main" || !strings.HasPrefix(opened[0].head, "gitsize/shop-checkout-") ||
+		!strings.Contains(opened[0].body, opened[0].marker) || !strings.Contains(out, "PR: https://github.com/acme/gitops/pull/1") {
+		t.Fatalf("opened = %+v\n%s", opened, out)
+	}
+	if opened[0].provider != "github" || opened[0].token != "test-token" {
+		t.Errorf("default provider/token = %q/%q, want github/test-token", opened[0].provider, opened[0].token)
+	}
+	branches, _ := exec.Command("git", "-C", origin, "branch", "--list", "gitsize/*").Output()
+	if !strings.Contains(string(branches), opened[0].head) {
+		t.Errorf("branch %s not pushed; branches: %s", opened[0].head, branches)
+	}
+}
+
+func TestPRCreateGitLabProvider(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv(TokenEnv, "github-token")
+	t.Setenv(GitLabTokenEnv, "gitlab-token")
+	metricsErr = nil
+	origin := gitOrigin(t)
+	cfg := filepath.Join(t.TempDir(), "gitsize.yaml")
+	if err := os.WriteFile(cfg, []byte("git:\n  provider: gitlab\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var opened []openCall
+	out, err := runWith(t, prDeps(&opened), "pr", "--config", cfg, "--context", "kind-gitsize", "--prometheus", "http://p", "--repo", origin, "--confidence", "low", "--create-pr")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if len(opened) != 1 || opened[0].provider != "gitlab" || opened[0].token != "gitlab-token" {
+		t.Fatalf("opened = %+v, want provider gitlab with $%s", opened, GitLabTokenEnv)
+	}
+}
+
+func TestPRGitLabNeedsItsOwnToken(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv(TokenEnv, "github-token")
+	t.Setenv(GitLabTokenEnv, "")
+	cfg := filepath.Join(t.TempDir(), "gitsize.yaml")
+	if err := os.WriteFile(cfg, []byte("git:\n  provider: gitlab\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var opened []openCall
+	_, err := runWith(t, prDeps(&opened), "pr", "--config", cfg, "--context", "kind-gitsize", "--repo", "x", "--create-pr")
+	if err == nil || !strings.Contains(err.Error(), GitLabTokenEnv) {
+		t.Errorf("err = %v, want mention of %s", err, GitLabTokenEnv)
+	}
+}
+
+func TestPRErrors(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv(TokenEnv, "")
+	var opened []openCall
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"repo required", []string{"pr", "--context", "kind-gitsize"}, "--repo is required"},
+		{"token required", []string{"pr", "--context", "kind-gitsize", "--repo", "x", "--create-pr"}, TokenEnv},
+		{"bad confidence", []string{"pr", "--context", "kind-gitsize", "--repo", "x", "--confidence", "x"}, "--confidence"},
+		{"no prometheus", []string{"pr", "--context", "kind-gitsize", "--repo", "x"}, "needs usage data"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := runWith(t, prDeps(&opened), tt.args...)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("err = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}

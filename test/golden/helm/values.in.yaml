@@ -1,0 +1,15 @@
+# Default values for shop.
+replicaCount: 2
+
+api:
+  image: checkout:1.4.2
+  # Requests tuned in 2025
+  resources:
+    requests:
+      cpu: 1
+      memory: 2Gi
+    limits:
+      memory: 2Gi
+
+worker:
+  resources: {}

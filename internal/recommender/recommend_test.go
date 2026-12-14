@@ -1,0 +1,324 @@
+package recommender
+
+import (
+	"math"
+	"strings"
+	"testing"
+
+	"github.com/gitsize/gitsize/internal/domain"
+)
+
+const (
+	mi = int64(1) << 20
+	gi = int64(1) << 30
+)
+
+var testRates = Rates{CPUCoreHour: 0.03, MemGiBHour: 0.004}
+
+// base: 2 replicas, api requests 1000m/1Gi with limits 2000m/1Gi; uses p95 200m, max 320Mi.
+func base() (domain.Workload, map[string]domain.UsageStats) {
+	w := domain.Workload{
+		Ref:      domain.WorkloadRef{Namespace: "shop", Kind: domain.Deployment, Name: "checkout"},
+		Replicas: 2,
+		Containers: []domain.Container{{Name: "api", Current: domain.Resources{
+			CPURequestMilli: 1000, CPULimitMilli: 2000, MemRequestBytes: gi, MemLimitBytes: gi,
+		}}},
+	}
+	u := map[string]domain.UsageStats{"api": {
+		DataCoverage: 1, CPUP50Milli: 100, CPUP95Milli: 200, CPUP99Milli: 300, CPUMaxMilli: 400,
+		MemP95Bytes: 290 * mi, MemP99Bytes: 300 * mi, MemMaxBytes: 320 * mi,
+	}}
+	return w, u
+}
+
+func TestRecommend(t *testing.T) {
+	tests := []struct {
+		name        string
+		mutate      func(w *domain.Workload, u map[string]domain.UsageStats, p *Policy)
+		wantSkip    string // substring of SkipReason; "" = not skipped
+		want        domain.Resources
+		wantSavings float64 // checked when > 0
+		wantConf    domain.Confidence
+		wantReason  string // substring expected in container 0 reasons
+	}{
+		{
+			name: "reduction capped at 50% per PR",
+			// cpu 230m target → floor 500m; limit keeps 2x ratio; mem 384Mi target → floor 512Mi; mem limit = request.
+			// savings: (1×0.03 + 1×0.004 − 0.5×0.03 − 0.5×0.004) × 2 × 730 = 24.82
+			want:        domain.Resources{CPURequestMilli: 500, CPULimitMilli: 1000, MemRequestBytes: 512 * mi, MemLimitBytes: 512 * mi},
+			wantSavings: 24.82, wantConf: domain.High, wantReason: "capped at -50% per PR",
+		},
+		{
+			name: "uncapped reduction with headroom and rounding",
+			mutate: func(w *domain.Workload, _ map[string]domain.UsageStats, _ *Policy) {
+				w.Replicas = 10
+				w.Containers[0].Current = domain.Resources{CPURequestMilli: 300, CPULimitMilli: 600, MemRequestBytes: 512 * mi, MemLimitBytes: 512 * mi}
+			},
+			// cpu 200×1.15 = 230m, limit 460m; mem max(300,320)Mi × 1.2 = 384Mi.
+			// savings: (0.3×0.03 + 0.5×0.004 − 0.23×0.03 − 0.375×0.004) × 10 × 730 = 18.98
+			want:        domain.Resources{CPURequestMilli: 230, CPULimitMilli: 460, MemRequestBytes: 384 * mi, MemLimitBytes: 384 * mi},
+			wantSavings: 18.98, wantConf: domain.High, wantReason: "p95 200m, +15% headroom → 230m (was 300m)",
+		},
+		{
+			name: "opt-out annotation",
+			mutate: func(w *domain.Workload, _ map[string]domain.UsageStats, _ *Policy) {
+				w.Annotations = map[string]string{SkipAnnotation: "true"}
+			},
+			wantSkip: "opted out",
+		},
+		{
+			name: "not enough data",
+			mutate: func(_ *domain.Workload, u map[string]domain.UsageStats, _ *Policy) {
+				setUsage(u, func(s *domain.UsageStats) { s.DataCoverage = 0.5 })
+			},
+			wantSkip: "50% coverage, need 80%",
+		},
+		{
+			name:     "missing usage",
+			mutate:   func(_ *domain.Workload, u map[string]domain.UsageStats, _ *Policy) { delete(u, "api") },
+			wantSkip: "no usage data",
+		},
+		{
+			name:     "no containers",
+			mutate:   func(w *domain.Workload, _ map[string]domain.UsageStats, _ *Policy) { w.Containers = nil },
+			wantSkip: "no containers",
+		},
+		{
+			name: "OOM kills raise memory, never reduce",
+			mutate: func(_ *domain.Workload, u map[string]domain.UsageStats, _ *Policy) {
+				setUsage(u, func(s *domain.UsageStats) { s.OOMKills = 1; s.MemMaxBytes = gi })
+			},
+			// 1Gi × 1.3 = 1331.2Mi → rounded up to 8Mi = 1336Mi; CPU still reduced.
+			want:       domain.Resources{CPURequestMilli: 500, CPULimitMilli: 1000, MemRequestBytes: 1336 * mi, MemLimitBytes: 1336 * mi},
+			wantConf:   domain.Medium,
+			wantReason: "1 OOM kill(s)",
+		},
+		{
+			name: "CPU throttling: request kept, limit raised",
+			mutate: func(_ *domain.Workload, u map[string]domain.UsageStats, _ *Policy) {
+				setUsage(u, func(s *domain.UsageStats) { s.CPUThrottlePct = 0.2; s.CPUMaxMilli = 1900 })
+			},
+			// limit = max(2000, 1900) × 1.25 = 2500m
+			want:       domain.Resources{CPURequestMilli: 1000, CPULimitMilli: 2500, MemRequestBytes: 512 * mi, MemLimitBytes: 512 * mi},
+			wantConf:   domain.Medium,
+			wantReason: "request not reduced",
+		},
+		{
+			name: "under-provisioned container gets an increase despite negative savings",
+			mutate: func(w *domain.Workload, u map[string]domain.UsageStats, _ *Policy) {
+				w.Containers[0].Current = domain.Resources{CPURequestMilli: 100, MemRequestBytes: 128 * mi}
+				setUsage(u, func(s *domain.UsageStats) { s.CPUP95Milli = 400; s.MemP99Bytes = 290 * mi; s.MemMaxBytes = 300 * mi })
+			},
+			// cpu 400×1.15 = 460m; mem 300Mi × 1.2 = 360Mi; no limits added
+			want:     domain.Resources{CPURequestMilli: 460, MemRequestBytes: 360 * mi},
+			wantConf: domain.High,
+		},
+		{
+			name: "changes under 10% are noise",
+			mutate: func(w *domain.Workload, _ map[string]domain.UsageStats, _ *Policy) {
+				w.Containers[0].Current = domain.Resources{CPURequestMilli: 250, MemRequestBytes: 400 * mi}
+			},
+			wantSkip: "no meaningful change",
+		},
+		{
+			name: "unset requests are left alone",
+			mutate: func(w *domain.Workload, _ map[string]domain.UsageStats, _ *Policy) {
+				w.Containers[0].Current = domain.Resources{}
+			},
+			wantSkip: "no meaningful change",
+		},
+		{
+			name:        "cpuLimits=remove drops the CPU limit",
+			mutate:      func(_ *domain.Workload, _ map[string]domain.UsageStats, p *Policy) { p.CPULimits = "remove" },
+			want:        domain.Resources{CPURequestMilli: 500, MemRequestBytes: 512 * mi, MemLimitBytes: 512 * mi},
+			wantSavings: 24.82, wantConf: domain.High, wantReason: "cpu limit: removed",
+		},
+		{
+			name:   "cpuLimits=match-request, limit cut still capped",
+			mutate: func(_ *domain.Workload, _ map[string]domain.UsageStats, p *Policy) { p.CPULimits = "match-request" },
+			want:   domain.Resources{CPURequestMilli: 500, CPULimitMilli: 1000, MemRequestBytes: 512 * mi, MemLimitBytes: 512 * mi},
+		},
+		{
+			name: "cpuPercentile=99 uses p99",
+			mutate: func(w *domain.Workload, _ map[string]domain.UsageStats, p *Policy) {
+				p.CPUPercentile = 99
+				w.Replicas = 10
+				w.Containers[0].Current = domain.Resources{CPURequestMilli: 500, MemRequestBytes: 384 * mi}
+			},
+			// 300×1.15 = 345m
+			want:       domain.Resources{CPURequestMilli: 345, MemRequestBytes: 384 * mi},
+			wantReason: "p99 300m",
+		},
+		{
+			name: "HPA would scale out: skipped",
+			mutate: func(w *domain.Workload, u map[string]domain.UsageStats, _ *Policy) {
+				w.Replicas = 4
+				w.HPA = domain.HPAInfo{Enabled: true, MinReplicas: 2, MaxReplicas: 10, CPUTargetPct: ptr[int32](70)}
+				w.Containers[0].Current = domain.Resources{CPURequestMilli: 1000, MemRequestBytes: gi}
+				setUsage(u, func(s *domain.UsageStats) { s.CPUP95Milli = 700; s.MemP99Bytes = 800 * mi; s.MemMaxBytes = 800 * mi })
+			},
+			// cpu → 805m; replicas 4 → 5; cost goes up
+			wantSkip: "HPA would scale out",
+		},
+		{
+			name: "HPA with net saving after scale-out",
+			mutate: func(w *domain.Workload, u map[string]domain.UsageStats, _ *Policy) {
+				w.Replicas = 4
+				w.HPA = domain.HPAInfo{Enabled: true, MinReplicas: 2, MaxReplicas: 10, CPUTargetPct: ptr[int32](70)}
+				w.Containers[0].Current = domain.Resources{CPURequestMilli: 1000, MemRequestBytes: gi}
+				setUsage(u, func(s *domain.UsageStats) { s.MemP99Bytes = 800 * mi; s.MemMaxBytes = 800 * mi })
+			},
+			// cpu 1000 → 500 (capped); usage 200×4 = 800m → replicas 2 → 3.
+			// (0.034 × 2) − (0.019 × 3) = 0.011 × 730 = 8.03
+			want:        domain.Resources{CPURequestMilli: 500, MemRequestBytes: gi},
+			wantSavings: 8.03, wantConf: domain.Medium, wantReason: "expected replicas 2 → 3",
+		},
+		{
+			name:       "JVM memory change lowers confidence",
+			mutate:     func(w *domain.Workload, _ map[string]domain.UsageStats, _ *Policy) { w.Containers[0].IsJVM = true },
+			want:       domain.Resources{CPURequestMilli: 500, CPULimitMilli: 1000, MemRequestBytes: 512 * mi, MemLimitBytes: 512 * mi},
+			wantConf:   domain.Medium,
+			wantReason: "jvm: heap flag",
+		},
+		{
+			name: "two caveats → low confidence",
+			mutate: func(w *domain.Workload, u map[string]domain.UsageStats, _ *Policy) {
+				w.Containers[0].IsJVM = true
+				setUsage(u, func(s *domain.UsageStats) { s.DataCoverage = 0.9 })
+			},
+			want:     domain.Resources{CPURequestMilli: 500, CPULimitMilli: 1000, MemRequestBytes: 512 * mi, MemLimitBytes: 512 * mi},
+			wantConf: domain.Low,
+		},
+		{
+			name: "saving below minimum",
+			mutate: func(w *domain.Workload, _ map[string]domain.UsageStats, _ *Policy) {
+				w.Containers[0].Current = domain.Resources{CPURequestMilli: 300, MemRequestBytes: 512 * mi}
+			},
+			wantSkip: "below the $5.00 minimum",
+		},
+		{
+			name: "OOM never reduces the memory limit",
+			// OOM: request max(256Mi, ceil(300Mi×1.3)=390Mi→392Mi) = 392Mi. The 1Gi limit is NOT cut:
+			// the sampled max (300Mi) can miss the spike that hit the limit.
+			// cpu: 230m target capped at 500m, limit keeps the 2x ratio.
+			mutate: func(w *domain.Workload, u map[string]domain.UsageStats, _ *Policy) {
+				w.Containers[0].Current.MemRequestBytes = 256 * mi
+				setUsage(u, func(s *domain.UsageStats) { s.MemMaxBytes = 300 * mi; s.OOMKills = 1 })
+			},
+			want:     domain.Resources{CPURequestMilli: 500, CPULimitMilli: 1000, MemRequestBytes: 392 * mi, MemLimitBytes: gi},
+			wantConf: domain.Medium,
+		},
+		{
+			name: "match-request adding a CPU limit is not an increase",
+			// Same small reduction as "saving below minimum"; adding a limit (0 → 230m) must not
+			// bypass the $5 minimum.
+			mutate: func(w *domain.Workload, _ map[string]domain.UsageStats, p *Policy) {
+				w.Containers[0].Current = domain.Resources{CPURequestMilli: 300, MemRequestBytes: 512 * mi}
+				p.CPULimits = "match-request"
+			},
+			wantSkip: "below the $5.00 minimum",
+		},
+		{
+			name: "NaN coverage is not enough data",
+			mutate: func(_ *domain.Workload, u map[string]domain.UsageStats, _ *Policy) {
+				setUsage(u, func(s *domain.UsageStats) { s.DataCoverage = math.NaN() })
+			},
+			wantSkip: "not enough data",
+		},
+		{
+			name: "step cap never turns a reduction into an increase",
+			// maxReductionPerPR 10%: cpu floor ceil(12×0.9)=11 → 15m > 12m; mem floor 32.4Mi → 40Mi > 36Mi.
+			// Both must stay at the current value, not rise.
+			mutate: func(w *domain.Workload, u map[string]domain.UsageStats, p *Policy) {
+				w.Containers[0].Current = domain.Resources{CPURequestMilli: 12, MemRequestBytes: 36 * mi}
+				setUsage(u, func(s *domain.UsageStats) { s.CPUP95Milli = 1; s.MemP99Bytes = 10 * mi; s.MemMaxBytes = 10 * mi })
+				p.MaxReductionPerPR = 0.1
+			},
+			wantSkip: "no meaningful change",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w, u := base()
+			p := DefaultPolicy()
+			if tt.mutate != nil {
+				tt.mutate(&w, u, &p)
+			}
+			got := Recommend(w, u, p, testRates)
+
+			if tt.wantSkip != "" {
+				if !got.Skipped || !strings.Contains(string(got.SkipReason), tt.wantSkip) {
+					t.Fatalf("want skip %q, got skipped=%v reason=%q", tt.wantSkip, got.Skipped, got.SkipReason)
+				}
+				if len(got.Containers) != 0 || got.MonthlySavings != 0 {
+					t.Errorf("skipped rec must be empty: %+v", got)
+				}
+				return
+			}
+			if got.Skipped {
+				t.Fatalf("unexpected skip: %s", got.SkipReason)
+			}
+			if p := got.Containers[0].Proposed; p != tt.want {
+				t.Errorf("proposed = %s\nwant       %s", show(p), show(tt.want))
+			}
+			if tt.wantSavings > 0 && math.Abs(got.MonthlySavings-tt.wantSavings) > 0.005 {
+				t.Errorf("savings = %.4f, want %.2f", got.MonthlySavings, tt.wantSavings)
+			}
+			if tt.wantConf != "" && got.Confidence != tt.wantConf {
+				t.Errorf("confidence = %s, want %s", got.Confidence, tt.wantConf)
+			}
+			if tt.wantReason != "" && !strings.Contains(strings.Join(got.Containers[0].Reasons, "\n"), tt.wantReason) {
+				t.Errorf("reasons missing %q:\n%s", tt.wantReason, strings.Join(got.Containers[0].Reasons, "\n"))
+			}
+		})
+	}
+}
+
+func TestRecommendIsDeterministic(t *testing.T) {
+	w, u := base()
+	a := Recommend(w, u, DefaultPolicy(), testRates)
+	b := Recommend(w, u, DefaultPolicy(), testRates)
+	if strings.Join(a.Containers[0].Reasons, "|") != strings.Join(b.Containers[0].Reasons, "|") || a.MonthlySavings != b.MonthlySavings {
+		t.Error("same input must give identical output")
+	}
+}
+
+func TestMemoryNeverBelowMax(t *testing.T) {
+	// Even with zero headroom and no cap, memory must stay ≥ max observed.
+	w, u := base()
+	w.Replicas = 50
+	p := DefaultPolicy()
+	p.MemHeadroom, p.MaxReductionPerPR = 0, 1
+	setUsage(u, func(s *domain.UsageStats) { s.MemP99Bytes = 100 * mi; s.MemMaxBytes = 333 * mi })
+	got := Recommend(w, u, p, testRates)
+	if got.Skipped || got.Containers[0].Proposed.MemRequestBytes < 333*mi {
+		t.Errorf("memory below max: %+v", got)
+	}
+}
+
+func TestHelpers(t *testing.T) {
+	if got := ceilMul(320*mi, 1.2); got != 384*mi {
+		t.Errorf("ceilMul exactness: %d", got)
+	}
+	if got := ceilMul(7, 1.15); got != 9 { // 8.05 → 9
+		t.Errorf("ceilMul(7, 1.15) = %d", got)
+	}
+	if roundUp(231, 5) != 235 || roundUp(230, 5) != 230 || roundUp(7, 1) != 7 {
+		t.Error("roundUp")
+	}
+	if fmtMem(300*mi+1) != "301Mi" || fmtCPU(5) != "5m" {
+		t.Error("format helpers")
+	}
+}
+
+func setUsage(u map[string]domain.UsageStats, f func(*domain.UsageStats)) {
+	s := u["api"]
+	f(&s)
+	u["api"] = s
+}
+
+func ptr[T any](v T) *T { return &v }
+
+func show(r domain.Resources) string {
+	return fmtCPU(r.CPURequestMilli) + "/" + fmtCPU(r.CPULimitMilli) + " " + fmtMem(r.MemRequestBytes) + "/" + fmtMem(r.MemLimitBytes)
+}

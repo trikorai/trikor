@@ -1,0 +1,17 @@
+{
+  "provider": "azure",
+  "region": "eastus",
+  "asOf": "2026-12-01",
+  "note": "APPROXIMATE pay-as-you-go Linux list prices per vCPU-hour and GiB-hour by VM series+version (key = lower-case series letters, plus _v<N> when the size name has one; feature letters like s/a/d are ignored, so Standard_D4s_v3 and Standard_D4as_v3 share \"d_v3\"). Verify against the Azure pricing page before relying on them. Only a few common series are listed; unknown series fall back to the default.",
+  "default": "d_v3",
+  "spotDiscount": 0.6,
+  "families": {
+    "d_v3": { "cpuCoreHour": 0.0336, "memGiBHour": 0.0036 },
+    "d_v4": { "cpuCoreHour": 0.0336, "memGiBHour": 0.0036 },
+    "d_v5": { "cpuCoreHour": 0.0336, "memGiBHour": 0.0036 },
+    "e_v3": { "cpuCoreHour": 0.0336, "memGiBHour": 0.0037 },
+    "e_v5": { "cpuCoreHour": 0.0336, "memGiBHour": 0.0037 },
+    "f_v2": { "cpuCoreHour": 0.0336, "memGiBHour": 0.0044 },
+    "b":    { "cpuCoreHour": 0.0128, "memGiBHour": 0.0040 }
+  }
+}

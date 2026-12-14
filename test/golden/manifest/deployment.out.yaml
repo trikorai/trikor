@@ -1,0 +1,31 @@
+# Checkout service
+apiVersion: v1
+kind: Service
+metadata:
+  name: checkout
+spec:
+  ports:
+    - port: 80
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: checkout   # owned by team payments
+  namespace: shop
+spec:
+  replicas: 3
+  template:
+    spec:
+      containers:
+        - name: api
+          image: checkout:1.4.2
+          resources:
+            requests:
+              cpu: 500m      # tuned for Diwali sale
+              memory: 1232Mi
+            limits:
+              cpu: 1000m
+              memory: 1232Mi
+          env:
+            - name: MODE
+              value: prod

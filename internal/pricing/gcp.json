@@ -1,0 +1,15 @@
+{
+  "provider": "gcp",
+  "region": "us-central1",
+  "asOf": "2026-12-01",
+  "note": "Approximate on-demand list prices per vCPU-hour and GiB-hour by machine family. Verify against the GCP pricing page before relying on them; regenerate with `make prices` (TODO).",
+  "default": "e2",
+  "families": {
+    "e2":  { "cpuCoreHour": 0.021811, "memGiBHour": 0.002923 },
+    "n1":  { "cpuCoreHour": 0.031611, "memGiBHour": 0.004237 },
+    "n2":  { "cpuCoreHour": 0.031611, "memGiBHour": 0.004237 },
+    "n2d": { "cpuCoreHour": 0.027502, "memGiBHour": 0.003686 },
+    "t2d": { "cpuCoreHour": 0.027502, "memGiBHour": 0.003686 },
+    "c2":  { "cpuCoreHour": 0.03398,  "memGiBHour": 0.00455 }
+  }
+}

@@ -1,0 +1,82 @@
+package prom
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"strconv"
+	"time"
+
+	"github.com/gitsize/gitsize/internal/domain"
+)
+
+// IdleUtilThresholdPct is the GPU util below which a sample counts as idle (architecture §17).
+const IdleUtilThresholdPct = 5.0
+
+// GPUQueries builds DCGM + kube-state-metrics PromQL for one container's GPUs.
+// Exported so the exact queries are testable. Empty results mean "no GPU / no exporter".
+func GPUQueries(w domain.WorkloadRef, container string, window time.Duration) []NamedQuery {
+	ns := strconv.Quote(w.Namespace)
+	pod := strconv.Quote(PodRegex(w))
+	ctr := strconv.Quote(container)
+	win := promDuration(window)
+	step := promDuration(Step)
+	sub := "[" + win + ":" + step + "]"
+
+	// kube-state-metrics names the resource nvidia_com_gpu.
+	req := fmt.Sprintf(`sum(kube_pod_container_resource_requests{namespace=%s,container=%s,pod=~%s,resource="nvidia_com_gpu",unit="integer"})`, ns, ctr, pod)
+	// DCGM exporter: match pods by exported namespace/pod labels (common DCGM-exporter layout).
+	util := fmt.Sprintf(`avg by (pod) (DCGM_FI_DEV_GPU_UTIL{namespace=%s,pod=~%s})`, ns, pod)
+	fbUsed := fmt.Sprintf(`avg by (pod) (DCGM_FI_DEV_FB_USED{namespace=%s,pod=~%s})`, ns, pod)
+	fbFree := fmt.Sprintf(`avg by (pod) (DCGM_FI_DEV_FB_FREE{namespace=%s,pod=~%s})`, ns, pod)
+	idle := fmt.Sprintf(`avg by (pod) (DCGM_FI_DEV_GPU_UTIL{namespace=%s,pod=~%s} < bool %g)`, ns, pod, IdleUtilThresholdPct)
+
+	qq := func(p, inner string) string { return fmt.Sprintf(`max(quantile_over_time(%s, (%s)%s))`, p, inner, sub) }
+	avg := func(inner string) string { return fmt.Sprintf(`max(avg_over_time((%s)%s))`, inner, sub) }
+
+	return []NamedQuery{
+		{"gpu_requested", req},
+		{"gpu_util_p95", qq("0.95", util)},
+		{"gpu_fb_used_p99", qq("0.99", fbUsed)},
+		{"gpu_fb_free_p99", qq("0.99", fbFree)},
+		{"gpu_idle_frac", avg(idle)},
+	}
+}
+
+// AttachGPU fills u.GPU when the pod requests a GPU or DCGM reports utilization.
+// Missing DCGM series are treated as zeros (report-only; never fails the CPU/mem path).
+func (s *Source) AttachGPU(ctx context.Context, w domain.WorkloadRef, container string, window time.Duration, u *domain.UsageStats) error {
+	if u == nil {
+		return nil
+	}
+	qs := GPUQueries(w, container, window)
+	at := s.now()
+	vals := make(map[string]float64, len(qs))
+	for _, q := range qs {
+		v, err := s.scalar(ctx, q.PromQL, at)
+		if err != nil {
+			return fmt.Errorf("gpu %s/%s %s: %w", w, container, q.Name, err)
+		}
+		vals[q.Name] = v
+	}
+	requested := int64(math.Round(vals["gpu_requested"]))
+	util := vals["gpu_util_p95"]
+	fbUsed := vals["gpu_fb_used_p99"]
+	fbFree := vals["gpu_fb_free_p99"]
+	idleFrac := vals["gpu_idle_frac"]
+	if requested <= 0 && util == 0 && fbUsed == 0 && fbFree == 0 {
+		return nil // no GPU signal
+	}
+	if requested <= 0 {
+		requested = 1 // DCGM saw a device; request count unknown → assume one for reporting
+	}
+	totalMiB := int64(math.Ceil((fbUsed + fbFree) / (1 << 20)))
+	u.GPU = &domain.GPUStats{
+		Requested:     requested,
+		UtilP95Pct:    util,
+		MemUsedP99MiB: int64(math.Ceil(fbUsed / (1 << 20))),
+		MemTotalMiB:   totalMiB,
+		IdleHoursPct:  math.Min(1, math.Max(0, idleFrac)),
+	}
+	return nil
+}

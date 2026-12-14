@@ -1,0 +1,143 @@
+// Package domain holds gitsize's core types. It must not import any other internal package.
+package domain
+
+import (
+	"fmt"
+	"time"
+)
+
+// WorkloadKind is the Kubernetes kind of a rightsizable workload.
+type WorkloadKind string
+
+// Supported workload kinds.
+const (
+	Deployment  WorkloadKind = "Deployment"
+	StatefulSet WorkloadKind = "StatefulSet"
+	DaemonSet   WorkloadKind = "DaemonSet"
+)
+
+// WorkloadRef uniquely identifies a workload across clusters.
+type WorkloadRef struct {
+	Cluster   string
+	Namespace string
+	Kind      WorkloadKind
+	Name      string
+}
+
+// String renders the ref as "cluster/namespace/Kind/name" for logs and error messages.
+func (r WorkloadRef) String() string {
+	return fmt.Sprintf("%s/%s/%s/%s", r.Cluster, r.Namespace, r.Kind, r.Name)
+}
+
+// Resources holds container requests and limits. A zero value means "unset".
+type Resources struct {
+	CPURequestMilli int64
+	CPULimitMilli   int64
+	MemRequestBytes int64
+	MemLimitBytes   int64
+}
+
+// Container is one container of a workload with its current resources.
+type Container struct {
+	Name    string
+	Image   string
+	Current Resources
+	IsJVM   bool // detected from image/env (-Xmx, JAVA_TOOL_OPTIONS) → special handling
+}
+
+// HPAInfo describes the HorizontalPodAutoscaler targeting a workload, if any.
+type HPAInfo struct {
+	Enabled      bool
+	MinReplicas  int32
+	MaxReplicas  int32
+	CPUTargetPct *int32 // nil if HPA is not CPU-based
+	MemTargetPct *int32
+}
+
+// Workload is a cluster workload as seen by the collector.
+type Workload struct {
+	Ref         WorkloadRef
+	Replicas    int32
+	Containers  []Container
+	HPA         HPAInfo
+	Labels      map[string]string
+	Annotations map[string]string
+}
+
+// UsageStats summarises one container's usage over a window.
+type UsageStats struct {
+	Window         time.Duration
+	DataCoverage   float64 // 0..1 fraction of window with samples
+	CPUP50Milli    int64
+	CPUP95Milli    int64
+	CPUP99Milli    int64
+	CPUMaxMilli    int64
+	MemP95Bytes    int64
+	MemP99Bytes    int64
+	MemMaxBytes    int64
+	OOMKills       int
+	Restarts       int
+	CPUThrottlePct float64   // throttled periods / total periods
+	GPU            *GPUStats // nil if container requests no GPU
+}
+
+// GPUStats is filled from NVIDIA DCGM exporter metrics. Report-only in v0.1.
+type GPUStats struct {
+	Requested     int64   // nvidia.com/gpu count
+	UtilP95Pct    float64 // DCGM_FI_DEV_GPU_UTIL
+	MemUsedP99MiB int64   // DCGM_FI_DEV_FB_USED
+	MemTotalMiB   int64
+	IdleHoursPct  float64 // fraction of window with util < 5%
+}
+
+// Confidence is how much the recommender trusts a recommendation.
+type Confidence string
+
+// Confidence levels.
+const (
+	High   Confidence = "high"
+	Medium Confidence = "medium"
+	Low    Confidence = "low"
+)
+
+// SkipReason explains why a workload got no recommendation.
+type SkipReason string
+
+// ContainerRec is the proposed change for one container.
+type ContainerRec struct {
+	Container string
+	Current   Resources
+	Proposed  Resources
+	Usage     UsageStats
+	Reasons   []string // human-readable, deterministic "why" lines
+}
+
+// Recommendation is the recommender's output for one workload.
+type Recommendation struct {
+	Workload       WorkloadRef
+	Containers     []ContainerRec
+	MonthlySavings float64 // USD, positive = saving
+	Confidence     Confidence
+	Skipped        bool
+	SkipReason     SkipReason
+}
+
+// SourceFormat is the kind of file that owns a workload's resources.
+type SourceFormat string
+
+// Supported source formats.
+const (
+	HelmValues SourceFormat = "helm-values"
+	Kustomize  SourceFormat = "kustomize"
+	Manifest   SourceFormat = "manifest"
+)
+
+// SourceLocation is where in Git a workload's resources are defined.
+type SourceLocation struct {
+	RepoURL   string
+	Revision  string
+	FilePath  string
+	Format    SourceFormat
+	YAMLPaths map[string]string // container name → YAML path, e.g. "api.resources"
+	Strategy  string            // "argocd", "flux", "helm-labels", "search"
+}

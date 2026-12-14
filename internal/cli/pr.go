@@ -1,0 +1,254 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	"github.com/gitsize/gitsize/internal/config"
+	"github.com/gitsize/gitsize/internal/domain"
+	"github.com/gitsize/gitsize/internal/prflow"
+)
+
+// PRRepo is a disposable clone of the GitOps repo. Implemented by gitops.Repo.
+type PRRepo interface {
+	prflow.Repo
+	DefaultBranch(ctx context.Context) (string, error)
+	RemoteURL(ctx context.Context) (string, error)
+	Cleanup() error
+}
+
+// PRDeps are the concretes the pr command needs (wired in main.go).
+type PRDeps struct {
+	CloneRepo  func(ctx context.Context, src, token string) (PRRepo, error)
+	NewLocator func(ctx context.Context, repoDir, repoURL, kubeconfig, kubeContext string, allowed []string) (prflow.Locator, error)
+	NewOpener  func(provider, remoteURL, token string) (prflow.OpenPR, error) // provider = config git.provider
+	NewExplain func(model string, redact bool) (prflow.Explainer, error)      // nil factory = explain disabled
+	Patchers   []prflow.Patcher
+	Validator  prflow.Validator
+}
+
+type prFlags struct {
+	recommendFlags
+	repo, repoURL, base string
+	createPR            bool
+	redact              bool
+}
+
+// Token environment variables, one per git.provider; only read with --create-pr.
+const (
+	TokenEnv       = "GITHUB_TOKEN" // git.provider: github
+	GitLabTokenEnv = "GITLAB_TOKEN" // git.provider: gitlab
+)
+
+// tokenEnvFor returns the env var that holds the API token for a git.provider value.
+func tokenEnvFor(provider string) string {
+	if provider == "gitlab" {
+		return GitLabTokenEnv
+	}
+	return TokenEnv
+}
+
+func newPRCommand(deps Deps) *cobra.Command {
+	fl := &prFlags{}
+	cmd := &cobra.Command{
+		Use:   "pr",
+		Short: "Patch the GitOps repo for each recommendation (dry run by default; --create-pr opens PRs)",
+		Long: `Locates the Git file that owns each workload (ArgoCD Application → repo search), patches only its
+resources, validates the rendered output changed nothing else, and prints the diff. With --create-pr it
+pushes a branch per file and opens (or updates) a pull/merge request. Needs $GITHUB_TOKEN (git.provider:
+github, the default) or $GITLAB_TOKEN (git.provider: gitlab) for --create-pr.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runPR(cmd, deps, fl)
+		},
+	}
+	addClusterFlags(cmd, &fl.scanFlags)
+	f := cmd.Flags()
+	f.StringVar(&fl.repo, "repo", "", "GitOps repo: URL or local path (required); never modified in place, a temp clone is used")
+	f.StringVar(&fl.repoURL, "repo-url", "", "canonical repo URL for ArgoCD matching (default: --repo when it is a URL)")
+	f.StringVar(&fl.base, "base", "", "base branch for PRs (default: the repo's default branch)")
+	f.BoolVar(&fl.createPR, "create-pr", false, "push branches and open PRs (default: dry run, print diffs)")
+	f.BoolVar(&fl.redact, "redact", true, "when explain.enabled, replace namespace/workload names before the LLM call (default: config explain.redact)")
+	f.StringVar(&fl.confidence, "confidence", "medium", "minimum confidence to patch: high|medium|low")
+	f.Float64Var(&fl.minSaving, "min-saving", -1, "minimum monthly saving in USD; -1 uses policy.minMonthlySaving")
+	return cmd
+}
+
+func runPR(cmd *cobra.Command, deps Deps, fl *prFlags) error {
+	ctx := cmd.Context()
+	if fl.repo == "" {
+		return fmt.Errorf("--repo is required")
+	}
+	minConf, ok := confidenceRank[domain.Confidence(fl.confidence)]
+	if !ok {
+		return fmt.Errorf("--confidence must be high|medium|low, got %q", fl.confidence)
+	}
+	provider, err := gitProvider(cmd)
+	if err != nil {
+		return err
+	}
+	token := ""
+	if fl.createPR {
+		env := tokenEnvFor(provider)
+		if token = os.Getenv(env); token == "" {
+			return fmt.Errorf("--create-pr needs $%s for git.provider %s (a token that can push branches and open %s)", env, provider, prKind(provider))
+		}
+	}
+
+	d, err := gather(cmd, deps, &fl.scanFlags)
+	if err != nil {
+		return err
+	}
+	if d.rows == nil {
+		return fmt.Errorf("pr needs usage data: pass --prometheus or set prometheus.url in config")
+	}
+	policy := policyFromConfig(d.cfg.Policy)
+	if fl.minSaving >= 0 {
+		policy.MinMonthlySaving = fl.minSaving
+	}
+	var recs []domain.Recommendation
+	for _, r := range recommendAll(d, policy) {
+		if !r.Skipped && confidenceRank[r.Confidence] >= minConf {
+			recs = append(recs, r)
+		}
+	}
+	out := cmd.OutOrStdout()
+	if len(recs) == 0 {
+		_, err := fmt.Fprintln(out, "No recommendations meet the confidence and saving thresholds; nothing to patch.")
+		return err
+	}
+
+	redact := d.cfg.Explain.Redact
+	if cmd.Flags().Changed("redact") {
+		redact = fl.redact
+	}
+	results, skips, err := executePR(ctx, deps.PR, d, recs, prRun{
+		repo: fl.repo, repoURL: fl.repoURL, base: fl.base,
+		kubeconfig: fl.kubeconfig, kubeContext: fl.kubeContext,
+		createPR: fl.createPR, provider: provider, token: token, redact: redact,
+	})
+	if err != nil {
+		return err
+	}
+	return printPRResults(out, results, skips, fl.createPR)
+}
+
+// prRun is everything executePR needs besides the cluster data and recommendations.
+type prRun struct {
+	repo, repoURL, base, kubeconfig, kubeContext string
+	createPR                                     bool
+	provider, token                              string // provider = config git.provider
+	redact                                       bool   // resolved: flag, else config
+}
+
+// executePR clones the repo, locates and patches each recommendation, and (with createPR) opens PRs.
+// It is shared by `gitsize pr` and the MCP create_rightsizing_pr tool.
+func executePR(ctx context.Context, pd PRDeps, d *clusterData, recs []domain.Recommendation, p prRun) ([]prflow.Result, []prflow.Skip, error) {
+	repo, err := pd.CloneRepo(ctx, p.repo, p.token)
+	if err != nil {
+		return nil, nil, fmt.Errorf("clone %s: %w", p.repo, err)
+	}
+	defer func() { _ = repo.Cleanup() }()
+
+	base := p.base
+	if base == "" {
+		if base, err = repo.DefaultBranch(ctx); err != nil {
+			return nil, nil, err
+		}
+	}
+	remote, err := repo.RemoteURL(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	repoURL := p.repoURL
+	if repoURL == "" && isURL(p.repo) {
+		repoURL = p.repo
+	}
+	loc, err := pd.NewLocator(ctx, repo.Dir(), repoURL, p.kubeconfig, p.kubeContext, d.cfg.Kube.AllowedContexts)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	groups, skips := prflow.Plan(ctx, loc, d.workloads, recs)
+	runner := prflow.Runner{Repo: repo, Base: base, Patchers: pd.Patchers, Validator: pd.Validator}
+	if p.createPR {
+		prURL := remote
+		if isURL(p.repo) {
+			prURL = p.repo
+		}
+		if runner.Open, err = pd.NewOpener(p.provider, prURL, p.token); err != nil {
+			return nil, nil, err
+		}
+		// Explain is optional: a missing ANTHROPIC_API_KEY keeps the deterministic PR body.
+		if d.cfg.Explain.Enabled && pd.NewExplain != nil {
+			if ex, err := pd.NewExplain(d.cfg.Explain.Model, p.redact); err == nil {
+				runner.Explain = ex
+			}
+		}
+	}
+	return runner.Run(ctx, groups), skips, nil
+}
+
+func printPRResults(out interface{ Write([]byte) (int, error) }, results []prflow.Result, skips []prflow.Skip, created bool) error {
+	var buf bytes.Buffer
+	failed := 0
+	for _, r := range results {
+		fmt.Fprintf(&buf, "=== %s\n    file: %s (%s, found via %s)\n    branch: %s\n", r.Title, r.Group.Loc.FilePath, r.Group.Loc.Format, r.Group.Loc.Strategy, r.Branch)
+		switch {
+		case r.Err != nil:
+			failed++
+			fmt.Fprintf(&buf, "    FAILED: %v\n\n", r.Err)
+		case created:
+			fmt.Fprintf(&buf, "    PR: %s\n\n", r.PRURL)
+		default:
+			fmt.Fprintf(&buf, "%s\n\n", r.Diff)
+		}
+	}
+	if len(skips) > 0 {
+		fmt.Fprintf(&buf, "Not patched (%d):\n", len(skips))
+		for _, s := range skips {
+			fmt.Fprintf(&buf, "  %s: %s\n", s.Workload, s.Reason)
+		}
+	}
+	mode := "dry run: nothing pushed (use --create-pr to open PRs)"
+	if created {
+		mode = "PRs opened/updated"
+	}
+	fmt.Fprintf(&buf, "\n%d file group(s), %d failed, %d skipped — %s\n", len(results), failed, len(skips), mode)
+	if _, err := out.Write(buf.Bytes()); err != nil {
+		return fmt.Errorf("write output: %w", err)
+	}
+	if failed > 0 {
+		return fmt.Errorf("%d of %d group(s) failed", failed, len(results))
+	}
+	return nil
+}
+
+// gitProvider reads git.provider from the --config file (default "github").
+func gitProvider(cmd *cobra.Command) (string, error) {
+	path, err := cmd.Flags().GetString("config")
+	if err != nil {
+		return "", fmt.Errorf("read --config flag: %w", err)
+	}
+	cfg, err := config.LoadFile(path, cmd.Flags().Changed("config"))
+	if err != nil {
+		return "", err
+	}
+	return cfg.Git.Provider, nil
+}
+
+func prKind(provider string) string {
+	if provider == "gitlab" {
+		return "merge requests"
+	}
+	return "pull requests"
+}
+
+func isURL(s string) bool {
+	return strings.Contains(s, "://") || strings.HasPrefix(s, "git@")
+}

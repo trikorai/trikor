@@ -1,0 +1,142 @@
+# gitsize
+
+**Kubernetes rightsizing that stays in Git.**
+gitsize finds over-provisioned workloads, calculates safe CPU and memory values from real usage,
+and opens a Pull Request against the exact Helm values, Kustomize overlay, or manifest that owns
+each workload. No runtime mutation. No ArgoCD drift. Every change is a reviewable diff.
+
+> **Status: pre-alpha, under active development.** Interfaces and flags will change.
+
+---
+
+## Why
+
+Most cost tools either **show** you waste (dashboards that turn into a backlog nobody touches) or
+**mutate** your cluster at runtime (webhooks that change requests behind Git's back, so ArgoCD shows
+`OutOfSync` and nobody knows why a pod was OOMKilled at 3 AM).
+
+gitsize does neither. It behaves like a careful senior SRE: it reads metrics, works out the change,
+finds the file that owns the workload, and opens a PR with the numbers and reasoning. You review and
+merge, and your GitOps tool rolls it out as usual.
+
+## How it works
+
+```
+cluster (read-only) ─┐
+Prometheus ──────────┼─▶ recommender ─▶ locate file in Git ─▶ patch + validate ─▶ Pull Request
+pricing ─────────────┘   (deterministic)  (ArgoCD/Flux/Helm/      (only resources
+                                           Kustomize/manifest)     may change)
+```
+
+1. **Scan.** Reads workloads, HPAs, and usage history (p95/p99 CPU, peak memory, OOM kills, throttling).
+2. **Recommend.** A deterministic, tested algorithm proposes new requests and limits with headroom,
+   skips anything risky, and caps each reduction step.
+3. **Locate.** Traces each workload to its source file through ArgoCD Applications, Flux, Helm labels,
+   or a repository search.
+4. **Patch and validate.** Edits only the `resources` fields while keeping comments and formatting,
+   renders before and after, and refuses to open a PR if anything else changed.
+5. **Open a PR.** Shows before and after values, usage evidence, monthly savings, confidence, and how
+   to roll back.
+
+## Safety model
+
+- **Read-only cluster access.** The ClusterRole has only `get`/`list`/`watch`, and no access to secrets.
+- **Dry run by default.** Nothing is written anywhere unless you pass `--create-pr`.
+- **Conservative rules:**
+  - Memory is never set below its observed peak.
+  - No reductions for workloads that were OOMKilled or CPU-throttled.
+  - Each change is capped at 50% per PR.
+  - HPA-aware: changes that would only trigger scale-out are skipped.
+- **The AI never decides numbers.** The optional LLM explainer only writes the PR description from
+  values the algorithm computed, using your own API key.
+- **No telemetry.** Your data stays on your machine.
+
+## Quickstart
+
+Lab / pre-alpha: the kube context allowlist is `kind-gitsize` only until you widen it.
+
+```bash
+make build
+./bin/gitsize version
+
+# Show waste per namespace and workload
+./bin/gitsize scan --context kind-gitsize --kubeconfig ~/.kube/gitsize-kind.yaml \
+  --prometheus http://localhost:9090
+
+# See recommendations
+./bin/gitsize recommend --context kind-gitsize --prometheus http://localhost:9090 -o table
+
+# Shareable HTML audit (includes idle CPU/mem and idle GPU when DCGM is present)
+./bin/gitsize report --context kind-gitsize --prometheus http://localhost:9090 > report.html
+
+# Preview diffs against your GitOps repo (dry run; never modifies your checkout)
+./bin/gitsize pr --context kind-gitsize --prometheus http://localhost:9090 --repo /path/to/gitops
+
+# Open PRs (needs $GITHUB_TOKEN or GitLab + git.provider: gitlab)
+./bin/gitsize pr --context kind-gitsize --prometheus http://localhost:9090 \
+  --repo github.com/acme/gitops --create-pr
+```
+
+Homebrew / release binaries: `.goreleaser.yaml` is ready; publishing needs the GitHub org and tap.
+
+## Use it from Claude Code or Cursor (MCP)
+
+```bash
+claude mcp add gitsize -- ./bin/gitsize mcp --context kind-gitsize --prometheus http://localhost:9090
+```
+
+Then ask: *"Find my five most over-provisioned deployments and open PRs for the high-confidence ones."*
+PR creation through MCP is disabled unless you start the server with `--allow-pr --repo ...`.
+
+## Supported setups
+
+| Source | Status |
+|---|---|
+| Raw manifests | planned for v0.1 |
+| Kustomize (bases and overlays) | planned for v0.1 |
+| ArgoCD Applications | planned for v0.1 |
+| Helm values (verified by test render) | planned for v0.1 |
+| Flux Kustomization / HelmRelease | planned for v0.1 |
+| ArgoCD ApplicationSets, Helmfile, umbrella charts | later |
+
+## Roadmap
+
+- [ ] `scan`: waste report from Prometheus usage and node pricing
+- [ ] `recommend`: deterministic rightsizing with safety rules
+- [ ] `pr`: GitHub PRs for manifests, Kustomize, ArgoCD, and Helm
+- [ ] MCP server for Claude Code and Cursor
+- [ ] Idle and underused GPU report (NVIDIA DCGM)
+- [ ] HTML waste-audit report
+- [ ] GitLab support
+- [ ] In-cluster agent with scheduled PRs
+- [ ] GPU rightsizing PRs (time-slicing/MIG, smaller GPU types, scale-to-zero)
+
+## Configuration
+
+Create a `.gitsize.yaml` file. See [docs/architecture.md](docs/architecture.md) §13 for the full schema.
+
+```yaml
+prometheus:
+  url: http://localhost:9090
+window: 14d
+namespaces:
+  exclude: [kube-system, monitoring]
+policy:
+  cpuHeadroom: 0.15
+  memHeadroom: 0.20
+  maxReductionPerPR: 0.5
+git:
+  provider: github
+  repo: github.com/acme/gitops
+```
+
+## Contributing
+
+Issues and PRs are welcome. Please read [docs/architecture.md](docs/architecture.md) first.
+
+- Every change needs tests. Recommender changes need a table-test case, and patcher changes need a golden file.
+- Run `make test` and `make lint` before opening a PR.
+
+## License
+
+Apache 2.0

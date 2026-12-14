@@ -1,0 +1,177 @@
+package search
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/gitsize/gitsize/internal/domain"
+	"github.com/gitsize/gitsize/internal/patcher/yamledit"
+)
+
+func repo(t *testing.T, files map[string]string) string {
+	t.Helper()
+	root := t.TempDir()
+	for name, content := range files {
+		p := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+func deploy(name, ns string) string {
+	s := "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: " + name + "\n"
+	if ns != "" {
+		s += "  namespace: " + ns + "\n"
+	}
+	return s + "spec:\n  template:\n    spec:\n      containers:\n      - name: api\n"
+}
+
+func workload(ns, name string) domain.Workload {
+	return domain.Workload{
+		Ref:        domain.WorkloadRef{Namespace: ns, Kind: domain.Deployment, Name: name},
+		Containers: []domain.Container{{Name: "api"}},
+	}
+}
+
+func TestLocate(t *testing.T) {
+	tests := []struct {
+		name     string
+		files    map[string]string
+		scope    string
+		w        domain.Workload
+		wantFile string
+		wantErr  string
+	}{
+		{
+			name:     "single match in multi-doc file",
+			files:    map[string]string{"apps/shop.yaml": "kind: Service\nmetadata:\n  name: checkout\n---\n" + deploy("checkout", "")},
+			w:        workload("shop", "checkout"),
+			wantFile: "apps/shop.yaml",
+		},
+		{
+			name:  "namespace breaks a tie",
+			files: map[string]string{"dev/c.yaml": deploy("checkout", "dev"), "prod/c.yaml": deploy("checkout", "prod")},
+			w:     workload("prod", "checkout"), wantFile: "prod/c.yaml",
+		},
+		{
+			name:    "ambiguous without namespaces",
+			files:   map[string]string{"a/c.yaml": deploy("checkout", ""), "b/c.yml": deploy("checkout", "")},
+			w:       workload("prod", "checkout"),
+			wantErr: "found in 2 files",
+		},
+		{
+			name:  "not found",
+			files: map[string]string{"a.yaml": deploy("other", "")},
+			w:     workload("shop", "checkout"),
+		},
+		{
+			name: "helm templates and hidden dirs are skipped",
+			files: map[string]string{
+				"chart/templates/d.yaml": deploy("checkout", ""),
+				".git/x.yaml":            deploy("checkout", ""),
+				"broken.yaml":            "checkout: [unclosed",
+			},
+			w: workload("shop", "checkout"),
+		},
+		{
+			name:  "scope limits the search",
+			files: map[string]string{"apps/c.yaml": deploy("checkout", ""), "other/c.yaml": deploy("checkout", "")},
+			scope: "apps", w: workload("shop", "checkout"), wantFile: "apps/c.yaml",
+		},
+		{
+			name: "shared kustomize base is refused",
+			files: map[string]string{
+				"base/deploy.yaml":                 deploy("checkout", ""),
+				"base/kustomization.yaml":          "resources:\n- deploy.yaml\n",
+				"overlays/prod/kustomization.yaml": "resources:\n- ../../base\n",
+			},
+			w:       workload("shop", "checkout"),
+			wantErr: "kustomize base used by overlays/prod",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := repo(t, tt.files)
+			loc, err := Locator{RepoDir: root, Scope: tt.scope}.Locate(context.Background(), tt.w)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.wantFile == "" {
+				if loc != nil {
+					t.Fatalf("want not found, got %+v", loc)
+				}
+				return
+			}
+			if loc == nil || loc.FilePath != tt.wantFile || loc.Format != domain.Manifest || loc.Strategy != "search" {
+				t.Fatalf("loc = %+v", loc)
+			}
+			if loc.YAMLPaths["api"] != "spec.template.spec.containers[name=api].resources" {
+				t.Errorf("yaml path = %q", loc.YAMLPaths["api"])
+			}
+		})
+	}
+}
+
+func TestSharedBaseIsUnsupported(t *testing.T) {
+	root := repo(t, map[string]string{
+		"base/d.yaml":             deploy("checkout", ""),
+		"prod/kustomization.yaml": "resources:\n- ../base/d.yaml\n",
+	})
+	_, err := Locator{RepoDir: root}.Locate(context.Background(), workload("shop", "checkout"))
+	if !errors.Is(err, yamledit.ErrUnsupported) {
+		t.Errorf("err = %v, want ErrUnsupported", err)
+	}
+}
+
+// The deprecated `bases:` field and `components:` also pull a directory into an overlay.
+func TestSharedBaseViaBasesAndComponents(t *testing.T) {
+	for _, field := range []string{"bases", "components"} {
+		t.Run(field, func(t *testing.T) {
+			root := repo(t, map[string]string{
+				"base/d.yaml":             deploy("checkout", ""),
+				"prod/kustomization.yaml": field + ":\n- ../base\n",
+			})
+			_, err := Locator{RepoDir: root}.Locate(context.Background(), workload("shop", "checkout"))
+			if !errors.Is(err, yamledit.ErrUnsupported) {
+				t.Errorf("err = %v, want ErrUnsupported", err)
+			}
+		})
+	}
+}
+
+// Ambiguity is a deliberate refusal, so callers classify it like every other unsupported shape.
+func TestAmbiguousIsUnsupported(t *testing.T) {
+	root := repo(t, map[string]string{"a/d.yaml": deploy("checkout", ""), "b/d.yaml": deploy("checkout", "")})
+	_, err := Locator{RepoDir: root}.Locate(context.Background(), workload("shop", "checkout"))
+	if !errors.Is(err, yamledit.ErrUnsupported) || !strings.Contains(err.Error(), "cannot tell") {
+		t.Errorf("err = %v, want ErrUnsupported ambiguity", err)
+	}
+}
+
+// ArgoCD/Flux scope the search to the app's path; an overlay elsewhere in the repo that pulls
+// in that path still makes it a shared base.
+func TestSharedBaseOutsideScope(t *testing.T) {
+	root := repo(t, map[string]string{
+		"apps/base/d.yaml":             deploy("checkout", ""),
+		"apps/prod/kustomization.yaml": "resources:\n- ../base\n",
+	})
+	_, err := Locator{RepoDir: root, Scope: "apps/base"}.Locate(context.Background(), workload("shop", "checkout"))
+	if !errors.Is(err, yamledit.ErrUnsupported) || !strings.Contains(err.Error(), "apps/prod") {
+		t.Errorf("err = %v, want shared-base refusal naming apps/prod", err)
+	}
+}

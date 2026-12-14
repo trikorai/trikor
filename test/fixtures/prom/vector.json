@@ -1,0 +1,1 @@
+{"status":"success","data":{"resultType":"vector","result":[{"metric":{"pod":"checkout-7d9f8b6c5-x2kqp"},"value":[1764547200.123,"0.2345"]},{"metric":{"pod":"checkout-7d9f8b6c5-abcde"},"value":[1764547200.123,"NaN"]}]}}

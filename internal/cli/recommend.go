@@ -1,0 +1,221 @@
+package cli
+
+import (
+	"bytes"
+	"cmp"
+	"encoding/json"
+	"fmt"
+	"io"
+	"slices"
+	"text/tabwriter"
+
+	"github.com/spf13/cobra"
+
+	"github.com/gitsize/gitsize/internal/config"
+	"github.com/gitsize/gitsize/internal/domain"
+	"github.com/gitsize/gitsize/internal/recommender"
+)
+
+type recommendFlags struct {
+	scanFlags
+	output      string
+	confidence  string
+	minSaving   float64
+	showSkipped bool
+}
+
+func newRecommendCommand(deps Deps) *cobra.Command {
+	fl := &recommendFlags{}
+	cmd := &cobra.Command{
+		Use:   "recommend",
+		Short: "Compute safe requests/limits from usage (deterministic; needs Prometheus)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runRecommend(cmd, deps, fl)
+		},
+	}
+	addClusterFlags(cmd, &fl.scanFlags)
+	f := cmd.Flags()
+	f.StringVarP(&fl.output, "output", "o", "table", "output format: table|json|md")
+	f.StringVar(&fl.confidence, "confidence", "low", "minimum confidence to show: high|medium|low")
+	f.Float64Var(&fl.minSaving, "min-saving", -1, "minimum monthly saving in USD; -1 uses policy.minMonthlySaving")
+	f.BoolVar(&fl.showSkipped, "show-skipped", false, "also list skipped workloads with the reason")
+	return cmd
+}
+
+func runRecommend(cmd *cobra.Command, deps Deps, fl *recommendFlags) error {
+	minConf, ok := confidenceRank[domain.Confidence(fl.confidence)]
+	if !ok {
+		return fmt.Errorf("--confidence must be high|medium|low, got %q", fl.confidence)
+	}
+	render, ok := renderers[fl.output]
+	if !ok {
+		return fmt.Errorf("--output must be table|json|md, got %q", fl.output)
+	}
+	d, err := gather(cmd, deps, &fl.scanFlags)
+	if err != nil {
+		return err
+	}
+	if d.rows == nil {
+		return fmt.Errorf("recommend needs usage data: pass --prometheus or set prometheus.url in config")
+	}
+
+	policy := policyFromConfig(d.cfg.Policy)
+	if fl.minSaving >= 0 {
+		policy.MinMonthlySaving = fl.minSaving
+	}
+	shown, skipped := selectRecs(recommendAll(d, policy), minConf, fl.showSkipped)
+	return render(cmd.OutOrStdout(), shown, skipped)
+}
+
+// selectRecs splits recs into shown (not skipped, at least minConf, biggest saving first)
+// and skipped (nil unless keepSkipped).
+func selectRecs(recs []domain.Recommendation, minConf int, keepSkipped bool) (shown, skipped []domain.Recommendation) {
+	for _, r := range recs {
+		switch {
+		case r.Skipped:
+			skipped = append(skipped, r)
+		case confidenceRank[r.Confidence] >= minConf:
+			shown = append(shown, r)
+		}
+	}
+	slices.SortStableFunc(shown, func(a, b domain.Recommendation) int { return cmp.Compare(b.MonthlySavings, a.MonthlySavings) })
+	if !keepSkipped {
+		skipped = nil
+	}
+	return shown, skipped
+}
+
+var confidenceRank = map[domain.Confidence]int{domain.Low: 0, domain.Medium: 1, domain.High: 2}
+
+// policyFromConfig maps user config onto the recommender's defaults.
+func policyFromConfig(c config.Policy) recommender.Policy {
+	p := recommender.DefaultPolicy()
+	p.CPUPercentile = c.CPUPercentile
+	p.CPUHeadroom = c.CPUHeadroom
+	p.MemHeadroom = c.MemHeadroom
+	p.MaxReductionPerPR = c.MaxReductionPerPR
+	p.MinCoverage = c.MinCoverage
+	p.CPULimits = c.CPULimits
+	p.MinMonthlySaving = c.MinMonthlySaving
+	return p
+}
+
+// recommendAll groups usage rows by workload and runs the recommender on each.
+func recommendAll(d *clusterData, p recommender.Policy) []domain.Recommendation {
+	usage := map[domain.WorkloadRef]map[string]domain.UsageStats{}
+	for _, r := range d.rows {
+		if usage[r.workload.Ref] == nil {
+			usage[r.workload.Ref] = map[string]domain.UsageStats{}
+		}
+		usage[r.workload.Ref][r.container.Name] = r.usage
+	}
+	out := make([]domain.Recommendation, 0, len(d.workloads))
+	for _, w := range d.workloads {
+		cpu, mem := d.ratesFor(w.Ref)
+		out = append(out, recommender.Recommend(w, usage[w.Ref], p, recommender.Rates{CPUCoreHour: cpu, MemGiBHour: mem}))
+	}
+	return out
+}
+
+type renderer func(out io.Writer, shown, skipped []domain.Recommendation) error
+
+var renderers = map[string]renderer{"table": renderTable, "json": renderJSON, "md": renderMarkdown}
+
+func renderTable(out io.Writer, shown, skipped []domain.Recommendation) error {
+	var buf bytes.Buffer
+	tw := tabwriter.NewWriter(&buf, 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintln(tw, "NAMESPACE\tKIND\tNAME\tCONTAINER\tCPU REQ\tCPU LIM\tMEM REQ\tMEM LIM\tCONFIDENCE\tSAVING $/MO")
+	for _, r := range shown {
+		for i, c := range r.Containers {
+			saving, conf := "", ""
+			if i == 0 {
+				saving, conf = fmt.Sprintf("%.2f", r.MonthlySavings), string(r.Confidence)
+			}
+			_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+				r.Workload.Namespace, r.Workload.Kind, r.Workload.Name, c.Container,
+				change(c.Current.CPURequestMilli, c.Proposed.CPURequestMilli, milli),
+				change(c.Current.CPULimitMilli, c.Proposed.CPULimitMilli, milli),
+				change(c.Current.MemRequestBytes, c.Proposed.MemRequestBytes, mib),
+				change(c.Current.MemLimitBytes, c.Proposed.MemLimitBytes, mib),
+				conf, saving)
+		}
+	}
+	_ = tw.Flush()
+	_, _ = fmt.Fprintf(&buf, "\n%d recommendation(s), total saving $%.2f/month\n", len(shown), totalSavings(shown))
+	writeSkipped(&buf, skipped)
+	return writeOut(out, buf.Bytes())
+}
+
+func renderMarkdown(out io.Writer, shown, skipped []domain.Recommendation) error {
+	var buf bytes.Buffer
+	_, _ = fmt.Fprintf(&buf, "# gitsize recommendations\n\n**%d workload(s), total saving ~$%.2f/month**\n\n", len(shown), totalSavings(shown))
+	_, _ = fmt.Fprintln(&buf, "| Workload | Container | CPU req | CPU limit | Mem req | Mem limit | Confidence | Saving $/mo |")
+	_, _ = fmt.Fprintln(&buf, "|---|---|---|---|---|---|---|---|")
+	for _, r := range shown {
+		for _, c := range r.Containers {
+			_, _ = fmt.Fprintf(&buf, "| %s | %s | %s | %s | %s | %s | %s | %.2f |\n",
+				r.Workload.Namespace+"/"+r.Workload.Name, c.Container,
+				change(c.Current.CPURequestMilli, c.Proposed.CPURequestMilli, milli),
+				change(c.Current.CPULimitMilli, c.Proposed.CPULimitMilli, milli),
+				change(c.Current.MemRequestBytes, c.Proposed.MemRequestBytes, mib),
+				change(c.Current.MemLimitBytes, c.Proposed.MemLimitBytes, mib),
+				r.Confidence, r.MonthlySavings)
+		}
+	}
+	for _, r := range shown {
+		_, _ = fmt.Fprintf(&buf, "\n## %s/%s (%s)\n\n", r.Workload.Namespace, r.Workload.Name, r.Workload.Kind)
+		for _, c := range r.Containers {
+			for _, reason := range c.Reasons {
+				_, _ = fmt.Fprintf(&buf, "- `%s` %s\n", c.Container, reason)
+			}
+		}
+	}
+	if len(skipped) > 0 {
+		_, _ = fmt.Fprintln(&buf, "\n## Skipped")
+		for _, r := range skipped {
+			_, _ = fmt.Fprintf(&buf, "- %s/%s: %s\n", r.Workload.Namespace, r.Workload.Name, r.SkipReason)
+		}
+	}
+	return writeOut(out, buf.Bytes())
+}
+
+func renderJSON(out io.Writer, shown, skipped []domain.Recommendation) error {
+	b, err := json.MarshalIndent(append(shown, skipped...), "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode json: %w", err)
+	}
+	return writeOut(out, append(b, '\n'))
+}
+
+func writeSkipped(buf *bytes.Buffer, skipped []domain.Recommendation) {
+	if len(skipped) == 0 {
+		return
+	}
+	_, _ = fmt.Fprintf(buf, "\nSkipped (%d):\n", len(skipped))
+	for _, r := range skipped {
+		_, _ = fmt.Fprintf(buf, "  %s/%s/%s: %s\n", r.Workload.Namespace, r.Workload.Kind, r.Workload.Name, r.SkipReason)
+	}
+}
+
+func change(cur, prop int64, format func(int64) string) string {
+	if cur == prop {
+		return format(cur)
+	}
+	return format(cur) + " → " + format(prop)
+}
+
+func totalSavings(recs []domain.Recommendation) float64 {
+	var t float64
+	for _, r := range recs {
+		t += r.MonthlySavings
+	}
+	return t
+}
+
+func writeOut(out io.Writer, b []byte) error {
+	if _, err := out.Write(b); err != nil {
+		return fmt.Errorf("write output: %w", err)
+	}
+	return nil
+}

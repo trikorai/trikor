@@ -1,0 +1,7 @@
+go test fuzz v1
+string("r:\n  s:\n  s:")
+uint16(74)
+uint16(182)
+uint16(26)
+uint16(14)
+byte('/')

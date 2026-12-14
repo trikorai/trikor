@@ -1,0 +1,12 @@
+apiVersion: v2
+name: gitsize
+description: Schedule gitsize as a CronJob to open rightsizing PRs against a GitOps repo
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords: [kubernetes, gitops, rightsizing, cost]
+home: https://github.com/gitsize/gitsize
+sources:
+  - https://github.com/gitsize/gitsize
+maintainers:
+  - name: gitsize

@@ -1,0 +1,599 @@
+# gitsize — Architecture (v0.1)
+
+> Working name. GitOps-native Kubernetes rightsizing: scan a cluster, compute safe resource values,
+> and open Pull Requests against the exact Helm / Kustomize / manifest file that owns each workload.
+> No runtime mutation, no ArgoCD drift.
+
+---
+
+## 1. Design principles
+
+1. **Read-only cluster access.** The tool never writes to the cluster. Its only write path is a Git PR.
+2. **Git is the source of truth.** Every change is a reviewable diff to the file that owns the workload.
+3. **Deterministic engine, AI for words only.** All numbers (requests, limits, savings) come from a
+   deterministic, tested algorithm. The LLM only writes PR descriptions and explanations — it never
+   decides a value. This is what makes the tool trustworthy to senior SREs.
+4. **Safe by default.** Dry-run unless `--create-pr`. Skip anything with insufficient data, recent OOMs,
+   or unknown ownership. Cap reduction per PR.
+5. **Minimal diffs.** Preserve comments, key order, and formatting. A PR that reformats a whole file
+   will never be merged.
+6. **Nothing leaves the machine** unless the user enables the LLM explainer with their own API key.
+7. **Pluggable everything.** Metrics source, pricing, Git provider, and ownership strategies are
+   interfaces, so Phase 2 (agent + SaaS) reuses the same core.
+
+---
+
+## 2. High-level flow
+
+```
+            ┌────────────┐   ┌──────────────┐   ┌──────────────┐
+            │ Kubernetes │   │  Prometheus  │   │ Pricing      │
+            │ API (RO)   │   │  / OpenCost  │   │ (table/API)  │
+            └─────┬──────┘   └──────┬───────┘   └──────┬───────┘
+                  │ inventory       │ usage stats      │ $/core-h, $/GB-h
+                  ▼                 ▼                  ▼
+            ┌─────────────────────────────────────────────────┐
+            │                 collector                       │
+            │  Workloads + containers + HPA + OOM history     │
+            └──────────────────────┬──────────────────────────┘
+                                   ▼
+            ┌─────────────────────────────────────────────────┐
+            │            recommender (deterministic)          │
+            │  p95/p99 + headroom + guards → Recommendation   │
+            └──────────────────────┬──────────────────────────┘
+                                   ▼
+            ┌─────────────────────────────────────────────────┐
+            │       locator  (workload → file + YAML path)    │
+            │  ArgoCD/Flux CRs → Helm labels → repo search    │
+            └──────────────────────┬──────────────────────────┘
+                                   ▼
+            ┌─────────────────────────────────────────────────┐
+            │  patcher (Helm values / Kustomize / raw YAML)   │
+            │  + validator (render diff, schema check)        │
+            └──────────────────────┬──────────────────────────┘
+                                   ▼
+        ┌──────────────┐   ┌───────────────┐   ┌──────────────────┐
+        │ explainer    │──▶│ PR provider   │   │ reporter         │
+        │ (LLM, opt.)  │   │ GitHub/GitLab │   │ table/MD/HTML/JSON│
+        └──────────────┘   └───────────────┘   └──────────────────┘
+
+      Interfaces on top:  CLI (cobra)   |   MCP server (stdio)   |   Phase 2: in-cluster agent
+```
+
+---
+
+## 3. Repository layout
+
+```
+gitsize/
+├── cmd/
+│   └── gitsize/
+│       └── main.go                 # cobra root; wires dependencies
+├── internal/
+│   ├── cli/                        # cobra commands: scan, recommend, pr, report, mcp, version
+│   ├── config/                     # .gitsize.yaml loading, defaults, validation
+│   ├── domain/                     # core types (Workload, Usage, Recommendation...) — no deps
+│   ├── collector/
+│   │   ├── kube/                   # client-go inventory: Deployments, StatefulSets, DaemonSets, HPA
+│   │   └── prom/                   # PromQL queries → domain.UsageStats
+│   ├── pricing/                    # node instance type → $/core-h, $/GB-h (embedded tables + API)
+│   ├── recommender/                # deterministic algorithm + guards + confidence score
+│   ├── locator/
+│   │   ├── argocd/                 # Application CR → repo/path/valueFiles
+│   │   ├── flux/                   # Kustomization / HelmRelease → repo/path
+│   │   ├── helmlabels/             # meta.helm.sh/release-name etc.
+│   │   └── search/                 # fallback: scan repo YAML for kind/name/namespace
+│   ├── patcher/
+│   │   ├── helm/                   # find values path via probe-render; edit values file
+│   │   ├── kustomize/              # edit base or add patch in overlay
+│   │   └── manifest/               # edit raw YAML in place
+│   ├── validate/                   # helm template / kustomize build; diff must touch only resources
+│   ├── gitops/                     # go-git clone/branch/commit
+│   ├── provider/
+│   │   ├── github/                 # go-github: open/update PRs, dedupe
+│   │   └── gitlab/
+│   ├── explain/                    # LLM explainer (Anthropic Go SDK), templates, redaction
+│   ├── report/                     # table, markdown, HTML, JSON outputs
+│   └── mcpserver/                  # MCP tools exposing scan/recommend/pr
+├── pkg/
+│   └── api/                        # stable public types (for SaaS/agent later)
+├── deploy/
+│   ├── rbac/readonly-clusterrole.yaml
+│   └── helm/gitsize/               # chart for running as CronJob (Phase 1.5)
+├── test/
+│   ├── fixtures/                   # recorded Prometheus responses, sample repos
+│   ├── golden/                     # expected patched files
+│   └── e2e/                        # kind + Online Boutique + ArgoCD
+├── docs/
+├── .goreleaser.yaml
+├── .golangci.yaml
+├── CLAUDE.md                       # rules for AI-assisted development (see §15)
+└── go.mod
+```
+
+Rule: `domain` imports nothing internal. Everything else depends on `domain` and on interfaces,
+never on each other's concrete types. `cmd/gitsize/main.go` is the only place that wires concretes.
+
+---
+
+## 4. Core domain types (`internal/domain`)
+
+```go
+package domain
+
+import "time"
+
+type WorkloadKind string
+
+const (
+    Deployment  WorkloadKind = "Deployment"
+    StatefulSet WorkloadKind = "StatefulSet"
+    DaemonSet   WorkloadKind = "DaemonSet"
+)
+
+type WorkloadRef struct {
+    Cluster   string
+    Namespace string
+    Kind      WorkloadKind
+    Name      string
+}
+
+type Resources struct {
+    CPURequestMilli int64 // 0 = unset
+    CPULimitMilli   int64
+    MemRequestBytes int64
+    MemLimitBytes   int64
+}
+
+type Container struct {
+    Name      string
+    Image     string
+    Current   Resources
+    IsJVM     bool // detected from image/env (-Xmx, JAVA_TOOL_OPTIONS) → special handling
+}
+
+type HPAInfo struct {
+    Enabled       bool
+    MinReplicas   int32
+    MaxReplicas   int32
+    CPUTargetPct  *int32 // nil if HPA is not CPU-based
+    MemTargetPct  *int32
+}
+
+type Workload struct {
+    Ref         WorkloadRef
+    Replicas    int32
+    Containers  []Container
+    HPA         HPAInfo
+    Labels      map[string]string
+    Annotations map[string]string
+}
+
+type UsageStats struct {
+    Window        time.Duration // e.g. 14 days
+    DataCoverage  float64       // 0..1 fraction of window with samples
+    CPUP50Milli   int64
+    CPUP95Milli   int64
+    CPUP99Milli   int64
+    CPUMaxMilli   int64
+    MemP95Bytes   int64
+    MemP99Bytes   int64
+    MemMaxBytes   int64
+    OOMKills      int        // in window
+    Restarts      int
+    CPUThrottlePct float64   // throttled periods / total periods
+    GPU            *GPUStats // nil if container requests no GPU
+}
+
+// Filled from NVIDIA DCGM exporter metrics. Report-only in v0.1; rightsizing PRs in v0.2.
+type GPUStats struct {
+    Requested      int64   // nvidia.com/gpu count
+    UtilP95Pct     float64 // DCGM_FI_DEV_GPU_UTIL
+    MemUsedP99MiB  int64   // DCGM_FI_DEV_FB_USED
+    MemTotalMiB    int64
+    IdleHoursPct   float64 // fraction of window with util < 5%
+}
+
+type Confidence string
+
+const (
+    High   Confidence = "high"
+    Medium Confidence = "medium"
+    Low    Confidence = "low"
+)
+
+type SkipReason string
+
+type ContainerRec struct {
+    Container   string
+    Current     Resources
+    Proposed    Resources
+    Usage       UsageStats
+    Reasons     []string   // human-readable "why" lines, deterministic
+}
+
+type Recommendation struct {
+    Workload        WorkloadRef
+    Containers      []ContainerRec
+    MonthlySavings  float64    // USD, positive = saving
+    Confidence      Confidence
+    Skipped         bool
+    SkipReason      SkipReason
+}
+
+// Where in Git a workload's resources are defined.
+type SourceLocation struct {
+    RepoURL   string
+    Revision  string
+    FilePath  string
+    Format    SourceFormat // HelmValues | Kustomize | Manifest
+    YAMLPaths map[string]string // container name → YAML path, e.g. "api.resources"
+    Strategy  string            // "argocd", "flux", "helm-labels", "search"
+}
+
+type SourceFormat string
+
+const (
+    HelmValues SourceFormat = "helm-values"
+    Kustomize  SourceFormat = "kustomize"
+    Manifest   SourceFormat = "manifest"
+)
+```
+
+---
+
+## 5. Interfaces (the seams)
+
+```go
+// collector
+type Inventory interface {
+    ListWorkloads(ctx context.Context, f Filter) ([]domain.Workload, error)
+}
+
+type MetricsSource interface {
+    Usage(ctx context.Context, w domain.WorkloadRef, container string, window time.Duration) (domain.UsageStats, error)
+}
+
+// pricing
+type PriceModel interface {
+    // Blended cost of one core-hour and one GiB-hour for the nodes this workload runs on.
+    UnitCost(ctx context.Context, w domain.WorkloadRef) (cpuCoreHour, memGiBHour float64, err error)
+}
+
+// recommender
+type Recommender interface {
+    Recommend(w domain.Workload, usage map[string]domain.UsageStats, p Policy) domain.Recommendation
+}
+
+// locator
+type Locator interface {
+    Name() string
+    Locate(ctx context.Context, w domain.Workload) (*domain.SourceLocation, error) // nil, nil = not found
+}
+
+// patcher
+type Patcher interface {
+    Supports(f domain.SourceFormat) bool
+    Apply(repoDir string, loc domain.SourceLocation, rec domain.Recommendation) (changedFiles []string, err error)
+}
+
+// validation
+type Validator interface {
+    // Renders before/after and asserts only resources fields changed.
+    Validate(ctx context.Context, repoDir string, loc domain.SourceLocation, rec domain.Recommendation) error
+}
+
+// explainer (optional)
+type Explainer interface {
+    PRBody(ctx context.Context, recs []domain.Recommendation) (string, error)
+}
+
+// PR provider
+type PRProvider interface {
+    FindOpen(ctx context.Context, repo, marker string) (*PR, error)
+    OpenOrUpdate(ctx context.Context, req PRRequest) (*PR, error)
+}
+```
+
+Locators run as a **chain** in priority order; the first non-nil result wins and records its
+`Strategy`, so the PR body can say *how* the file was found.
+
+---
+
+## 6. Collector
+
+### 6.1 Kubernetes inventory (`collector/kube`)
+- `client-go` with the user's kubeconfig context; list Deployments, StatefulSets, DaemonSets, HPAs
+  (`autoscaling/v2`), and Pods (for owner refs + JVM detection via env/args).
+- Map HPA → target workload via `scaleTargetRef`.
+- Filter by namespace include/exclude, label selectors, and skip `kube-system`-style namespaces by default.
+
+### 6.2 Prometheus (`collector/prom`)
+Uses `github.com/prometheus/client_golang/api/prometheus/v1`. Default window 14d, step 5m.
+
+| Signal | PromQL (per container) |
+|---|---|
+| CPU usage | `sum by (pod) (rate(container_cpu_usage_seconds_total{namespace=NS, container=C, pod=~POD_RE}[5m]))` |
+| CPU p95 over window | `quantile_over_time(0.95, (<cpu usage query>)[14d:5m])` |
+| Memory working set | `max by (pod) (container_memory_working_set_bytes{namespace=NS, container=C, pod=~POD_RE})` |
+| Memory p99 / max | `quantile_over_time(0.99, (...)[14d:5m])`, `max_over_time(...)` |
+| OOM kills | `increase(kube_pod_container_status_restarts_total[14d])` joined with `kube_pod_container_status_last_terminated_reason{reason="OOMKilled"}` |
+| CPU throttling | `rate(container_cpu_cfs_throttled_periods_total[5m]) / rate(container_cpu_cfs_periods_total[5m])` |
+| Data coverage | `count_over_time(...)` vs expected samples |
+
+- Aggregate across pods: take the **max of per-pod p95** (conservative) — not the average.
+- Queries run concurrently with a bounded worker pool (`errgroup` + semaphore); cache results per run.
+- Optional `OpenCostSource` implementing `MetricsSource`/`PriceModel` for users already running OpenCost.
+
+---
+
+## 7. Pricing (`pricing`)
+- Read node label `node.kubernetes.io/instance-type`, `topology.kubernetes.io/region`,
+  and capacity type (spot/preemptible labels for GKE/EKS/Karpenter).
+- v1: embedded JSON price tables for common GCP/AWS/Azure instance types (regenerated by a
+  `make prices` script from public pricing APIs), split into $/core-h and $/GiB-h using a
+  fixed CPU:memory cost ratio (same approach OpenCost uses).
+- Workload unit cost = weighted average over the nodes its pods ran on.
+- Savings = Σ containers (Δ CPU cores × core-h + Δ GiB × GiB-h) × replicas (avg, or HPA avg) × 730.
+- Later: billing export (GCP BigQuery export / AWS CUR) for real negotiated prices.
+
+---
+
+## 8. Recommender (the core logic)
+
+All parameters come from `Policy` (config) with these defaults:
+
+```
+window: 14d          minCoverage: 0.8         cpuPercentile: p95
+cpuHeadroom: 15%     memHeadroom: 20%         maxReductionPerPR: 50%
+minCPU: 10m          minMem: 32Mi             roundCPU: 5m   roundMem: 8Mi
+```
+
+**Per container:**
+
+1. **Guards → skip** (with a reason):
+   - `DataCoverage < minCoverage` → "not enough data".
+   - Workload younger than window.
+   - Explicit opt-out annotation `gitsize.io/skip: "true"`.
+2. **CPU request** = `max(minCPU, round(P95 × (1 + cpuHeadroom)))`.
+   - If `CPUThrottlePct > 5%` → never reduce; propose raising the limit instead.
+3. **Memory request** = `max(minMem, round(max(P99, MaxObserved) × (1 + memHeadroom)))`.
+   - Memory is **never** set below max observed working set.
+   - If `OOMKills > 0` in window → never reduce; propose `MaxObserved × 1.3` (an *increase* is a valid PR).
+4. **Limits:**
+   - Memory limit = memory request (guaranteed memory; avoids noisy-neighbour OOM), unless the user
+     policy keeps a ratio.
+   - CPU limit: keep the existing ratio by default; policy option `cpuLimits: remove` for teams that
+     follow the "no CPU limits" practice.
+5. **Step cap:** a single PR may reduce any value by at most `maxReductionPerPR`; larger cuts happen
+   over successive PRs. This is the single most important trust feature.
+6. **HPA interaction:** if the HPA targets CPU utilization, lowering requests raises utilization %
+   and makes it scale out sooner. Compute the expected replica change
+   `newReplicas ≈ currentAvgReplicas × (oldRequest / newRequest) × (actualUtil / target)`;
+   if savings net out to ≤ 0, skip with reason "HPA would scale out — no net saving".
+7. **JVM containers:** if `-Xmx`/`MaxRAMPercentage` is detected, memory changes are flagged
+   Medium confidence and the PR notes that the heap flag may also need changing.
+8. **Confidence:** High = coverage ≥ 0.95, no OOM/throttle, no HPA/JVM caveats; Medium = one
+   caveat; Low = multiple caveats (Low is reported but never PR'd by default).
+9. **Noise filter:** skip changes saving < $5/month or < 10% change — not worth a reviewer's time.
+
+Every rule appends a deterministic line to `Reasons`, e.g.
+`"memory: p99 412Mi, max 455Mi, +20% headroom → 546Mi (was 2Gi)"`. These lines are the PR
+body's source of truth; the LLM only rephrases and summarizes them.
+
+---
+
+## 9. Locator (workload → Git file) — the moat
+
+Chain, in order:
+
+1. **ArgoCD** (`locator/argocd`): read `Application` CRs (`argoproj.io/v1alpha1`) using the
+   dynamic client. Match the workload via the `argocd.argoproj.io/instance` label or the app's
+   `status.resources`. Gives `spec.source.repoURL`, `path`, `targetRevision`, `helm.valueFiles`,
+   or `kustomize` — an exact mapping. Support `spec.sources` (multi-source apps).
+2. **Flux** (`locator/flux`): `Kustomization` / `HelmRelease` + `GitRepository` CRs, matched by
+   `kustomize.toolkit.fluxcd.io/name` / `helm.toolkit.fluxcd.io/name` labels.
+3. **Helm labels** (`locator/helmlabels`): `meta.helm.sh/release-name`,
+   `app.kubernetes.io/instance`, `helm.sh/chart` → search the configured repo for a values file
+   referencing that release.
+4. **Search** (`locator/search`): walk repo YAML, match `kind` + `metadata.name` (+ namespace).
+   Used for raw-manifest repos.
+
+If no strategy matches → workload is reported but not PR'd ("owner not found in Git").
+
+v0.1 priority: ArgoCD + Kustomize + raw manifests first, Helm values second. ApplicationSets
+(resolve generated Applications via their CRs, not the generator), Helmfile, and umbrella charts
+are reported as "unsupported" with a clear message until the corpus shows which to add next.
+
+### 9.1 Finding the right Helm values key (probe-render)
+Charts name resource keys differently (`resources`, `api.resources`, `deployment.resources`,
+`containers[0].resources`). Do not guess — verify:
+
+1. Collect candidate paths: common conventions + any `.Values.<path>.resources` references parsed
+   from the chart's templates.
+2. For each candidate, render the chart with a **sentinel value** (e.g. `cpu: 777m`) at that path.
+   v0.1 shells out to the user's `helm template` binary (`exec.Command`) behind a `Renderer`
+   interface — avoids Helm SDK pain with chart dependencies and custom functions. Swap to the
+   in-process SDK later without touching callers.
+3. The candidate whose render puts `777m` into the target container's resources is the correct key.
+4. Cache the mapping per chart+version.
+
+### 9.2 Patching
+- Use `sigs.k8s.io/kustomize/kyaml` (`yaml.RNode`) for all edits — it preserves comments, key
+  order, and formatting, producing minimal diffs.
+- **Helm:** edit the most specific values file in `valueFiles` (env overlay before base).
+- **Kustomize:** if the overlay already patches the container, edit that patch; otherwise add a
+  strategic-merge patch file in the overlay and register it in `kustomization.yaml` — never
+  edit a shared base used by other environments.
+- **Manifest:** edit the container's `resources` in place.
+
+### 9.3 Validation (`validate`) — mandatory before any PR
+1. Render before & after (`helm template` in-process / kustomize `krusty`).
+2. Diff the rendered objects; **fail if anything other than the target containers' `resources`
+   changed.**
+3. Schema-check rendered output (kubeconform library).
+4. Golden-file tests in CI for each patcher.
+
+---
+
+## 10. PR flow (`gitops` + `provider`)
+
+- Clone with `go-git` (shallow), branch `gitsize/<namespace>-<app>-<short-hash>`.
+- **Batching:** one PR per Git file / ArgoCD app (configurable: per workload, per namespace).
+- **Dedupe:** PR body contains a hidden marker `<!-- gitsize:id=<hash of workload+file> -->`.
+  If an open PR with that marker exists → update it instead of opening a new one.
+- PR title: `gitsize: rightsize checkout (prod) — save ~$412/mo`.
+- PR body (template, LLM optional):
+  - Summary line + total monthly saving.
+  - Table: container | CPU req before→after | Mem req before→after | p95 CPU | p99/max mem | OOMs | confidence.
+  - "Why" section from deterministic `Reasons`.
+  - Risk & rollback: "Revert this PR; ArgoCD will resync."
+  - How the file was found (`Strategy`).
+- Labels: `gitsize`, `cost-optimization`, confidence label.
+- Token: GitHub fine-grained PAT or GitHub App (later) with `contents:write`, `pull_requests:write`
+  on selected repos only.
+
+---
+
+## 11. Explainer (`explain`) — optional, off by default
+- Input: JSON of `[]Recommendation` (numbers + reasons). Output: PR summary paragraph and a
+  plain-English risk note.
+- Uses the Anthropic Go SDK (`github.com/anthropics/anthropic-sdk-go`), model configurable,
+  user brings their own API key (`ANTHROPIC_API_KEY`).
+- Prompt rule: "Do not introduce any number not present in the input." Post-check: every number
+  in the output must exist in the input JSON, otherwise fall back to the deterministic template.
+- `--redact` option replaces namespaces/workload names before sending.
+
+---
+
+## 12. MCP server (`mcpserver`)
+Official MCP Go SDK, stdio transport, started with `gitsize mcp`.
+
+| Tool | Description | Writes? |
+|---|---|---|
+| `scan_cluster` | Inventory + waste summary per namespace | No |
+| `list_recommendations` | Recommendations with filters (namespace, min saving, confidence) | No |
+| `explain_workload` | Usage stats + reasons for one workload | No |
+| `savings_summary` | Totals by namespace / team label | No |
+| `create_rightsizing_pr` | Opens PRs for selected recommendations | Yes — only if started with `--allow-pr` |
+
+Usage: `claude mcp add gitsize -- gitsize mcp --context dev` →
+"find my top 5 wasteful deployments and open PRs for the high-confidence ones."
+
+---
+
+## 13. CLI
+
+```
+gitsize scan        [--context] [--namespace] [--window 14d]       # waste table
+gitsize recommend   [--min-saving 5] [--confidence high] [-o table|json|md]
+gitsize pr          --repo github.com/org/gitops [--create-pr]     # dry-run by default: prints diffs
+gitsize report      -o html > report.html                          # shareable waste audit
+gitsize mcp         [--allow-pr]
+gitsize version
+```
+
+### Config `.gitsize.yaml`
+
+```yaml
+prometheus:
+  url: http://localhost:9090
+window: 14d
+namespaces:
+  exclude: [kube-system, monitoring]
+policy:
+  cpuPercentile: 95
+  cpuHeadroom: 0.15
+  memHeadroom: 0.20
+  maxReductionPerPR: 0.5
+  cpuLimits: keep-ratio      # keep-ratio | remove | match-request
+  minMonthlySaving: 5
+git:
+  provider: github
+  repo: github.com/me/gitops-demo
+  batch: per-file
+explain:
+  enabled: false
+  redact: true
+```
+
+---
+
+## 14. Security posture (a selling point — document it)
+- `deploy/rbac/readonly-clusterrole.yaml`: `get/list/watch` on workloads, pods, HPAs, nodes,
+  ArgoCD/Flux CRs. **No secrets, no write verbs.**
+- No telemetry by default; no data leaves the machine except PRs to the user's Git host and
+  (opt-in) LLM calls.
+- Signed releases (cosign), SBOM (syft) via GoReleaser, `govulncheck` in CI.
+
+---
+
+## 15. Engineering setup
+
+- **Go version:** latest stable; modules; `golangci-lint` (errcheck, govet, staticcheck, revive).
+- **Tests:**
+  - Unit: recommender is pure functions → table-driven tests for every rule.
+  - Fixtures: recorded Prometheus JSON responses; sample GitOps repos (Helm, Kustomize, raw).
+  - Golden files for every patcher (input file + rec → expected output byte-for-byte).
+  - E2E (CI, nightly): kind + Online Boutique + kube-prometheus-stack + ArgoCD + Locust load;
+    run `gitsize pr` against a local Gitea and assert the PR diff.
+  - **Real-world corpus (from week 5):** 15–20 messy public GitOps repos (umbrella charts, ArgoCD
+    ApplicationSets, Helmfile, Kustomize JSON6902 patches, homelab ArgoCD repos). A `make corpus`
+    job runs locator + patcher + validate against each with synthetic recommendations and reports
+    pass / unsupported / broken. Target before launch: zero "broken", clear message for "unsupported".
+  - GPU report is tested with recorded DCGM metric fixtures — no paid GPU nodes until v0.2.
+- **CI:** GitHub Actions — lint, test, `govulncheck`, build; GoReleaser on tags (binaries, brew tap,
+  container image via `ko`, Helm chart).
+- **CLAUDE.md rules for AI-assisted development:**
+  - Build one package at a time; write tests first; never touch `domain` types without asking.
+  - No new dependencies without justification.
+  - Every exported function has a test; recommender changes require a new table-test case.
+  - Explain any non-obvious Go idiom in the PR description (learning loop).
+
+---
+
+## 16. Build order (maps to the 12-week plan)
+
+| Week | Packages | Demo |
+|---|---|---|
+| 1 | lab setup, `domain`, `config`, `cli` skeleton | `gitsize version` |
+| 2 | `collector/kube`, `collector/prom`, `pricing` (GCP table) | `gitsize scan` waste table |
+| 3–4 | `recommender` + full table tests | `gitsize recommend -o md` |
+| 5 | `locator/argocd`, `locator/search`, `patcher/manifest` | dry-run diffs for raw manifests |
+| 6 | `patcher/helm` (probe-render), `patcher/kustomize`, `validate`, `gitops`, `provider/github` | real PR on Online Boutique repo |
+| 7 | `explain` | AI-written PR bodies |
+| 8 | `mcpserver` | Claude Code opens PRs via MCP |
+| 9 | `report` (HTML), GPU idle detection (DCGM, report-only), `locator/flux`, `locator/helmlabels` | shareable audit report incl. idle-GPU cost |
+| 10 | GoReleaser, brew, Helm chart (CronJob mode), docs, demo video | 5-minute install |
+| 11–12 | Launch | Show HN, r/kubernetes, blog post |
+
+---
+
+## 17. GPU track (designed in from day 1, shipped in steps)
+
+- **v0.1 (week 9, report-only):** if DCGM exporter is present, detect **idle and underused GPUs**
+  (`IdleHoursPct`, low `UtilP95Pct`, low memory use) and show their monthly cost in `scan`/`report`.
+  No PRs. Cheap to build, strong launch headline.
+- **v0.2 (month 4–5):** GPU recommendations as PRs:
+  - Workloads with low util + low memory → propose time-slicing / MIG profile or a smaller GPU type
+    (node selector / node pool change in Helm values or Terraform).
+  - Idle inference deployments → propose scale-to-zero (KEDA) or off-hours schedules.
+  - Batch/training jobs → propose spot/preemptible node pools with checkpointing note.
+- **v0.3:** LLM inference cost: tokens/sec per GPU, model-size vs GPU-memory fit, and
+  API-token spend (OpenAI/Anthropic usage exports) for routing recommendations.
+- Lab: one GCP T4 spot node in a GKE node pool, scaled to zero when not testing; vLLM or
+  Ollama serving a small model + DCGM exporter.
+
+---
+
+## 18. Phase 2 preview (don't build yet)
+
+- **In-cluster agent:** `controller-runtime` operator; CRD `RightsizePolicy` (namespaces,
+  schedule, thresholds, target repo); continuous collection into a local store so it no longer
+  depends on Prometheus retention; scheduled PRs.
+- **SaaS (paid tier):** agent pushes aggregated recommendations (not raw metrics) to a Go API;
+  Postgres for orgs/policies, ClickHouse for usage history; Next.js dashboard; multi-cluster
+  savings tracking ("PR merged → savings realized" — the metric that sells renewals);
+  Slack/Jira integration; SSO; approvals.
+- **Expansion:** GPU/inference rightsizing, cross-AZ traffic cost, node-pool/instance-type
+  recommendations via Terraform PRs, p99-latency-aware guardrails.

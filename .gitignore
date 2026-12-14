@@ -1,0 +1,15 @@
+/bin/
+/dist/
+*.test
+*.out
+coverage.*
+.env
+.env.*
+*.kubeconfig
+kubeconfig*
+.gitsize.local.yaml
+.claude/settings.local.json
+.DS_Store
+/test/corpus/repos/
+/test/corpus/results.md
+/test/corpus/details.md

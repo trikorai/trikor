@@ -1,0 +1,258 @@
+// Package prflow turns recommendations into validated Git changes: locate → group by file →
+// patch → validate → (dry-run diff | commit, push, open PR). It depends only on interfaces.
+package prflow
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/gitsize/gitsize/internal/domain"
+)
+
+// Locator finds the Git source of a workload (nil, nil = not found).
+type Locator interface {
+	Locate(ctx context.Context, w domain.Workload) (*domain.SourceLocation, error)
+}
+
+// Patcher edits files for one format.
+type Patcher interface {
+	Supports(f domain.SourceFormat) bool
+	Apply(repoDir string, loc domain.SourceLocation, rec domain.Recommendation) ([]string, error)
+}
+
+// Validator snapshots before/after and checks only target resources changed.
+type Validator interface {
+	Snapshot(ctx context.Context, repoDir string, loc domain.SourceLocation) ([]byte, error)
+	Check(before, after []byte, loc domain.SourceLocation, rec domain.Recommendation) error
+}
+
+// Repo is a disposable working clone.
+type Repo interface {
+	Dir() string
+	Checkout(ctx context.Context, branch, base string) error
+	Diff(ctx context.Context) (string, error)
+	Reset(ctx context.Context) error
+	Commit(ctx context.Context, msg string) error
+	Push(ctx context.Context, branch string) error
+}
+
+// OpenPR opens or updates a PR (deduped by marker) and returns its URL.
+type OpenPR func(ctx context.Context, head, base, title, body, marker string, labels []string) (string, error)
+
+// Explainer optionally rewrites the deterministic PR body. Nil means use Body as-is.
+// Implementations must only rephrase recommender numbers; on failure return fallback.
+type Explainer interface {
+	PRBody(ctx context.Context, recs []domain.Recommendation, fallback string) (string, error)
+}
+
+// Group is one PR: every recommendation whose source is the same file/overlay.
+type Group struct {
+	Loc  domain.SourceLocation // shared file/format/strategy
+	Recs []domain.Recommendation
+	Locs []domain.SourceLocation // per-recommendation location (Helm YAML paths differ per workload)
+}
+
+// Skip is a workload that will not get a PR, with the reason.
+type Skip struct {
+	Workload domain.WorkloadRef
+	Reason   string
+}
+
+// Plan locates every recommendation and groups them per source file (batch: per-file).
+func Plan(ctx context.Context, l Locator, workloads []domain.Workload, recs []domain.Recommendation) ([]Group, []Skip) {
+	byRef := map[domain.WorkloadRef]domain.Workload{}
+	for _, w := range workloads {
+		byRef[w.Ref] = w
+	}
+	var skips []Skip
+	groups := map[string]*Group{}
+	var order []string
+	for _, r := range recs {
+		w, ok := byRef[r.Workload]
+		if !ok {
+			skips = append(skips, Skip{r.Workload, "workload not in inventory"})
+			continue
+		}
+		loc, err := l.Locate(ctx, w)
+		switch {
+		case err != nil:
+			skips = append(skips, Skip{r.Workload, err.Error()})
+			continue
+		case loc == nil:
+			skips = append(skips, Skip{r.Workload, "owner not found in Git"})
+			continue
+		}
+		key := string(loc.Format) + ":" + loc.FilePath
+		g, ok := groups[key]
+		if !ok {
+			g = &Group{Loc: *loc}
+			groups[key] = g
+			order = append(order, key)
+		}
+		g.Recs = append(g.Recs, r)
+		g.Locs = append(g.Locs, *loc)
+	}
+	out := make([]Group, 0, len(order))
+	for _, k := range order {
+		out = append(out, *groups[k])
+	}
+	return out, skips
+}
+
+// Result reports what happened to one group.
+type Result struct {
+	Group  Group
+	Branch string
+	Title  string
+	Diff   string // dry-run only
+	PRURL  string // when a PR was opened/updated
+	Err    error
+}
+
+// Runner applies groups to a Repo. Open == nil means dry run.
+type Runner struct {
+	Repo      Repo
+	Base      string
+	Patchers  []Patcher
+	Validator Validator
+	Open      OpenPR
+	Explain   Explainer // optional; nil keeps the deterministic Body
+}
+
+// Run processes each group on its own branch; a failing group is reported and reset.
+func (r Runner) Run(ctx context.Context, groups []Group) []Result {
+	out := make([]Result, 0, len(groups))
+	for _, g := range groups {
+		res := r.runGroup(ctx, g)
+		if err := r.Repo.Reset(ctx); err != nil && res.Err == nil {
+			res.Err = err
+		}
+		out = append(out, res)
+	}
+	return out
+}
+
+func (r Runner) runGroup(ctx context.Context, g Group) Result {
+	id := GroupID(g)
+	res := Result{Group: g, Branch: BranchName(g, id), Title: Title(g)}
+	if err := r.Repo.Checkout(ctx, res.Branch, r.Base); err != nil {
+		res.Err = err
+		return res
+	}
+	p := r.patcherFor(g.Loc.Format)
+	if p == nil {
+		res.Err = fmt.Errorf("no patcher for format %q", g.Loc.Format)
+		return res
+	}
+	for i, rec := range g.Recs {
+		if err := r.applyOne(ctx, p, g.Locs[i], rec); err != nil {
+			res.Err = fmt.Errorf("%s: %w", rec.Workload, err)
+			return res
+		}
+	}
+	if r.Open == nil {
+		res.Diff, res.Err = r.Repo.Diff(ctx)
+		return res
+	}
+	body := Body(g, id)
+	if r.Explain != nil {
+		if b, err := r.Explain.PRBody(ctx, g.Recs, body); err == nil && strings.TrimSpace(b) != "" {
+			body = ensureMarker(b, id)
+		}
+	}
+	if err := r.Repo.Commit(ctx, res.Title); err != nil {
+		res.Err = err
+		return res
+	}
+	if err := r.Repo.Push(ctx, res.Branch); err != nil {
+		res.Err = err
+		return res
+	}
+	res.PRURL, res.Err = r.Open(ctx, res.Branch, r.Base, res.Title, body, Marker(id), Labels(g))
+	return res
+}
+
+func (r Runner) applyOne(ctx context.Context, p Patcher, loc domain.SourceLocation, rec domain.Recommendation) error {
+	if !filepath.IsLocal(loc.FilePath) {
+		return fmt.Errorf("location %q is outside the repository", loc.FilePath)
+	}
+	before, err := r.Validator.Snapshot(ctx, r.Repo.Dir(), loc)
+	if err != nil {
+		return fmt.Errorf("render before: %w", err)
+	}
+	if _, err := p.Apply(r.Repo.Dir(), loc, rec); err != nil {
+		return fmt.Errorf("patch: %w", err)
+	}
+	after, err := r.Validator.Snapshot(ctx, r.Repo.Dir(), loc)
+	if err != nil {
+		return fmt.Errorf("render after: %w", err)
+	}
+	if err := r.Validator.Check(before, after, loc, rec); err != nil {
+		return fmt.Errorf("validation failed, refusing to open a PR: %w", err)
+	}
+	return nil
+}
+
+func (r Runner) patcherFor(f domain.SourceFormat) Patcher {
+	for _, p := range r.Patchers {
+		if p.Supports(f) {
+			return p
+		}
+	}
+	return nil
+}
+
+// GroupID is a stable hash of the file and its workloads; it dedupes PRs across runs.
+func GroupID(g Group) string {
+	refs := make([]string, 0, len(g.Recs))
+	for _, r := range g.Recs {
+		refs = append(refs, r.Workload.String())
+	}
+	slices.Sort(refs)
+	sum := sha256.Sum256([]byte(g.Loc.FilePath + "\n" + strings.Join(refs, "\n")))
+	return hex.EncodeToString(sum[:])[:12]
+}
+
+// Marker is the hidden dedupe marker placed in the PR body.
+func Marker(id string) string { return "<!-- gitsize:id=" + id + " -->" }
+
+// ensureMarker appends the dedupe marker if an explainer dropped it.
+func ensureMarker(body, id string) string {
+	m := Marker(id)
+	if strings.Contains(body, m) {
+		return body
+	}
+	return strings.TrimRight(body, "\n") + "\n\n" + m + "\n"
+}
+
+var unsafeBranch = regexp.MustCompile(`[^a-z0-9-]+`)
+
+// BranchName is gitsize/<namespace>-<name>-<id6> (single workload) or gitsize/<path>-<id6>.
+func BranchName(g Group, id string) string {
+	slug := strings.ReplaceAll(g.Loc.FilePath, "/", "-")
+	if len(g.Recs) == 1 {
+		slug = g.Recs[0].Workload.Namespace + "-" + g.Recs[0].Workload.Name
+	}
+	slug = strings.Trim(unsafeBranch.ReplaceAllString(strings.ToLower(slug), "-"), "-")
+	if len(slug) > 50 {
+		slug = strings.TrimRight(slug[:50], "-")
+	}
+	return "gitsize/" + slug + "-" + id[:6]
+}
+
+// Labels for the PR: gitsize, cost-optimization, and the lowest confidence in the group.
+func Labels(g Group) []string {
+	conf := domain.High
+	for _, r := range g.Recs {
+		if r.Confidence == domain.Low || (r.Confidence == domain.Medium && conf == domain.High) {
+			conf = r.Confidence
+		}
+	}
+	return []string{"gitsize", "cost-optimization", "confidence:" + string(conf)}
+}

@@ -1,0 +1,191 @@
+// Package kube lists workloads from the Kubernetes API (read-only) as domain types.
+package kube
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+
+	"github.com/gitsize/gitsize/internal/domain"
+)
+
+// Filter selects which workloads are listed.
+type Filter struct {
+	Namespaces        []string // include list; empty = all namespaces
+	ExcludeNamespaces []string
+	LabelSelector     string // standard Kubernetes label selector, e.g. "team=payments"
+}
+
+// Inventory lists workloads using only get/list calls.
+type Inventory struct {
+	client  kubernetes.Interface
+	cluster string
+}
+
+// NewInventory returns an Inventory; cluster is recorded on every WorkloadRef.
+func NewInventory(client kubernetes.Interface, cluster string) *Inventory {
+	return &Inventory{client: client, cluster: cluster}
+}
+
+// ListWorkloads returns Deployments, StatefulSets, and DaemonSets with HPA info, sorted by ref.
+func (i *Inventory) ListWorkloads(ctx context.Context, f Filter) ([]domain.Workload, error) {
+	namespaces := f.Namespaces
+	if len(namespaces) == 0 {
+		namespaces = []string{metav1.NamespaceAll}
+	}
+	opts := metav1.ListOptions{LabelSelector: f.LabelSelector}
+
+	var out []domain.Workload
+	for _, ns := range namespaces {
+		ws, err := i.listNamespace(ctx, ns, opts)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ws...)
+	}
+	out = slices.DeleteFunc(out, func(w domain.Workload) bool {
+		return slices.Contains(f.ExcludeNamespaces, w.Ref.Namespace)
+	})
+	slices.SortFunc(out, func(a, b domain.Workload) int {
+		return cmp.Or(
+			cmp.Compare(a.Ref.Namespace, b.Ref.Namespace),
+			cmp.Compare(a.Ref.Kind, b.Ref.Kind),
+			cmp.Compare(a.Ref.Name, b.Ref.Name),
+		)
+	})
+	return out, nil
+}
+
+func (i *Inventory) listNamespace(ctx context.Context, ns string, opts metav1.ListOptions) ([]domain.Workload, error) {
+	apps := i.client.AppsV1()
+	var out []domain.Workload
+
+	deps, err := apps.Deployments(ns).List(ctx, opts)
+	if err != nil {
+		return nil, fmt.Errorf("list deployments in %q: %w", ns, err)
+	}
+	for _, d := range deps.Items {
+		out = append(out, i.workload(d.ObjectMeta, domain.Deployment, replicas(d.Spec.Replicas), d.Spec.Template.Spec))
+	}
+
+	sts, err := apps.StatefulSets(ns).List(ctx, opts)
+	if err != nil {
+		return nil, fmt.Errorf("list statefulsets in %q: %w", ns, err)
+	}
+	for _, s := range sts.Items {
+		out = append(out, i.workload(s.ObjectMeta, domain.StatefulSet, replicas(s.Spec.Replicas), s.Spec.Template.Spec))
+	}
+
+	dss, err := apps.DaemonSets(ns).List(ctx, opts)
+	if err != nil {
+		return nil, fmt.Errorf("list daemonsets in %q: %w", ns, err)
+	}
+	for _, d := range dss.Items {
+		out = append(out, i.workload(d.ObjectMeta, domain.DaemonSet, d.Status.DesiredNumberScheduled, d.Spec.Template.Spec))
+	}
+
+	// HPAs are listed without the label selector: they rarely carry the workload's labels.
+	hpas, err := i.client.AutoscalingV2().HorizontalPodAutoscalers(ns).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("list hpas in %q: %w", ns, err)
+	}
+	attachHPAs(out, hpas.Items)
+	return out, nil
+}
+
+func (i *Inventory) workload(meta metav1.ObjectMeta, kind domain.WorkloadKind, reps int32, pod corev1.PodSpec) domain.Workload {
+	cs := make([]domain.Container, 0, len(pod.Containers))
+	for _, c := range pod.Containers {
+		cs = append(cs, domain.Container{
+			Name:    c.Name,
+			Image:   c.Image,
+			Current: resources(c.Resources),
+			IsJVM:   isJVM(c),
+		})
+	}
+	return domain.Workload{
+		Ref:         domain.WorkloadRef{Cluster: i.cluster, Namespace: meta.Namespace, Kind: kind, Name: meta.Name},
+		Replicas:    reps,
+		Containers:  cs,
+		Labels:      meta.Labels,
+		Annotations: meta.Annotations,
+	}
+}
+
+// replicas applies the Kubernetes default of 1 when spec.replicas is unset.
+func replicas(r *int32) int32 {
+	if r == nil {
+		return 1
+	}
+	return *r
+}
+
+func resources(r corev1.ResourceRequirements) domain.Resources {
+	var out domain.Resources
+	if q, ok := r.Requests[corev1.ResourceCPU]; ok {
+		out.CPURequestMilli = q.MilliValue()
+	}
+	if q, ok := r.Limits[corev1.ResourceCPU]; ok {
+		out.CPULimitMilli = q.MilliValue()
+	}
+	if q, ok := r.Requests[corev1.ResourceMemory]; ok {
+		out.MemRequestBytes = q.Value()
+	}
+	if q, ok := r.Limits[corev1.ResourceMemory]; ok {
+		out.MemLimitBytes = q.Value()
+	}
+	return out
+}
+
+var jvmMarkers = []string{"-Xmx", "-Xms", "MaxRAMPercentage", "InitialRAMPercentage"}
+var jvmEnvNames = []string{"JAVA_TOOL_OPTIONS", "JAVA_OPTS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS"}
+
+// isJVM detects heap flags in command/args/env, or a Java options env var.
+func isJVM(c corev1.Container) bool {
+	hasMarker := func(s string) bool {
+		return slices.ContainsFunc(jvmMarkers, func(m string) bool { return strings.Contains(s, m) })
+	}
+	if slices.ContainsFunc(c.Command, hasMarker) || slices.ContainsFunc(c.Args, hasMarker) {
+		return true
+	}
+	return slices.ContainsFunc(c.Env, func(e corev1.EnvVar) bool {
+		return slices.Contains(jvmEnvNames, e.Name) || hasMarker(e.Value)
+	})
+}
+
+// attachHPAs sets HPA info on workloads targeted via scaleTargetRef (same namespace).
+func attachHPAs(ws []domain.Workload, hpas []autoscalingv2.HorizontalPodAutoscaler) {
+	for _, h := range hpas {
+		ref := h.Spec.ScaleTargetRef
+		for idx := range ws {
+			w := &ws[idx]
+			if w.Ref.Namespace != h.Namespace || string(w.Ref.Kind) != ref.Kind || w.Ref.Name != ref.Name {
+				continue
+			}
+			w.HPA = domain.HPAInfo{
+				Enabled:      true,
+				MinReplicas:  replicas(h.Spec.MinReplicas),
+				MaxReplicas:  h.Spec.MaxReplicas,
+				CPUTargetPct: utilizationTarget(h.Spec.Metrics, corev1.ResourceCPU),
+				MemTargetPct: utilizationTarget(h.Spec.Metrics, corev1.ResourceMemory),
+			}
+		}
+	}
+}
+
+func utilizationTarget(metrics []autoscalingv2.MetricSpec, name corev1.ResourceName) *int32 {
+	for _, m := range metrics {
+		if m.Type == autoscalingv2.ResourceMetricSourceType && m.Resource != nil &&
+			m.Resource.Name == name && m.Resource.Target.Type == autoscalingv2.UtilizationMetricType {
+			return m.Resource.Target.AverageUtilization
+		}
+	}
+	return nil
+}

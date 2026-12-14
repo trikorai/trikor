@@ -1,0 +1,53 @@
+BIN      := bin/gitsize
+PKG      := ./cmd/gitsize
+VERSION  ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+COMMIT   ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
+DATE     ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+LDFLAGS  := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)
+
+.PHONY: build test lint fmt tidy vuln check e2e corpus chart clean release-snapshot
+
+build:
+	go build -ldflags "$(LDFLAGS)" -o $(BIN) $(PKG)
+
+test:
+	go test -race ./...
+
+lint:
+	golangci-lint run
+
+fmt:
+	golangci-lint fmt
+
+tidy:
+	go mod tidy
+
+vuln:
+	go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+check: test lint
+
+# kind + Online Boutique + Prometheus — run only when the lab is up (HUMAN).
+e2e:
+	@echo "e2e: lab-dependent; see docs/tasks.md (install kube-prometheus-stack + Online Boutique, then extend this target)"
+	@exit 1
+
+# Real-world GitOps corpus (docs/architecture.md §15): shallow-clones the public repos in
+# test/corpus/repos.txt into test/corpus/repos/ (gitignored), then runs locator → patcher →
+# validate on every workload with synthetic recommendations. Needs network, git, helm and
+# kubectl (local `kubectl kustomize` only; no cluster). Writes test/corpus/results.md.
+corpus:
+	sh test/corpus/clone.sh
+	go test -tags corpus -count=1 -timeout 60m -run TestCorpus ./test/corpus/
+	@cat test/corpus/results.md
+
+chart:
+	helm lint charts/gitsize
+	helm template gitsize charts/gitsize >/dev/null
+
+# Local GoReleaser dry-run (no publish). Requires goreleaser installed.
+release-snapshot:
+	goreleaser release --snapshot --clean --skip=publish
+
+clean:
+	rm -rf bin dist

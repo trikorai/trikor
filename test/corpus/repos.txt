@@ -1,0 +1,14 @@
+# Public GitOps repos for `make corpus` (docs/architecture.md §15). One "owner/repo" per line.
+# Cloned shallow into test/corpus/repos/ (gitignored). Only YAML is read; helm/kustomize run locally.
+argoproj/argocd-example-apps
+fluxcd/flux2-kustomize-helm-example
+fluxcd/flux2-multi-tenancy
+GoogleCloudPlatform/microservices-demo
+GoogleCloudPlatform/bank-of-anthos
+stefanprodan/podinfo
+Azure-Samples/aks-store-demo
+open-telemetry/opentelemetry-demo
+christianh814/gitops-examples
+khuedoan/homelab
+onedr0p/home-ops
+kubernetes-sigs/kustomize

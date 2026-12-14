@@ -1,0 +1,71 @@
+package kube
+
+import (
+	"fmt"
+	"slices"
+
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
+)
+
+// DefaultAllowedContexts is the dev-phase allowlist (CLAUDE.md rule 1).
+var DefaultAllowedContexts = []string{"kind-gitsize"}
+
+// CheckContext refuses an empty context (never fall back to the kubeconfig's
+// current-context) and any context not in allowed.
+func CheckContext(kubeContext string, allowed []string) error {
+	if kubeContext == "" {
+		return fmt.Errorf("kube context is required: pass --context explicitly (current-context is never used)")
+	}
+	if !slices.Contains(allowed, kubeContext) {
+		return fmt.Errorf("kube context %q is not allowed (allowed: %v)", kubeContext, allowed)
+	}
+	return nil
+}
+
+// restConfig loads an explicit, allowed context. kubeconfigPath may be empty to use the
+// default loading rules ($KUBECONFIG, ~/.kube/config).
+func restConfig(kubeconfigPath, kubeContext string, allowed []string) (*rest.Config, error) {
+	if err := CheckContext(kubeContext, allowed); err != nil {
+		return nil, err
+	}
+	rules := clientcmd.NewDefaultClientConfigLoadingRules()
+	if kubeconfigPath != "" {
+		rules.ExplicitPath = kubeconfigPath
+	}
+	overrides := &clientcmd.ConfigOverrides{CurrentContext: kubeContext}
+	cfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, overrides).ClientConfig()
+	if err != nil {
+		return nil, fmt.Errorf("load kubeconfig context %s: %w", kubeContext, err)
+	}
+	cfg.UserAgent = "gitsize (read-only)"
+	return cfg, nil
+}
+
+// NewDynamicClient builds a dynamic client (for ArgoCD/Flux CRs) for an explicit, allowed context.
+func NewDynamicClient(kubeconfigPath, kubeContext string, allowed []string) (dynamic.Interface, error) {
+	cfg, err := restConfig(kubeconfigPath, kubeContext, allowed)
+	if err != nil {
+		return nil, err
+	}
+	dc, err := dynamic.NewForConfig(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("create dynamic client for %s: %w", kubeContext, err)
+	}
+	return dc, nil
+}
+
+// NewClient builds a clientset for an explicit, allowed context.
+func NewClient(kubeconfigPath, kubeContext string, allowed []string) (kubernetes.Interface, error) {
+	restCfg, err := restConfig(kubeconfigPath, kubeContext, allowed)
+	if err != nil {
+		return nil, err
+	}
+	cs, err := kubernetes.NewForConfig(restCfg)
+	if err != nil {
+		return nil, fmt.Errorf("create client for %s: %w", kubeContext, err)
+	}
+	return cs, nil
+}

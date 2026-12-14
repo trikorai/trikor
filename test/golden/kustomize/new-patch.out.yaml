@@ -1,0 +1,17 @@
+# Managed by gitsize: resource rightsizing for shop/checkout.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: checkout
+spec:
+  template:
+    spec:
+      containers:
+      - name: api
+        resources:
+          requests:
+            cpu: 500m
+            memory: 1232Mi
+          limits:
+            cpu: null
+            memory: 1232Mi

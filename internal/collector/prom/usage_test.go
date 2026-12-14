@@ -1,0 +1,169 @@
+package prom
+
+import (
+	"context"
+	"errors"
+	"math"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gitsize/gitsize/internal/domain"
+)
+
+// fakeQuerier answers each PromQL string with a canned value (absent = empty vector).
+type fakeQuerier struct {
+	answers map[string]float64
+	err     error
+}
+
+func (f fakeQuerier) Query(_ context.Context, q string, _ time.Time) ([]Sample, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	v, ok := f.answers[q]
+	if !ok {
+		return nil, nil
+	}
+	return []Sample{{Value: v}}, nil
+}
+
+var checkout = domain.WorkloadRef{Cluster: "kind-gitsize", Namespace: "shop", Kind: domain.Deployment, Name: "checkout"}
+
+func answers(byName map[string]float64, window time.Duration) map[string]float64 {
+	out := map[string]float64{}
+	for _, q := range Queries(checkout, "api", window) {
+		if v, ok := byName[q.Name]; ok {
+			out[q.PromQL] = v
+		}
+	}
+	return out
+}
+
+func TestUsage(t *testing.T) {
+	window := 14 * 24 * time.Hour // 4032 five-minute steps
+	tests := []struct {
+		name string
+		vals map[string]float64
+		want domain.UsageStats
+	}{
+		{
+			name: "full data",
+			vals: map[string]float64{
+				"cpu_p50": 0.1, "cpu_p95": 0.2341, "cpu_p99": 0.3, "cpu_max": 0.9,
+				"mem_p95": 200 << 20, "mem_p99": 210 << 20, "mem_max": 250<<20 + 0.4,
+				"throttle": 0.02, "coverage": 4032, "restarts": 3, "oom_kills": 1.0000001,
+			},
+			want: domain.UsageStats{
+				Window: window, DataCoverage: 1,
+				CPUP50Milli: 100, CPUP95Milli: 235, CPUP99Milli: 300, CPUMaxMilli: 900, // rounded up
+				MemP95Bytes: 200 << 20, MemP99Bytes: 210 << 20, MemMaxBytes: 250<<20 + 1,
+				OOMKills: 1, Restarts: 3, CPUThrottlePct: 0.02,
+			},
+		},
+		{
+			name: "half coverage, no OOM series",
+			vals: map[string]float64{"cpu_p95": 0.05, "coverage": 2016},
+			want: domain.UsageStats{Window: window, DataCoverage: 0.5, CPUP95Milli: 50},
+		},
+		{
+			name: "coverage capped at 1, NaN treated as 0",
+			vals: map[string]float64{"coverage": 5000, "throttle": math.NaN()},
+			want: domain.UsageStats{Window: window, DataCoverage: 1},
+		},
+		{
+			name: "no data at all",
+			vals: nil,
+			want: domain.UsageStats{Window: window},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			src := NewSource(fakeQuerier{answers: answers(tt.vals, window)}, nil)
+			got, err := src.Usage(context.Background(), checkout, "api", window)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tt.want {
+				t.Errorf("got  %+v\nwant %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestUsageError(t *testing.T) {
+	src := NewSource(fakeQuerier{err: errors.New("boom")}, nil)
+	_, err := src.Usage(context.Background(), checkout, "api", time.Hour)
+	if err == nil || !strings.Contains(err.Error(), "shop/Deployment/checkout") {
+		t.Errorf("err = %v, want workload context", err)
+	}
+}
+
+func TestPodRegex(t *testing.T) {
+	tests := []struct {
+		ref   domain.WorkloadRef
+		match []string
+		miss  []string
+	}{
+		{domain.WorkloadRef{Kind: domain.Deployment, Name: "checkout"},
+			[]string{"checkout-7d9f8b6c5-x2kqp"}, []string{"checkout-x2kqp", "checkout-api-7d9f8b6c5-x2kqp", "checkout-0"}},
+		{domain.WorkloadRef{Kind: domain.StatefulSet, Name: "redis"},
+			[]string{"redis-0", "redis-12"}, []string{"redis-abc", "redis-cart-0"}},
+		{domain.WorkloadRef{Kind: domain.DaemonSet, Name: "node.agent"},
+			[]string{"node.agent-x2kqp"}, []string{"nodexagent-x2kqp"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.ref.Name, func(t *testing.T) {
+			re := regexp.MustCompile("^(?:" + PodRegex(tt.ref) + ")$") // PromQL regexes are fully anchored
+			for _, p := range tt.match {
+				if !re.MatchString(p) {
+					t.Errorf("%s should match %s", re, p)
+				}
+			}
+			for _, p := range tt.miss {
+				if re.MatchString(p) {
+					t.Errorf("%s should not match %s", re, p)
+				}
+			}
+		})
+	}
+}
+
+func TestQueries(t *testing.T) {
+	ref := domain.WorkloadRef{Namespace: "shop", Kind: domain.Deployment, Name: "web.v2"}
+	qs := Queries(ref, "app", 14*24*time.Hour)
+	byName := map[string]string{}
+	for _, q := range qs {
+		byName[q.Name] = q.PromQL
+	}
+	want := map[string][]string{
+		"cpu_p95":   {"max(quantile_over_time(0.95, (sum by (pod) (rate(container_cpu_usage_seconds_total{", "[1209600s:300s]"},
+		"mem_max":   {"max(max_over_time((max by (pod) (container_memory_working_set_bytes{"},
+		"coverage":  {"count_over_time((sum(rate("},
+		"oom_kills": {`reason="OOMKilled"`, "[1209600s]"},
+	}
+	for name, subs := range want {
+		for _, s := range subs {
+			if !strings.Contains(byName[name], s) {
+				t.Errorf("%s query missing %q:\n%s", name, s, byName[name])
+			}
+		}
+	}
+	// The dot in the name must be regex-escaped and then string-escaped for PromQL.
+	if !strings.Contains(byName["cpu_p95"], `pod=~"web\\.v2-[a-z0-9]+-[a-z0-9]+"`) {
+		t.Errorf("pod selector not escaped: %s", byName["cpu_p95"])
+	}
+	if len(qs) != 11 {
+		t.Errorf("got %d queries, want 11", len(qs))
+	}
+}
+
+// A window shorter than one step would make coverage 0/0 = NaN, which passes a `<` guard.
+func TestUsageWindowShorterThanStep(t *testing.T) {
+	src := NewSource(fakeQuerier{answers: answers(map[string]float64{"coverage": 0}, time.Minute)}, nil)
+	_, err := src.Usage(context.Background(), checkout, "api", time.Minute)
+	if err == nil || !strings.Contains(err.Error(), "shorter than") {
+		t.Fatalf("err = %v, want window-too-short error", err)
+	}
+}
