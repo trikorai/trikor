@@ -19,6 +19,41 @@ trikor does neither. It behaves like a careful senior SRE: it reads metrics, wor
 finds the file that owns the workload, and opens a PR with the numbers and reasoning. You review and
 merge, and your GitOps tool rolls it out as usual.
 
+## How trikor compares
+
+| | How a change reaches the cluster | Git stays the source of truth | Who reviews it |
+|---|---|---|---|
+| Cost dashboards | A person reads a report and edits files by hand, if anyone does | Yes, but the edits often never happen | Whoever picks up the backlog item |
+| Live mutation agents | Requests are rewritten in the running cluster (webhook or controller) | No: the cluster drifts from Git | Nobody per change |
+| trikor | A Pull Request against the file that owns the workload | Yes | Your normal PR review |
+
+## What it produces
+
+A PR titled `trikor: rightsize checkout (shop) — requested-resource cost change ~-$25/mo` whose diff
+touches only `resources` (comments and formatting are kept):
+
+```diff
+           resources:
+             requests:
+-              cpu: 1000m   # set by the platform team
++              cpu: 500m   # set by the platform team
+-              memory: 2Gi
++              memory: 1232Mi
+             limits:
+-              memory: 2Gi
++              memory: 1232Mi
+```
+
+The body shows the evidence and the arithmetic behind each value, for example:
+
+```
+- `api` cpu: p95 200m, +15% headroom → 230m (was 1000m)
+- `api` cpu request: capped at -50% per PR → 500m (target 230m in a later PR)
+```
+
+It separates the requested-resource change, its estimated cost (−$24.82/month), and real
+infrastructure savings, which it reports as unavailable without billing data.
+
 ## How it works
 
 ```
@@ -58,29 +93,35 @@ pricing ─────────────┘   (deterministic)  (ArgoCD/Fl
 
 ## Quickstart
 
-Lab / pre-alpha: the kube context allowlist is `kind-gitsize` only until you widen it.
+trikor only talks to kube contexts you list. The built-in allowlist holds just the development lab
+context, so add yours to `.trikor.yaml` first:
+
+```yaml
+kube:
+  allowedContexts: [my-cluster]
+```
 
 ```bash
 make build
 ./bin/trikor version
 
 # Show waste per namespace and workload
-./bin/trikor scan --context kind-gitsize --kubeconfig ~/.kube/gitsize-kind.yaml \
+./bin/trikor scan --context my-cluster --kubeconfig ~/.kube/config \
   --prometheus http://localhost:9090
 
 # See recommendations
-./bin/trikor recommend --context kind-gitsize --prometheus http://localhost:9090 -o table
+./bin/trikor recommend --context my-cluster --prometheus http://localhost:9090 -o table
 # Machine-readable, versioned (assumptions, evidence, honest savings split)
-./bin/trikor recommend --context kind-gitsize --prometheus http://localhost:9090 -o json-v1
+./bin/trikor recommend --context my-cluster --prometheus http://localhost:9090 -o json-v1
 
 # Shareable HTML audit (includes idle CPU/mem and idle GPU when DCGM is present)
-./bin/trikor report --context kind-gitsize --prometheus http://localhost:9090 > report.html
+./bin/trikor report --context my-cluster --prometheus http://localhost:9090 > report.html
 
 # Preview diffs against your GitOps repo (dry run; never modifies your checkout)
-./bin/trikor pr --context kind-gitsize --prometheus http://localhost:9090 --repo /path/to/gitops
+./bin/trikor pr --context my-cluster --prometheus http://localhost:9090 --repo /path/to/gitops
 
 # Open PRs (needs $GITHUB_TOKEN or GitLab + git.provider: gitlab)
-./bin/trikor pr --context kind-gitsize --prometheus http://localhost:9090 \
+./bin/trikor pr --context my-cluster --prometheus http://localhost:9090 \
   --repo github.com/acme/gitops --create-pr
 ```
 
@@ -129,9 +170,9 @@ whether anything regressed: OOM kills, CPU throttling, or more restarts.
 
 ```bash
 gh pr view 42 --json body -q .body > pr.md
-./bin/trikor verify --baseline pr.md --context kind-gitsize --prometheus http://localhost:9090 --window 24h
+./bin/trikor verify --baseline pr.md --context my-cluster --prometheus http://localhost:9090 --window 24h
 # A regression? Prepare a validated rollback PR (dry run; add --create-pr to open it)
-./bin/trikor verify --baseline pr.md --context kind-gitsize --prometheus http://localhost:9090 \
+./bin/trikor verify --baseline pr.md --context my-cluster --prometheus http://localhost:9090 \
   --rollback --repo /path/to/gitops
 ```
 
@@ -143,7 +184,7 @@ the cluster: a rollback is a PR. Details: [docs/architecture.md](docs/architectu
 ## Use it from Claude Code or Cursor (MCP)
 
 ```bash
-claude mcp add trikor -- ./bin/trikor mcp --context kind-gitsize --prometheus http://localhost:9090
+claude mcp add trikor -- ./bin/trikor mcp --context my-cluster --prometheus http://localhost:9090
 ```
 
 Then ask: *"Find my five most over-provisioned deployments and open PRs for the high-confidence ones."*
@@ -157,26 +198,31 @@ The agent reads the numbers; it never computes them.
 
 ## Supported setups
 
-| Source | Status |
+| Source | v0.1 status |
 |---|---|
-| Raw manifests | planned for v0.1 |
-| Kustomize (bases and overlays) | planned for v0.1 |
-| ArgoCD Applications | planned for v0.1 |
-| Helm values (verified by test render) | planned for v0.1 |
-| Flux Kustomization / HelmRelease (chart in Git, or inline `spec.values` per container) | planned for v0.1 |
-| ArgoCD ApplicationSets, Helmfile, umbrella charts | later |
+| Raw manifests | Supported. Tested end to end on the lab cluster (dry run) and on a corpus of public GitOps repos |
+| Kustomize (bases and overlays) | Supported. Golden-file tests and the public-repo corpus |
+| Helm values (verified by a test render) | Supported. Only keys a values file already sets; multi-source `$values` not yet |
+| ArgoCD Applications | Supported. Unit- and corpus-tested; not yet run against a live ArgoCD; remote Helm-repo charts not yet |
+| Flux Kustomization / HelmRelease (chart in Git, or inline `spec.values` per container) | Supported. Unit- and corpus-tested; not yet run against a live Flux |
+| ArgoCD ApplicationSets, Helmfile, umbrella charts | Later |
 
 ## Roadmap
 
-- [ ] `scan`: waste report from Prometheus usage and node pricing
-- [ ] `recommend`: deterministic rightsizing with safety rules
-- [ ] `pr`: GitHub PRs for manifests, Kustomize, ArgoCD, and Helm
-- [ ] MCP server for Claude Code and Cursor
-- [ ] Idle and underused GPU report (NVIDIA DCGM)
-- [ ] HTML waste-audit report
-- [ ] `check`: CI cost guardrail for manifest changes (no cluster)
-- [ ] `verify`: post-merge regression check from the PR's embedded baseline, with rollback PRs
-- [ ] GitLab support
+Shipped in v0.1:
+
+- [x] `scan`: waste report from Prometheus usage and node pricing
+- [x] `recommend`: deterministic rightsizing with safety rules (`-o json-v1` for machines)
+- [x] `pr`: PRs for manifests, Kustomize, ArgoCD, Helm and Flux (dry run tested end to end; the first real PR on GitHub.com is pending)
+- [x] GitLab merge requests (not yet tested against a real GitLab)
+- [x] `report`: HTML / Markdown / JSON waste audit
+- [x] Idle and underused GPU report (NVIDIA DCGM; report-only)
+- [x] `check`: CI cost guardrail for manifest changes (no cluster)
+- [x] `verify`: post-merge regression check from the PR's embedded baseline, with rollback PRs
+- [x] MCP server for Claude Code and Cursor (tested over stdio; not yet in a real client session)
+
+Later:
+
 - [ ] In-cluster agent with scheduled PRs
 - [ ] GPU rightsizing PRs (time-slicing/MIG, smaller GPU types, scale-to-zero)
 

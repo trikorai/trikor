@@ -1,6 +1,6 @@
 # trikor — Architecture (v0.1)
 
-> Working name. GitOps-native Kubernetes rightsizing: scan a cluster, compute safe resource values,
+> GitOps-native Kubernetes rightsizing: scan a cluster, compute safe resource values,
 > and open Pull Requests against the exact Helm / Kustomize / manifest file that owns each workload.
 > No runtime mutation, no ArgoCD drift.
 
