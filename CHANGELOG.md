@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## v0.1.1 (2026-12-25)
 
 - `trikor version` after `go install …@vX.Y.Z` reports the module version instead of `dev`.
+- The container image reports the same version and build date as the release binaries.
 
 ## v0.1.0 (2026-12-25)
 
