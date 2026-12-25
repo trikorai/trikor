@@ -10,8 +10,8 @@ import (
 
 	"sigs.k8s.io/kustomize/kyaml/yaml"
 
-	"github.com/gitsize/gitsize/internal/domain"
-	"github.com/gitsize/gitsize/internal/quantity"
+	"github.com/trikorai/trikor/internal/domain"
+	"github.com/trikorai/trikor/internal/quantity"
 )
 
 // FuzzSetResources checks the editor's core promise on arbitrary YAML: the document's `r` mapping

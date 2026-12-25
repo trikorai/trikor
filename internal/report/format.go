@@ -48,7 +48,7 @@ func Markdown(w io.Writer, d Data) error {
 	var b strings.Builder
 	p := func(format string, args ...any) { fmt.Fprintf(&b, format, args...) }
 
-	p("# gitsize waste audit\n\n")
+	p("# trikor waste audit\n\n")
 	p("Cluster: `%s` · Window: %s · Generated: %s\n\n", dash(s.Cluster), dash(s.Window), s.GeneratedAt.UTC().Format("2006-01-02 15:04 MST"))
 	p("**%d workload(s), total saving ~%s/month**", len(s.Recommendations), money(s.TotalSaving))
 	if len(s.Idle) > 0 {

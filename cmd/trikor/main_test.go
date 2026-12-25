@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gitsize/gitsize/internal/collector/kube"
-	"github.com/gitsize/gitsize/internal/explain"
-	"github.com/gitsize/gitsize/internal/locator"
+	"github.com/trikorai/trikor/internal/collector/kube"
+	"github.com/trikorai/trikor/internal/explain"
+	"github.com/trikorai/trikor/internal/locator"
 )
 
 func TestClusterRates(t *testing.T) {
@@ -155,7 +155,7 @@ func TestNewOpener(t *testing.T) {
 			// so this covers the opener's error path without contacting GitHub/GitLab.
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel()
-			if url, err := open(ctx, "gitsize/x", "main", "t", "b", "m", nil); err == nil || url != "" {
+			if url, err := open(ctx, "trikor/x", "main", "t", "b", "m", nil); err == nil || url != "" {
 				t.Errorf("url = %q, err = %v, want a context error", url, err)
 			}
 		})

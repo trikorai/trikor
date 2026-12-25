@@ -8,10 +8,10 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 
-	"github.com/gitsize/gitsize/internal/domain"
-	"github.com/gitsize/gitsize/internal/patcher/helm"
-	"github.com/gitsize/gitsize/internal/testutil"
-	"github.com/gitsize/gitsize/internal/validate"
+	"github.com/trikorai/trikor/internal/domain"
+	"github.com/trikorai/trikor/internal/patcher/helm"
+	"github.com/trikorai/trikor/internal/testutil"
+	"github.com/trikorai/trikor/internal/validate"
 )
 
 const (

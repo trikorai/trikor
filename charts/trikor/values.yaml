@@ -1,5 +1,5 @@
 image:
-  repository: ghcr.io/gitsize/gitsize
+  repository: ghcr.io/trikorai/trikor
   tag: "" # default: Chart.appVersion
   pullPolicy: IfNotPresent
 
@@ -14,10 +14,10 @@ args:
   - --confidence=medium
 
 # Set via Secret (never commit tokens).
-envFromSecret: gitsize-secrets # keys: GITHUB_TOKEN or GITLAB_TOKEN, optional ANTHROPIC_API_KEY
+envFromSecret: trikor-secrets # keys: GITHUB_TOKEN or GITLAB_TOKEN, optional ANTHROPIC_API_KEY
 
 config:
-  # Mounted as /etc/gitsize/.gitsize.yaml
+  # Mounted as /etc/trikor/.trikor.yaml
   create: true
   data: |
     prometheus:
@@ -38,7 +38,7 @@ config:
 
 serviceAccount:
   create: true
-  name: gitsize
+  name: trikor
 
 rbac:
   create: true

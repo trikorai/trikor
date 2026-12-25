@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gitsize/gitsize/internal/domain"
+	"github.com/trikorai/trikor/internal/domain"
 )
 
 func repo(t *testing.T, files map[string]string) string {

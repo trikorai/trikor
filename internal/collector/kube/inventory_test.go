@@ -13,7 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 
-	"github.com/gitsize/gitsize/internal/domain"
+	"github.com/trikorai/trikor/internal/domain"
 )
 
 func ptr[T any](v T) *T { return &v }

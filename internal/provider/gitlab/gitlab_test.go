@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-const marker = "<!-- gitsize:abc123 -->"
+const marker = "<!-- trikor:abc123 -->"
 
 // fakeGitLab records requests and serves a canned list of open merge requests.
 type fakeGitLab struct {
@@ -59,8 +59,8 @@ func newClient(t *testing.T, f *fakeGitLab) *Client {
 
 func request() Request {
 	return Request{
-		Namespace: "acme/platform", Repo: "gitops", Head: "gitsize/shop-checkout", Base: "main",
-		Title: "rightsize checkout", Body: "body\n" + marker, Marker: marker, Labels: []string{"gitsize", "cost"},
+		Namespace: "acme/platform", Repo: "gitops", Head: "trikor/shop-checkout", Base: "main",
+		Title: "rightsize checkout", Body: "body\n" + marker, Marker: marker, Labels: []string{"trikor", "cost"},
 	}
 }
 
@@ -81,8 +81,8 @@ func TestOpenOrUpdateCreates(t *testing.T) {
 		t.Fatalf("calls = %v, want %v", f.calls, wantCalls)
 	}
 	post := f.bodies[1]
-	if post["source_branch"] != "gitsize/shop-checkout" || post["target_branch"] != "main" ||
-		post["title"] != "rightsize checkout" || post["labels"] != "gitsize,cost" ||
+	if post["source_branch"] != "trikor/shop-checkout" || post["target_branch"] != "main" ||
+		post["title"] != "rightsize checkout" || post["labels"] != "trikor,cost" ||
 		!strings.Contains(post["description"].(string), marker) {
 		t.Errorf("create body = %v", post)
 	}
@@ -108,7 +108,7 @@ func TestOpenOrUpdateUpdatesExistingByMarker(t *testing.T) {
 		t.Errorf("last call = %q", last)
 	}
 	put := f.bodies[len(f.bodies)-1]
-	if put["add_labels"] != "gitsize,cost" || put["source_branch"] != nil {
+	if put["add_labels"] != "trikor,cost" || put["source_branch"] != nil {
 		t.Errorf("update body = %v (must add labels and never re-send branches)", put)
 	}
 	for _, c := range f.calls {
@@ -140,7 +140,7 @@ func TestFindOpenPaginates(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := &Client{BaseURL: srv.URL, HTTP: srv.Client()}
-	mr, err := c.FindOpen(context.Background(), "acme", "gitops", "gitsize/shop-checkout", marker)
+	mr, err := c.FindOpen(context.Background(), "acme", "gitops", "trikor/shop-checkout", marker)
 	if err != nil || mr == nil || mr.IID != 2099 {
 		t.Fatalf("mr = %+v, err = %v", mr, err)
 	}
@@ -192,9 +192,9 @@ func TestParseRepo(t *testing.T) {
 	}
 }
 
-// ours is an open MR from gitsize's branch in the same project.
+// ours is an open MR from trikor's branch in the same project.
 func ours(iid int, desc string) MR {
-	return MR{IID: iid, Description: desc, SourceBranch: "gitsize/shop-checkout", SourceProjectID: 10, ProjectID: 10}
+	return MR{IID: iid, Description: desc, SourceBranch: "trikor/shop-checkout", SourceProjectID: 10, ProjectID: 10}
 }
 
 // An MR carrying the marker is only ours if it comes from our branch in the same project:

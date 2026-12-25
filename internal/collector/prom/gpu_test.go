@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gitsize/gitsize/internal/domain"
+	"github.com/trikorai/trikor/internal/domain"
 )
 
 func TestGPUQueriesStable(t *testing.T) {

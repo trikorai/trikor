@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/gitsize/gitsize/internal/domain"
+	"github.com/trikorai/trikor/internal/domain"
 )
 
 // Step is the subquery resolution; also the expected sample interval for coverage.

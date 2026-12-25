@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gitsize/gitsize/internal/domain"
+	"github.com/trikorai/trikor/internal/domain"
 )
 
 func TestRedactRestore(t *testing.T) {

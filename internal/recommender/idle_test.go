@@ -4,7 +4,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/gitsize/gitsize/internal/domain"
+	"github.com/trikorai/trikor/internal/domain"
 )
 
 func TestIdleMonthlyCost(t *testing.T) {

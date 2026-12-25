@@ -4,11 +4,11 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/gitsize/gitsize/internal/domain"
+	"github.com/trikorai/trikor/internal/domain"
 )
 
 // SkipAnnotation opts a workload out of recommendations when set to "true".
-const SkipAnnotation = "gitsize.io/skip"
+const SkipAnnotation = "trikor.ai/skip"
 
 // Policy holds every tunable of the algorithm (docs/architecture.md §8).
 type Policy struct {

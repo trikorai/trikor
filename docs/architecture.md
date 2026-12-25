@@ -1,4 +1,4 @@
-# gitsize — Architecture (v0.1)
+# trikor — Architecture (v0.1)
 
 > Working name. GitOps-native Kubernetes rightsizing: scan a cluster, compute safe resource values,
 > and open Pull Requests against the exact Helm / Kustomize / manifest file that owns each workload.
@@ -65,13 +65,13 @@
 ## 3. Repository layout
 
 ```
-gitsize/
+trikor/
 ├── cmd/
-│   └── gitsize/
+│   └── trikor/
 │       └── main.go                 # cobra root; wires dependencies
 ├── internal/
 │   ├── cli/                        # cobra commands: scan, recommend, pr, report, mcp, version
-│   ├── config/                     # .gitsize.yaml loading, defaults, validation
+│   ├── config/                     # .trikor.yaml loading, defaults, validation
 │   ├── domain/                     # core types (Workload, Usage, Recommendation...) — no deps
 │   ├── collector/
 │   │   ├── kube/                   # client-go inventory: Deployments, StatefulSets, DaemonSets, HPA
@@ -99,7 +99,7 @@ gitsize/
 │   └── api/                        # stable public types (for SaaS/agent later)
 ├── deploy/
 │   ├── rbac/readonly-clusterrole.yaml
-│   └── helm/gitsize/               # chart for running as CronJob (Phase 1.5)
+│   └── helm/trikor/               # chart for running as CronJob (Phase 1.5)
 ├── test/
 │   ├── fixtures/                   # recorded Prometheus responses, sample repos
 │   ├── golden/                     # expected patched files
@@ -112,7 +112,7 @@ gitsize/
 ```
 
 Rule: `domain` imports nothing internal. Everything else depends on `domain` and on interfaces,
-never on each other's concrete types. `cmd/gitsize/main.go` is the only place that wires concretes.
+never on each other's concrete types. `cmd/trikor/main.go` is the only place that wires concretes.
 
 ---
 
@@ -354,7 +354,7 @@ minCPU: 10m          minMem: 32Mi             roundCPU: 5m   roundMem: 8Mi
 1. **Guards → skip** (with a reason):
    - `DataCoverage < minCoverage` → "not enough data".
    - Workload younger than window.
-   - Explicit opt-out annotation `gitsize.io/skip: "true"`.
+   - Explicit opt-out annotation `trikor.ai/skip: "true"`.
 2. **CPU request** = `max(minCPU, round(P95 × (1 + cpuHeadroom)))`.
    - If `CPUThrottlePct > 5%` → never reduce; propose raising the limit instead.
 3. **Memory request** = `max(minMem, round(max(P99, MaxObserved) × (1 + memHeadroom)))`.
@@ -445,18 +445,18 @@ Charts name resource keys differently (`resources`, `api.resources`, `deployment
 
 ## 10. PR flow (`gitops` + `provider`)
 
-- Clone with `go-git` (shallow), branch `gitsize/<namespace>-<app>-<short-hash>`.
+- Clone with `go-git` (shallow), branch `trikor/<namespace>-<app>-<short-hash>`.
 - **Batching:** one PR per Git file / ArgoCD app (configurable: per workload, per namespace).
-- **Dedupe:** PR body contains a hidden marker `<!-- gitsize:id=<hash of workload+file> -->`.
+- **Dedupe:** PR body contains a hidden marker `<!-- trikor:id=<hash of workload+file> -->`.
   If an open PR with that marker exists → update it instead of opening a new one.
-- PR title: `gitsize: rightsize checkout (prod) — save ~$412/mo`.
+- PR title: `trikor: rightsize checkout (prod) — save ~$412/mo`.
 - PR body (template, LLM optional):
   - Summary line + total monthly saving.
   - Table: container | CPU req before→after | Mem req before→after | p95 CPU | p99/max mem | OOM restarts | confidence.
   - "Why" section from deterministic `Reasons`.
   - Risk & rollback: "Revert this PR; ArgoCD will resync."
   - How the file was found (`Strategy`).
-- Labels: `gitsize`, `cost-optimization`, confidence label.
+- Labels: `trikor`, `cost-optimization`, confidence label.
 - Token: GitHub fine-grained PAT or GitHub App (later) with `contents:write`, `pull_requests:write`
   on selected repos only.
 
@@ -474,7 +474,7 @@ Charts name resource keys differently (`resources`, `api.resources`, `deployment
 ---
 
 ## 12. MCP server (`mcpserver`)
-Official MCP Go SDK, stdio transport, started with `gitsize mcp`.
+Official MCP Go SDK, stdio transport, started with `trikor mcp`.
 
 | Tool | Description | Writes? |
 |---|---|---|
@@ -484,7 +484,7 @@ Official MCP Go SDK, stdio transport, started with `gitsize mcp`.
 | `savings_summary` | Totals by namespace / team label | No |
 | `create_rightsizing_pr` | Opens PRs for selected recommendations | Yes — only if started with `--allow-pr` |
 
-Usage: `claude mcp add gitsize -- gitsize mcp --context dev` →
+Usage: `claude mcp add trikor -- trikor mcp --context dev` →
 "find my top 5 wasteful deployments and open PRs for the high-confidence ones."
 
 ---
@@ -492,15 +492,15 @@ Usage: `claude mcp add gitsize -- gitsize mcp --context dev` →
 ## 13. CLI
 
 ```
-gitsize scan        [--context] [--namespace] [--window 14d]       # waste table
-gitsize recommend   [--min-saving 5] [--confidence high] [-o table|json|md]
-gitsize pr          --repo github.com/org/gitops [--create-pr]     # dry-run by default: prints diffs
-gitsize report      -o html > report.html                          # shareable waste audit
-gitsize mcp         [--allow-pr]
-gitsize version
+trikor scan        [--context] [--namespace] [--window 14d]       # waste table
+trikor recommend   [--min-saving 5] [--confidence high] [-o table|json|md]
+trikor pr          --repo github.com/org/gitops [--create-pr]     # dry-run by default: prints diffs
+trikor report      -o html > report.html                          # shareable waste audit
+trikor mcp         [--allow-pr]
+trikor version
 ```
 
-### Config `.gitsize.yaml`
+### Config `.trikor.yaml`
 
 ```yaml
 prometheus:
@@ -543,7 +543,7 @@ explain:
   - Fixtures: recorded Prometheus JSON responses; sample GitOps repos (Helm, Kustomize, raw).
   - Golden files for every patcher (input file + rec → expected output byte-for-byte).
   - E2E (CI, nightly): kind + Online Boutique + kube-prometheus-stack + ArgoCD + Locust load;
-    run `gitsize pr` against a local Gitea and assert the PR diff.
+    run `trikor pr` against a local Gitea and assert the PR diff.
   - **Real-world corpus (from week 5):** 15–20 messy public GitOps repos (umbrella charts, ArgoCD
     ApplicationSets, Helmfile, Kustomize JSON6902 patches, homelab ArgoCD repos). A `make corpus`
     job runs locator + patcher + validate against each with synthetic recommendations and reports
@@ -563,9 +563,9 @@ explain:
 
 | Week | Packages | Demo |
 |---|---|---|
-| 1 | lab setup, `domain`, `config`, `cli` skeleton | `gitsize version` |
-| 2 | `collector/kube`, `collector/prom`, `pricing` (GCP table) | `gitsize scan` waste table |
-| 3–4 | `recommender` + full table tests | `gitsize recommend -o md` |
+| 1 | lab setup, `domain`, `config`, `cli` skeleton | `trikor version` |
+| 2 | `collector/kube`, `collector/prom`, `pricing` (GCP table) | `trikor scan` waste table |
+| 3–4 | `recommender` + full table tests | `trikor recommend -o md` |
 | 5 | `locator/argocd`, `locator/search`, `patcher/manifest` | dry-run diffs for raw manifests |
 | 6 | `patcher/helm` (probe-render), `patcher/kustomize`, `validate`, `gitops`, `provider/github` | real PR on Online Boutique repo |
 | 7 | `explain` | AI-written PR bodies |

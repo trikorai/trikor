@@ -28,8 +28,8 @@ func TestReport(t *testing.T) {
 		want     []string
 		dontWant []string
 	}{
-		{"html default", nil, []string{"<!DOCTYPE html>", "gitsize waste audit", "kind-gitsize", "Window: 7d", "1000m → 500m", "2048Mi → 1232Mi", "61.32", "below the $5.00 minimum"}, nil},
-		{"md", []string{"-o", "md"}, []string{"# gitsize waste audit", "| shop | 1 |", "## Idle cost", "- shop/frontend: saving $1.09/month is below the $5.00 minimum"}, []string{"<html"}},
+		{"html default", nil, []string{"<!DOCTYPE html>", "trikor waste audit", "kind-gitsize", "Window: 7d", "1000m → 500m", "2048Mi → 1232Mi", "61.32", "below the $5.00 minimum"}, nil},
+		{"md", []string{"-o", "md"}, []string{"# trikor waste audit", "| shop | 1 |", "## Idle cost", "- shop/frontend: saving $1.09/month is below the $5.00 minimum"}, []string{"<html"}},
 		{"no skipped", []string{"-o", "md", "--show-skipped=false"}, []string{"shop/checkout"}, []string{"## Skipped"}},
 		{"confidence filter", []string{"-o", "md", "--confidence", "high"}, []string{"No recommendations."}, nil},
 		{"min-saving override", []string{"-o", "md", "--min-saving", "0"}, []string{"shop/frontend | web"}, nil},

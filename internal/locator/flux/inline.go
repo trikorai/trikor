@@ -14,9 +14,9 @@ import (
 
 	"sigs.k8s.io/kustomize/kyaml/yaml"
 
-	"github.com/gitsize/gitsize/internal/domain"
-	"github.com/gitsize/gitsize/internal/patcher/yamledit"
-	"github.com/gitsize/gitsize/internal/quantity"
+	"github.com/trikorai/trikor/internal/domain"
+	"github.com/trikorai/trikor/internal/patcher/yamledit"
+	"github.com/trikorai/trikor/internal/quantity"
 )
 
 // locateInline handles a HelmRelease whose chart cannot be rendered from this repo (OCI, Helm

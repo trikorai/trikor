@@ -5,7 +5,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/gitsize/gitsize/internal/domain"
+	"github.com/trikorai/trikor/internal/domain"
 )
 
 // Redaction maps a placeholder (ns-1, wl-1) to the original name.

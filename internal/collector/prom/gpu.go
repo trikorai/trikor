@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/gitsize/gitsize/internal/domain"
+	"github.com/trikorai/trikor/internal/domain"
 )
 
 // IdleUtilThresholdPct is the GPU util below which a sample counts as idle (architecture §17).

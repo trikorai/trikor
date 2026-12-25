@@ -23,17 +23,17 @@ import (
 
 	"sigs.k8s.io/kustomize/kyaml/yaml"
 
-	"github.com/gitsize/gitsize/internal/domain"
-	"github.com/gitsize/gitsize/internal/locator/helmprobe"
-	"github.com/gitsize/gitsize/internal/locator/search"
-	"github.com/gitsize/gitsize/internal/patcher/helm"
-	"github.com/gitsize/gitsize/internal/patcher/kustomize"
-	"github.com/gitsize/gitsize/internal/patcher/manifest"
-	"github.com/gitsize/gitsize/internal/patcher/yamledit"
-	"github.com/gitsize/gitsize/internal/prflow"
-	"github.com/gitsize/gitsize/internal/quantity"
-	"github.com/gitsize/gitsize/internal/testutil"
-	"github.com/gitsize/gitsize/internal/validate"
+	"github.com/trikorai/trikor/internal/domain"
+	"github.com/trikorai/trikor/internal/locator/helmprobe"
+	"github.com/trikorai/trikor/internal/locator/search"
+	"github.com/trikorai/trikor/internal/patcher/helm"
+	"github.com/trikorai/trikor/internal/patcher/kustomize"
+	"github.com/trikorai/trikor/internal/patcher/manifest"
+	"github.com/trikorai/trikor/internal/patcher/yamledit"
+	"github.com/trikorai/trikor/internal/prflow"
+	"github.com/trikorai/trikor/internal/quantity"
+	"github.com/trikorai/trikor/internal/testutil"
+	"github.com/trikorai/trikor/internal/validate"
 )
 
 type status string
@@ -166,7 +166,7 @@ func workloadsIn(src []byte, defaultNS string) []found {
 			}
 			cur, ok := resources(res)
 			// The API server defaults a missing request to its limit, so that is what the
-			// cluster (and gitsize) sees; the patcher then has to insert the request key.
+			// cluster (and trikor) sees; the patcher then has to insert the request key.
 			if cur.CPURequestMilli == 0 {
 				cur.CPURequestMilli = cur.CPULimitMilli
 			}
@@ -331,7 +331,7 @@ func (c *corpusRepo) kustomizations() {
 	})
 	for _, dir := range dirs {
 		if referenced[dir] {
-			continue // a base or component: gitsize never patches those
+			continue // a base or component: trikor never patches those
 		}
 		rendered, err := build(dir)
 		if err != nil {

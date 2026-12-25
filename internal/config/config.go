@@ -1,4 +1,4 @@
-// Package config loads, defaults, and validates .gitsize.yaml.
+// Package config loads, defaults, and validates .trikor.yaml.
 package config
 
 import (
@@ -15,9 +15,9 @@ import (
 )
 
 // DefaultFile is the config file name looked up in the working directory.
-const DefaultFile = ".gitsize.yaml"
+const DefaultFile = ".trikor.yaml"
 
-// Config is the full .gitsize.yaml schema (docs/architecture.md §13).
+// Config is the full .trikor.yaml schema (docs/architecture.md §13).
 type Config struct {
 	Prometheus Prometheus `yaml:"prometheus"`
 	Window     Duration   `yaml:"window"`

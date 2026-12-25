@@ -1,8 +1,8 @@
-{{- define "gitsize.name" -}}
+{{- define "trikor.name" -}}
 {{- default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
-{{- define "gitsize.fullname" -}}
+{{- define "trikor.fullname" -}}
 {{- if .Values.fullnameOverride -}}
 {{- .Values.fullnameOverride | trunc 63 | trimSuffix "-" -}}
 {{- else -}}
@@ -15,16 +15,16 @@
 {{- end -}}
 {{- end -}}
 
-{{- define "gitsize.serviceAccountName" -}}
+{{- define "trikor.serviceAccountName" -}}
 {{- if .Values.serviceAccount.create -}}
-{{- default (include "gitsize.fullname" .) .Values.serviceAccount.name -}}
+{{- default (include "trikor.fullname" .) .Values.serviceAccount.name -}}
 {{- else -}}
 {{- default "default" .Values.serviceAccount.name -}}
 {{- end -}}
 {{- end -}}
 
-{{- define "gitsize.labels" -}}
-app.kubernetes.io/name: {{ include "gitsize.name" . }}
+{{- define "trikor.labels" -}}
+app.kubernetes.io/name: {{ include "trikor.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}

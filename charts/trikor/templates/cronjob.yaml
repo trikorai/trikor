@@ -1,9 +1,9 @@
 apiVersion: batch/v1
 kind: CronJob
 metadata:
-  name: {{ include "gitsize.fullname" . }}
+  name: {{ include "trikor.fullname" . }}
   labels:
-    {{- include "gitsize.labels" . | nindent 4 }}
+    {{- include "trikor.labels" . | nindent 4 }}
 spec:
   schedule: {{ .Values.schedule | quote }}
   concurrencyPolicy: Forbid
@@ -15,9 +15,9 @@ spec:
       template:
         metadata:
           labels:
-            {{- include "gitsize.labels" . | nindent 12 }}
+            {{- include "trikor.labels" . | nindent 12 }}
         spec:
-          serviceAccountName: {{ include "gitsize.serviceAccountName" . }}
+          serviceAccountName: {{ include "trikor.serviceAccountName" . }}
           restartPolicy: Never
           {{- with .Values.nodeSelector }}
           nodeSelector:
@@ -32,7 +32,7 @@ spec:
             {{- toYaml . | nindent 12 }}
           {{- end }}
           containers:
-            - name: gitsize
+            - name: trikor
               image: "{{ .Values.image.repository }}:{{ default .Chart.AppVersion .Values.image.tag }}"
               imagePullPolicy: {{ .Values.image.pullPolicy }}
               args:
@@ -48,7 +48,7 @@ spec:
               volumeMounts:
                 {{- if .Values.config.create }}
                 - name: config
-                  mountPath: /etc/gitsize
+                  mountPath: /etc/trikor
                   readOnly: true
                 {{- end }}
               resources:
@@ -57,5 +57,5 @@ spec:
             {{- if .Values.config.create }}
             - name: config
               configMap:
-                name: {{ include "gitsize.fullname" . }}-config
+                name: {{ include "trikor.fullname" . }}-config
             {{- end }}

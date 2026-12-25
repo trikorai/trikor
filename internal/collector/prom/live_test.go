@@ -7,7 +7,7 @@
 //	  port-forward svc/kps-kube-prometheus-stack-prometheus 9090:9090
 //	go test -tags lab -run TestLiveQueries -v ./internal/collector/prom/
 //
-// GITSIZE_LAB_PROMETHEUS overrides the URL; GITSIZE_LAB_WINDOW the window (default 1h).
+// TRIKOR_LAB_PROMETHEUS overrides the URL; TRIKOR_LAB_WINDOW the window (default 1h).
 package prom
 
 import (
@@ -18,8 +18,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gitsize/gitsize/internal/config"
-	"github.com/gitsize/gitsize/internal/domain"
+	"github.com/trikorai/trikor/internal/config"
+	"github.com/trikorai/trikor/internal/domain"
 )
 
 // labContainers are the Online Boutique workloads in the lab (namespace boutique).
@@ -31,12 +31,12 @@ var labContainers = []struct{ name, container string }{
 }
 
 func TestLiveQueries(t *testing.T) {
-	url := os.Getenv("GITSIZE_LAB_PROMETHEUS")
+	url := os.Getenv("TRIKOR_LAB_PROMETHEUS")
 	if url == "" {
 		url = "http://localhost:9090"
 	}
 	window := time.Hour
-	if v := os.Getenv("GITSIZE_LAB_WINDOW"); v != "" {
+	if v := os.Getenv("TRIKOR_LAB_WINDOW"); v != "" {
 		d, err := config.ParseDuration(v)
 		if err != nil {
 			t.Fatal(err)

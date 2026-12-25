@@ -7,7 +7,7 @@ coverage.*
 .env.*
 *.kubeconfig
 kubeconfig*
-.gitsize.local.yaml
+.trikor.local.yaml
 .claude/settings.local.json
 .DS_Store
 /test/corpus/repos/

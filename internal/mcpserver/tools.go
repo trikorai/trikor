@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/gitsize/gitsize/internal/domain"
+	"github.com/trikorai/trikor/internal/domain"
 )
 
 // ErrPRDisabled is returned (as a tool error) by create_rightsizing_pr without AllowPR.
@@ -419,7 +419,7 @@ func (s *Server) createPR(ctx context.Context, raw json.RawMessage) (any, error)
 			return nil, badArgsError{fmt.Sprintf(`workloads entries must look like "namespace/name", got %q`, w)}
 		}
 	}
-	f, err := a.filter(domain.Medium) // PRs default to medium+ confidence, like `gitsize pr`
+	f, err := a.filter(domain.Medium) // PRs default to medium+ confidence, like `trikor pr`
 	if err != nil {
 		return nil, err
 	}

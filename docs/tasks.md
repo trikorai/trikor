@@ -6,20 +6,14 @@ The living checklist. Agents should update it when they finish a task. § number
 
 ## Week 1: foundation (§3, §4, §13, §15)
 
-- [x] Go module, `cmd/gitsize/main.go` with ldflags version injection
+- [x] Go module, `cmd/trikor/main.go` with ldflags version injection
 - [x] `internal/domain`: types from §4 + `WorkloadRef.String()`
 - [x] `internal/config`: defaults, strict YAML decode (unknown keys fail), validation (all errors at once), `Nd` durations
 - [x] `internal/cli`: root, `version`, `config validate`
 - [x] Makefile, `.golangci.yaml` (v2), GitHub Actions CI, `.gitignore`
 - [x] `git init` (branch `main`); all files staged
-- [ ] (HUMAN ONLY) Set git identity, first commit, GitHub repo, module path. Identity + first commit done (`47e7493`, 2026-12-14); GitHub repo + module path still open (product name not final yet; see the rename checklist below).
-  - Rename checklist (agent can do all of it in one task once the name is chosen). **Public contracts first:** after v0.1 ships, changing these breaks users' clusters, repos and open PRs:
-    - Skip annotation `gitsize.io/skip` (`internal/recommender/recommend.go`): must be a DNS domain the project owns.
-    - PR/MR dedupe marker `<!-- gitsize:id=… -->` and branch prefix `gitsize/` (`internal/prflow/prflow.go`).
-    - Config file `.gitsize.yaml` (`internal/config/config.go`).
-    - Binary / CLI `Use`, MCP server name (`internal/cli/cli.go`, `internal/cli/mcp.go`).
-    - Helm chart `charts/gitsize` incl. secret `gitsize-secrets`; GoReleaser `project_name`, Homebrew `owner`, image name.
-    - **Internal:** module path `github.com/gitsize/gitsize` (~130 imports; `go mod edit -module` + rewrite), docs, README, test fixtures, `GITSIZE_LAB_*` env vars.
+- [ ] (HUMAN ONLY) Set git identity, first commit, GitHub repo, module path. Identity + commits done; module path set to `github.com/trikorai/trikor` (2026-12-25). Still open: create the GitHub org/repo `trikorai/trikor`, push.
+- [x] Rename gitsize → **Trikor** (2026-12-25, own commit): module `github.com/trikorai/trikor`, binary/CLI and MCP server `trikor`, config `.trikor.yaml`, skip annotation `trikor.ai/skip` (domain must be owned by the project), PR marker `<!-- trikor:id=… -->` and branch prefix `trikor/`, chart `charts/trikor` + secret `trikor-secrets`, GoReleaser `project_name`/binary, Homebrew `owner: trikorai`, image `ghcr.io/trikorai/trikor`, `TRIKOR_LAB_*` / `TRIKOR_KUBECONFIG` env vars, docs. **Kept on purpose:** the lab's real infrastructure names (kind cluster `gitsize`, context `kind-gitsize`, `~/.kube/gitsize-kind.yaml`, `~/gitsize-lab-gitops`, images `gitsize-lab/*`) and therefore the default `kube.allowedContexts: [kind-gitsize]`; renaming them means recreating the lab.
 - [x] Add `LICENSE` (Apache-2.0)
 - [x] Lab: kind cluster `gitsize` (kubeconfig `~/.kube/gitsize-kind.yaml`, context `kind-gitsize`). On this Mac it runs on Docker Desktop (4 CPU / 8 GB), not Colima; recreated 2026-12-14.
 - [x] (HUMAN ONLY) Lab: install kube-prometheus-stack + Online Boutique into kind, then run live tests. Done 2026-12-14 (user ran installs; agent fixed Boutique for arm64, see Decisions).
@@ -29,7 +23,7 @@ The living checklist. Agents should update it when they finish a task. § number
 - [x] `internal/collector/kube`: Deployments, StatefulSets, DaemonSets + HPA (`autoscaling/v2`) → `[]domain.Workload`; JVM detection from the pod template
   - Fake-clientset tests; include/exclude/label filters; HPA mapped via `scaleTargetRef`.
   - **Safety:** `CheckContext` refuses an empty context and anything not in the allowlist (default `kind-gitsize`).
-- [x] `gitsize scan --context kind-gitsize --kubeconfig ~/.kube/gitsize-kind.yaml [-n ns] [-l sel]`: workload table (no usage/cost yet). An explicit `-n` overrides the config excludes. Verified against the real kind cluster.
+- [x] `trikor scan --context kind-gitsize --kubeconfig ~/.kube/gitsize-kind.yaml [-n ns] [-l sel]`: workload table (no usage/cost yet). An explicit `-n` overrides the config excludes. Verified against the real kind cluster.
 - [x] `internal/collector/prom`: stdlib HTTP client + `Source.Usage` (11 PromQL queries, max of per-pod percentiles, coverage, OOM, throttle). Fixture and `httptest` tests.
   - [x] Checked against real Prometheus 3.17 (lab): every query in `prom.Queries` + `GPUQueries` runs and returns one aggregated value per container. Re-run with `go test -tags lab -run TestLiveQueries -v ./internal/collector/prom/` (needs the port-forward; see the file header).
   - [x] `oom_kills` counts **every** restart of a container that OOMed at least once (KSM keeps only the last termination reason), so it can overstate. The recommender only uses `> 0` (safe). Reworded (2026-12-14): reason line "N restart(s) in window, at least one OOMKilled", PR column "OOM restarts". Restarts are also fractional (`increase()` extrapolates; rounded).
@@ -37,7 +31,7 @@ The living checklist. Agents should update it when they finish a task. § number
 - [x] `internal/pricing`: embedded `gcp.json` per-family rates (**approximate, us-central1, verify**), capacity-weighted `Blend`, `Static` price model
 - [x] `kube.Inventory.ListNodes`: instance type, region, spot flag, capacity
 - [x] `recommender.IdleMonthlyCost` / `IdleMonthlyBreakdown`: idle = request − p95 CPU / request − max memory, × replicas × 730 (CPU/mem split)
-- [x] `gitsize scan --prometheus URL [--window 14d]`: usage + idle $/mo table sorted by cost, plus a total. 8-worker stdlib pool (`cli/pool.go`).
+- [x] `trikor scan --prometheus URL [--window 14d]`: usage + idle $/mo table sorted by cost, plus a total. 8-worker stdlib pool (`cli/pool.go`).
 - [x] Spot discount: `pricing.DefaultSpotDiscount` (0.6) applied when `kube.Node.Spot` (GKE/EKS/Karpenter labels).
 - [x] Per-workload pricing: `kube.NodesForWorkloads` (pod→node) + per-ref blend; falls back to cluster blend when no pods are scheduled.
 - [x] AWS/Azure approximate tables (`aws.json`, `azure.json`) + `pricing.Catalog` routes by instance-type shape (`m5.large`, `Standard_D*`).
@@ -51,7 +45,7 @@ The living checklist. Agents should update it when they finish a task. § number
   <10% reductions dropped as noise, HPA steady-state replica model (skips when scale-out cancels the saving),
   JVM caveat, confidence High/Medium/Low, $5 minimum saving (increases are exempt).
 - [x] 20-case table test in `recommender/recommend_test.go` (each case shows its arithmetic in a comment).
-- [x] `gitsize recommend [-o table|json|md] [--confidence] [--min-saving] [--show-skipped]`
+- [x] `trikor recommend [-o table|json|md] [--confidence] [--min-saving] [--show-skipped]`
 - [x] `config.cpuPercentile` restricted to 50|95|99 (the only stats collected)
 - [ ] Workload-age guard (§8.1, "younger than window"): `domain.Workload` has no creation time. Low coverage covers most of it for now. Adding `CreatedAt` changes domain, so **ask the user first**.
 - [ ] Unset requests are left alone. Decide whether to propose requests where none exist (that changes QoS class).
@@ -59,16 +53,16 @@ The living checklist. Agents should update it when they finish a task. § number
 
 ## Weeks 5–6: locate → patch → validate → PR (§9, §10)
 - [x] `patcher/yamledit`: text-level splicing at kyaml line/column positions. Comments, quoting and key order are preserved, and nothing is re-marshalled. Supports replace, delete (removing an emptied `limits:`) and insert. Flow style (`{cpu: 1}`) for inserts/deletes → `ErrUnsupported`. CPU keeps the file's `m` style.
-- [x] `patcher/manifest`, `patcher/helm` (values file at a verified path), `patcher/kustomize` (edits an existing overlay patch, or adds `gitsize-<kind>-<name>.yaml` + a `patches:` entry; **never edits a base**). Golden files in `test/golden/{manifest,helm,kustomize}`; regenerate with `go test ./internal/patcher/... -update` and review the diff.
+- [x] `patcher/manifest`, `patcher/helm` (values file at a verified path), `patcher/kustomize` (edits an existing overlay patch, or adds `trikor-<kind>-<name>.yaml` + a `patches:` entry; **never edits a base**). Golden files in `test/golden/{manifest,helm,kustomize}`; regenerate with `go test ./internal/patcher/... -update` and review the diff.
 - [x] `locator.Chain`, `locator/search` (refuses ambiguous matches and files in a kustomize base that overlays use), `locator/argocd` (instance label / status.resources → source matching repo → kustomize dir | Helm chart | manifest dir), `locator/helmprobe` (sentinel `777m` probe-render via `helm template`; includes a real-helm test)
 - [x] `validate`: manifest and kustomize (`kubectl kustomize`, local only) compare whole objects, Helm compares values files. Fails unless only the target resources changed **and** they equal the proposed values.
 - [x] `gitops` (`git` CLI in a temp clone; the token goes in via a `GIT_CONFIG_*` env header, never in argv or URLs), `provider/github` (net/http; marker dedupe, labels)
 - [x] `prflow`: Plan (group per file) and Runner (branch per group, validate, diff or commit/push/PR). The PR body is deterministic (golden `test/golden/prflow/body.md`).
-- [x] `gitsize pr --repo <url|path> [--repo-url] [--base] [--create-pr] [--confidence medium]`. Dry run by default. The user's repo is never modified.
-- [ ] **Not run against a real GitHub or ArgoCD yet.** `gitsize pr` now runs end to end against the live lab cluster as a dry run (`make e2e`: locate → patch → validate incl. drift → diff, lab repo untouched). Still open: a real GitHub PR (`--create-pr`) and the ArgoCD/Flux locators on a live controller.
+- [x] `trikor pr --repo <url|path> [--repo-url] [--base] [--create-pr] [--confidence medium]`. Dry run by default. The user's repo is never modified.
+- [ ] **Not run against a real GitHub or ArgoCD yet.** `trikor pr` now runs end to end against the live lab cluster as a dry run (`make e2e`: locate → patch → validate incl. drift → diff, lab repo untouched). Still open: a real GitHub PR (`--create-pr`) and the ArgoCD/Flux locators on a live controller.
 - [ ] Helm: adding a key that no values file sets yet is unsupported (v0.1). Multi-source `$values` is unsupported.
 - [ ] Helm validation compares values only (no full before/after render), because the chart dir isn't in `SourceLocation` (that's a domain type, so **ask before adding fields**).
-- [x] Kustomize JSON6902 patches (`target:`) are ignored, so a new SMP is added instead. Checked on the corpus (0 broken) and with real `kubectl kustomize` tests; gitsize now registers its own SMP with a `target:` too.
+- [x] Kustomize JSON6902 patches (`target:`) are ignored, so a new SMP is added instead. Checked on the corpus (0 broken) and with real `kubectl kustomize` tests; trikor now registers its own SMP with a `target:` too.
 - [x] `locator/flux`, `locator/helmlabels`, GitLab provider (`provider/gitlab`); locator chain in main: ArgoCD → Flux → Helm labels → search.
 
 ## Week 7: explain (§11)
@@ -79,27 +73,27 @@ The living checklist. Agents should update it when they finish a task. § number
   - `--redact` / `explain.redact` replace namespace + workload names before the API call and restore after.
   - API key from `ANTHROPIC_API_KEY` only (never logged); `explain.model` configurable (default `claude-sonnet-4-5`).
   - Anthropic Messages API via `net/http` (no SDK) — same pattern as `provider/github`.
-  - `prflow.Explainer` interface; wired only in `cmd/gitsize/main.go`.
+  - `prflow.Explainer` interface; wired only in `cmd/trikor/main.go`.
 
 ## Week 8: MCP server (§12)
 
 - [x] `internal/mcpserver`: minimal MCP over stdio with `encoding/json` only. Newline-delimited JSON-RPC 2.0; `initialize`, `ping`, `tools/list`, `tools/call`; notifications ignored; batches rejected. Imports only `domain`; tools sit behind `Scanner` / `Recommender` / `PROpener` interfaces.
 - [x] Tools: `scan_cluster`, `list_recommendations`, `explain_workload` (deterministic reasons, no LLM), `savings_summary`, `create_rightsizing_pr` (a tool error unless `AllowPR`).
-- [x] `gitsize mcp [--context] [--kubeconfig] [-n] [--prometheus] [--window] [--allow-pr --repo ...]`. Adapter in `cli/mcp.go` reuses `gatherCtx` / `recommendAll` / `executePR` (extracted from `runPR`).
-- [ ] Not tried with a real MCP client (Claude Code / Cursor). `make e2e` drives `gitsize mcp` over stdio against the live lab (all 5 tools; PR tool refused without `--allow-pr`; a `context` argument is rejected). Still open: an actual Claude Code / Cursor session.
+- [x] `trikor mcp [--context] [--kubeconfig] [-n] [--prometheus] [--window] [--allow-pr --repo ...]`. Adapter in `cli/mcp.go` reuses `gatherCtx` / `recommendAll` / `executePR` (extracted from `runPR`).
+- [ ] Not tried with a real MCP client (Claude Code / Cursor). `make e2e` drives `trikor mcp` over stdio against the live lab (all 5 tools; PR tool refused without `--allow-pr`; a `context` argument is rejected). Still open: an actual Claude Code / Cursor session.
 - [ ] `savings_summary` groups by namespace only. The by-team label from §12 needs the workload labels on `domain.Recommendation` (domain change, **ask first**).
 
 ## Week 9: report + GPU idle (§16, §17)
 
 - [x] `internal/report`: `HTML` / `Markdown` / `JSON` from `report.Data` (recommendations, skipped, optional `IdleRow`s, totals per namespace). `html/template` + `go:embed`, inline CSS, no JS. Golden: `test/golden/report/sample.html`.
-- [x] `gitsize report [-o html|md|json] [--confidence] [--min-saving] [--show-skipped]` (same pipeline as `recommend`, plus idle cost rows from `recommender.IdleMonthlyCost`).
+- [x] `trikor report [-o html|md|json] [--confidence] [--min-saving] [--show-skipped]` (same pipeline as `recommend`, plus idle cost rows from `recommender.IdleMonthlyCost`).
 - [x] GPU idle (report-only): `prom.GPUQueries` + `AttachGPU` (DCGM + kube-state-metrics); `report.GPURow` + HTML/MD section; `pricing.GPUIdleMonthly` (approx T4 $/hr). No PRs. Not live-tested against DCGM.
 - [x] Idle rows include CPU vs memory breakdown (`IdleRow.CPUCost` / `MemCost`, report tables + namespace totals).
 
 ## Week 10: release scaffolding (§14, §16)
 
 - [x] `.goreleaser.yaml` (multi-OS binaries, checksums, Homebrew tap stub — needs real org/token to publish).
-- [x] `charts/gitsize` Helm chart: CronJob + read-only ClusterRole + ConfigMap (`make chart`).
+- [x] `charts/trikor` Helm chart: CronJob + read-only ClusterRole + ConfigMap (`make chart`).
 - [x] `deploy/rbac/readonly-clusterrole.yaml`.
 - [ ] Signed releases (cosign) + SBOM in CI — enable when registry/keys exist.
 - [ ] Homebrew tap repo + container image publish — needs GitHub org.
@@ -119,7 +113,7 @@ product decision (e.g. propose unset requests).
 ## Hardening (2026-12-14)
 
 - [x] A. Package-by-package bug review (recommender → … → cli). Each fix has a regression test, written before the fix.
-- [x] B. Every package ≥ 80% coverage (lowest: patcher/manifest 83.3%). `cmd/gitsize` 21% → 86%, `locator` 0 → 100%, `patcher/yamledit` no tests → 92%.
+- [x] B. Every package ≥ 80% coverage (lowest: patcher/manifest 83.3%). `cmd/trikor` 21% → 86%, `locator` 0 → 100%, `patcher/yamledit` no tests → 92%.
 - [x] C. Real-world corpus: `make corpus` (12 public repos, `test/corpus/`). 201 pass / 137 unsupported / **0 broken**. Results in `test/corpus/results.md` (gitignored, regenerated).
 - [x] E. `make e2e` (`test/e2e/run.sh`): 8 checks of every command against the live lab: context refusals, scan, recommend, report ×3, pr dry run (diff only touches resources, lab repo untouched), MCP over stdio, live PromQL. Verified it fails on broken preconditions.
 - [x] F. `make vuln`: Go 1.27.4 stdlib + golang.org/x/net v0.57.0 had 9 reachable vulnerabilities; now Go 1.27.5 + x/net v0.64.0, "No vulnerabilities found".
@@ -136,9 +130,9 @@ Weeks 11–12 are launch (Show HN, etc.) — mostly HUMAN. Remaining eng polish:
 
 ## Decisions
 
-- 2026-12-01: The module path is `github.com/gitsize/gitsize`, a placeholder until the GitHub org/repo exists.
+- 2026-12-01: The module path was a placeholder until the product name was chosen; renamed to `github.com/trikorai/trikor` on 2026-12-25.
 - 2026-12-01: Config YAML is decoded with `sigs.k8s.io/kustomize/kyaml/yaml` (already required for the patcher, §9.2), so no extra YAML dep.
-- 2026-12-01: Config uses `KnownFields(true)`, so typos in `.gitsize.yaml` fail loudly instead of silently using defaults.
+- 2026-12-01: Config uses `KnownFields(true)`, so typos in `.trikor.yaml` fail loudly instead of silently using defaults.
 - 2026-12-01: `config.Policy` has no `minCPU`/`minMem`/rounding fields yet. They need k8s `resource.Quantity` parsing; add them in week 3 with the recommender.
 - 2026-12-01: The `--config` default file is optional. A file passed explicitly must exist.
 
@@ -154,14 +148,14 @@ Weeks 11–12 are launch (Show HN, etc.) — mostly HUMAN. Remaining eng polish:
 - 2026-12-01: Weeks 5–6 use **no new Go deps**: the `git` CLI instead of go-git, net/http instead of go-github, `kubectl kustomize` instead of krusty, and `helm template` (already in §9.1).
 - 2026-12-01: The Helm values key is found in the locator phase (probe-render), so `SourceLocation.FilePath` = the values file and `YAMLPaths` = verified keys. No domain change was needed.
 - 2026-12-01: `prflow.Group.Locs` holds one location per recommendation, because two workloads in one values file may both have a container named `api` at different paths.
-- 2026-12-01: gitsize commits in its temp clone as `gitsize <gitsize@users.noreply.github.com>` and force-pushes its own `gitsize/*` branches (re-runs update the same PR via the marker).
+- 2026-12-01: trikor commits in its temp clone as `trikor <trikor@users.noreply.github.com>` and force-pushes its own `trikor/*` branches (re-runs update the same PR via the marker).
 - 2026-12-01: A git commit is ON HOLD at the user's request. Don't commit until the user sets their git identity and says to.
 - 2026-12-01: Week 7 `explain` uses **net/http** against Anthropic Messages API (no anthropic-sdk-go), matching the Weeks 5–6 “no new deps” decision for GitHub. Number allowlist walks JSON values only so field names like `CPUP99Milli` cannot authorize inventing `99`.
 - 2026-12-01: Week 8 `mcpserver` uses **no MCP SDK** (architecture §12 names the official one). stdlib JSON-RPC over newline-delimited stdio is enough for initialize/tools. The tools are behind interfaces, so the SDK can replace the transport later.
 - 2026-12-01: MCP tool failures (backend errors, `create_rightsizing_pr` without `--allow-pr`) are in-band results with `isError: true`; malformed requests and bad arguments are JSON-RPC errors (-32602). Unknown argument keys are rejected.
 - 2026-12-01: `create_rightsizing_pr` is always listed, so clients discover it, but it is refused without `--allow-pr`. The target repo comes only from the server's `--repo`, never from tool arguments. It defaults to medium+ confidence and supports `dry_run`.
 - 2026-12-01: `report` and `mcpserver` only display or sum numbers produced by the recommender (`MonthlySavings`, `IdleMonthlyCost`); neither computes any. `report.Data` is input only; `report.Summarize` adds totals and sorts a copy.
-- 2026-12-01: `gitsize report` defaults `--show-skipped` to true (an audit should say what was left out), unlike `recommend`.
+- 2026-12-01: `trikor report` defaults `--show-skipped` to true (an audit should say what was left out), unlike `recommend`.
 - 2026-12-01: Spot discount default 0.6; AWS/Azure tables are approximate (same honesty note as GCP). GPU idle $ uses `ApproxGPUHourlyUSD` (T4-class) and never feeds the recommender/PRs.
 - 2026-12-01: Locator chain is ArgoCD → Flux → Helm labels → search. Flux/helmlabels/GitLab landed without new deps.
 - 2026-12-01: Week 10 ships release *scaffolding* only (GoReleaser + chart + RBAC). Publishing needs the real GitHub org and cosign keys.
@@ -173,8 +167,8 @@ Weeks 11–12 are launch (Show HN, etc.) — mostly HUMAN. Remaining eng polish:
 - 2026-12-14: New kustomize patches are registered with `target: {kind, name}` (no namespace), and use the name before the overlay's own `namePrefix`/`nameSuffix`. A plain SMP must repeat the incoming namespace exactly, which the patcher cannot know (verified against kubectl's kustomize v5.0.4). Patch files outside the overlay dir (`../shared`) are never edited.
 - 2026-12-14: validate checks drift (any target value the file declares must equal the cluster's current value) and compares every non-cpu/memory key in the target resources block (GPUs, ephemeral-storage).
 - 2026-12-14: PR/MR dedupe requires head branch == ours **in the same repo/project**, not just the marker: anyone can paste the marker into a PR from a fork.
-- 2026-12-14: The `gitops` clone includes gitignored files in Diff/Commit/Reset (`--force`, `clean -x`). The clone is fresh, so only gitsize wrote them; without this, a new patch under an ignored path was left out of the commit while its kustomization entry went in.
-- 2026-12-14: Lab desired state lives in a separate local repo `~/gitsize-lab-gitops` (`boutique/manifests.yaml`, built from `.lab-build/`, hidden so gitsize's search skips the duplicate upstream copy). The manifest is **upstream Online Boutique v0.10.7 except image names**: the upstream images are amd64-only and ran under qemu on Apple Silicon (macOS 12: no Rosetta), which inflated CPU/memory several-fold (currency/payment "OOMs" at 128Mi; natively they use ~25Mi) and stopped .NET from starting. Every service now runs a native arm64 build of the same source (`gitsize-lab/<svc>:v0.10.7-arm64`, `kind load`ed); rebuild steps in that repo's README. Lab numbers are now representative.
+- 2026-12-14: The `gitops` clone includes gitignored files in Diff/Commit/Reset (`--force`, `clean -x`). The clone is fresh, so only trikor wrote them; without this, a new patch under an ignored path was left out of the commit while its kustomization entry went in.
+- 2026-12-14: Lab desired state lives in a separate local repo `~/gitsize-lab-gitops` (`boutique/manifests.yaml`, built from `.lab-build/`, hidden so trikor's search skips the duplicate upstream copy). The manifest is **upstream Online Boutique v0.10.7 except image names**: the upstream images are amd64-only and ran under qemu on Apple Silicon (macOS 12: no Rosetta), which inflated CPU/memory several-fold (currency/payment "OOMs" at 128Mi; natively they use ~25Mi) and stopped .NET from starting. Every service now runs a native arm64 build of the same source (`gitsize-lab/<svc>:v0.10.7-arm64`, `kind load`ed); rebuild steps in that repo's README. Lab numbers are now representative.
 - 2026-12-14: Go 1.27.4 → 1.27.5 and golang.org/x/net v0.57.0 → v0.64.0 (pulls x/sys, x/term, x/text patch bumps; kyaml/apimachinery/client-go unchanged) to fix 9 reachable vulnerabilities from govulncheck. No new modules. CI reads the version from go.mod.
 - 2026-12-14: Money math wraps each product in an explicit `float64(...)` (recommender `monthlyCost`, `IdleMonthlyBreakdown`, `pricing.blend`). The Go spec lets the compiler fuse `x*y+z` into FMA (arm64 does), so identical costs could differ in the last bit and numbers could differ between amd64 and arm64; an explicit conversion forces separate rounding.
 - 2026-12-14: When the memory request is raised, the memory limit is not reduced in the same PR (kept, or raised to the request). Usage that outgrew its request is the likeliest to keep growing; cutting the cushion at the same time invites an OOM kill. Found on the lab: emailservice (max 64.2Mi, request 64Mi, limit 128Mi) got request 80Mi **and** limit 128Mi → 80Mi.
@@ -183,18 +177,19 @@ Weeks 11–12 are launch (Show HN, etc.) — mostly HUMAN. Remaining eng polish:
 
 ## Log
 
-- 2026-12-14: OOM wording fixed ("N restart(s) in window, at least one OOMKilled"; PR column "OOM restarts"). Flux HelmRelease inline values added (locator/flux `inline.go`, multi-document values in helm patcher + validate, golden `helm/helmrelease-inline`, corpus HelmRelease mode: 227/151/0). Fuzz found a self-check bug: keys of different YAML types that print alike (`000` vs `.00`) collapsed, and the path to a block under a non-string key never resolved; both refused valid edits (fail-safe), fixed with type-tagged keys. Rename checklist added under the GitHub item. Fuzz also found a **hang**: `resource.ParseQuantity` spins on huge decimal exponents (`10E0001000000007000`), so a garbage value in a repo file could hang `gitsize pr`; every quantity read from a file now goes through `internal/quantity.Parse` (≤ 64 chars, exponent within ±100). Final: `make check` green, fuzz 5m clean, corpus 227/151/0, `make e2e` 8/8, govulncheck clean.
+- 2026-12-25: Renamed gitsize → Trikor (own commit; see the checklist item). Lab infrastructure names kept. `make check` green, `make chart` ok, corpus 227/151/0, `make e2e` 8/8 (30m window: the last hour had a ~20-minute gap, so recommend correctly refused at 67% coverage).
+- 2026-12-14: OOM wording fixed ("N restart(s) in window, at least one OOMKilled"; PR column "OOM restarts"). Flux HelmRelease inline values added (locator/flux `inline.go`, multi-document values in helm patcher + validate, golden `helm/helmrelease-inline`, corpus HelmRelease mode: 227/151/0). Fuzz found a self-check bug: keys of different YAML types that print alike (`000` vs `.00`) collapsed, and the path to a block under a non-string key never resolved; both refused valid edits (fail-safe), fixed with type-tagged keys. Rename checklist added under the GitHub item. Fuzz also found a **hang**: `resource.ParseQuantity` spins on huge decimal exponents (`10E0001000000007000`), so a garbage value in a repo file could hang `trikor pr`; every quantity read from a file now goes through `internal/quantity.Parse` (≤ 64 chars, exponent within ±100). Final: `make check` green, fuzz 5m clean, corpus 227/151/0, `make e2e` 8/8, govulncheck clean.
 - 2026-12-14: First clean native 1h window: `recommend` 12 recs, $13.62/mo; `pr` dry run 1 file, 12 workloads, 0 failed, lab repo untouched. Fixed: memory limit was cut while the request was raised (emailservice; see Decisions). `make check` green, `make e2e` 8/8.
 - 2026-12-14: Regression + e2e: `make check`, `make vuln` (fixed, see Decisions), fuzz (1.7M execs), corpus (201/137/0, unchanged), live PromQL, new `make e2e` 8/8 on the native lab. Fixed: savings could be -2e-17 instead of 0 on arm64 (FMA), shown as "-0.00".
-- 2026-12-14: Lab recreated on this Mac (Docker Desktop + kind). Boutique made to run on arm64 via local lab repo `~/gitsize-lab-gitops` (qemu-tuned probes/limits, native arm64 cartservice). All 12 Boutique (native arm64, upstream probes/limits, 0 restarts, no qemu) + 6 monitoring pods Running. PromQL verified live; `gitsize scan`/`recommend` run end to end against the lab (all skipped for coverage until ~1h of data). Fixed: scan's unpriced-types note listed `""` once per workload (now de-duplicated, empty type named).
+- 2026-12-14: Lab recreated on this Mac (Docker Desktop + kind). Boutique made to run on arm64 via local lab repo `~/gitsize-lab-gitops` (qemu-tuned probes/limits, native arm64 cartservice). All 12 Boutique (native arm64, upstream probes/limits, 0 restarts, no qemu) + 6 monitoring pods Running. PromQL verified live; `trikor scan`/`recommend` run end to end against the lab (all skipped for coverage until ~1h of data). Fixed: scan's unpriced-types note listed `""` once per workload (now de-duplicated, empty type named).
 - 2026-12-14: Hardening A–D done. 37 fixes (recommender 4, prom 1, yamledit 11, kustomize patcher 7, validate 3, locators 4, prflow 2, providers 1 (GitHub + GitLab), gitops 3, explain 1), plus a test that read the real ~/.kube/config, coverage ≥ 80% everywhere, `make corpus` 0 broken, yamledit fuzzed. Toolchain: go 1.27.4 via `GOTOOLCHAIN=go1.27.4` (Homebrew go is 1.23.2), golangci-lint 2.15.0 in `~/go/bin`. `make check` is green.
 
 - 2026-12-01: Pending code filled: idle CPU/mem breakdown, per-workload node pricing, `kube.allowedContexts`. `make test` and `make lint` are green.
 - 2026-12-01: Wired flux+helmlabels into main; GPU idle report-only path; Week 10 scaffolding (GoReleaser, Helm CronJob chart, RBAC, release workflow). `make test` and `make lint` are green.
-- 2026-12-01: Week 8 done (`internal/mcpserver`, `gitsize mcp`) and Week 9 partial (`internal/report`, `gitsize report`; GPU idle not started). `executePR` extracted from `runPR`, `gatherCtx` from `gather`. No new deps.
-- 2026-12-01: Week 7 done: `internal/explain` + config `explain.model` + `prflow.Explainer` + `--redact` on `gitsize pr`. `make test` and `make lint` are green. No live Anthropic/GitHub calls.
+- 2026-12-01: Week 8 done (`internal/mcpserver`, `trikor mcp`) and Week 9 partial (`internal/report`, `trikor report`; GPU idle not started). `executePR` extracted from `runPR`, `gatherCtx` from `gather`. No new deps.
+- 2026-12-01: Week 7 done: `internal/explain` + config `explain.model` + `prflow.Explainer` + `--redact` on `trikor pr`. `make test` and `make lint` are green. No live Anthropic/GitHub calls.
 - 2026-12-01: Week 1 skeleton done. Toolchain: go 1.27.4, golangci-lint 2.15.0. `make test` and `make lint` are green.
-- 2026-12-01: Weeks 5–6 are done: locators, patchers, validate, gitops, the GitHub provider, prflow and `gitsize pr`. `make check` is green (20 packages).
-- 2026-12-01: Weeks 3–4 are done: the recommender plus `gitsize recommend`. `make check` is green. Handing off to Cursor for Week 5.
+- 2026-12-01: Weeks 5–6 are done: locators, patchers, validate, gitops, the GitHub provider, prflow and `trikor pr`. `make check` is green (20 packages).
+- 2026-12-01: Weeks 3–4 are done: the recommender plus `trikor recommend`. `make check` is green. Handing off to Cursor for Week 5.
 - 2026-12-01: The Week 2 code is complete (pricing, idle cost, scan with usage). Lab/live testing is deferred: the user will test it themselves.
-- 2026-12-01: Week 2 started. Added `collector/kube` + `gitsize scan` (inventory only) and the kind lab. Next up: lab Prometheus, then `collector/prom`.
+- 2026-12-01: Week 2 started. Added `collector/kube` + `trikor scan` (inventory only) and the kind lab. Next up: lab Prometheus, then `collector/prom`.

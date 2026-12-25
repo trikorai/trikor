@@ -1,8 +1,8 @@
-// Package recommender is the only place gitsize computes requests, limits, and dollar amounts.
+// Package recommender is the only place trikor computes requests, limits, and dollar amounts.
 // Everything here is a pure function (docs/architecture.md §8).
 package recommender
 
-import "github.com/gitsize/gitsize/internal/domain"
+import "github.com/trikorai/trikor/internal/domain"
 
 const (
 	hoursPerMonth = 730

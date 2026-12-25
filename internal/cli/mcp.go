@@ -9,10 +9,10 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/gitsize/gitsize/internal/config"
-	"github.com/gitsize/gitsize/internal/domain"
-	"github.com/gitsize/gitsize/internal/mcpserver"
-	"github.com/gitsize/gitsize/internal/recommender"
+	"github.com/trikorai/trikor/internal/config"
+	"github.com/trikorai/trikor/internal/domain"
+	"github.com/trikorai/trikor/internal/mcpserver"
+	"github.com/trikorai/trikor/internal/recommender"
 )
 
 type mcpFlags struct {
@@ -30,7 +30,7 @@ func newMCPCommand(info BuildInfo, deps Deps) *cobra.Command {
 create_rightsizing_pr as MCP tools (newline-delimited JSON-RPC on stdin/stdout).
 Every tool call re-reads the cluster and Prometheus. create_rightsizing_pr is refused unless --allow-pr
 is set, and it patches only the repo given by --repo (the model cannot choose another one).
-Example: claude mcp add gitsize -- gitsize mcp --context kind-gitsize --prometheus http://localhost:9090`,
+Example: claude mcp add trikor -- trikor mcp --context kind-gitsize --prometheus http://localhost:9090`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runMCP(cmd, info, deps, fl)
@@ -64,7 +64,7 @@ func runMCP(cmd *cobra.Command, info BuildInfo, deps Deps, fl *mcpFlags) error {
 	}
 	b := &mcpBackend{deps: deps, fl: fl, configPath: path, configMustExist: mustExist}
 	srv := &mcpserver.Server{
-		Name: "gitsize", Version: info.Version,
+		Name: "trikor", Version: info.Version,
 		Scanner: b, Recommender: b, AllowPR: fl.allowPR,
 	}
 	if fl.allowPR {

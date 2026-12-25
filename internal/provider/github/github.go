@@ -20,7 +20,7 @@ type Client struct {
 	HTTP    *http.Client
 }
 
-// PR is the subset of a pull request gitsize needs.
+// PR is the subset of a pull request trikor needs.
 type PR struct {
 	Number int    `json:"number"`
 	URL    string `json:"html_url"`
@@ -110,7 +110,7 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	req.Header.Set("User-Agent", "gitsize")
+	req.Header.Set("User-Agent", "trikor")
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}

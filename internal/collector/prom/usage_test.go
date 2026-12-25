@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gitsize/gitsize/internal/domain"
+	"github.com/trikorai/trikor/internal/domain"
 )
 
 // fakeQuerier answers each PromQL string with a canned value (absent = empty vector).

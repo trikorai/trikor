@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gitsize/gitsize/internal/collector/kube"
-	"github.com/gitsize/gitsize/internal/domain"
+	"github.com/trikorai/trikor/internal/collector/kube"
+	"github.com/trikorai/trikor/internal/domain"
 )
 
 // stubInventory records the filter it was called with and returns canned workloads.

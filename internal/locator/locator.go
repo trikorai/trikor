@@ -4,7 +4,7 @@ package locator
 import (
 	"context"
 
-	"github.com/gitsize/gitsize/internal/domain"
+	"github.com/trikorai/trikor/internal/domain"
 )
 
 // Locator finds the source of a workload. nil, nil means "not mine, try the next one".

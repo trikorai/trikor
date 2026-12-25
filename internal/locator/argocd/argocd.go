@@ -14,11 +14,11 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 
-	"github.com/gitsize/gitsize/internal/domain"
-	"github.com/gitsize/gitsize/internal/locator/helmprobe"
-	"github.com/gitsize/gitsize/internal/locator/search"
-	"github.com/gitsize/gitsize/internal/patcher/kustomize"
-	"github.com/gitsize/gitsize/internal/patcher/yamledit"
+	"github.com/trikorai/trikor/internal/domain"
+	"github.com/trikorai/trikor/internal/locator/helmprobe"
+	"github.com/trikorai/trikor/internal/locator/search"
+	"github.com/trikorai/trikor/internal/patcher/kustomize"
+	"github.com/trikorai/trikor/internal/patcher/yamledit"
 )
 
 // ApplicationGVR is argoproj.io/v1alpha1 applications.

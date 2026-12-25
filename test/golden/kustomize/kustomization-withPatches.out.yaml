@@ -7,7 +7,7 @@ patches:
   - path: env.yaml
     target:
       kind: Deployment
-  - path: gitsize-deployment-checkout.yaml
+  - path: trikor-deployment-checkout.yaml
     target:
       kind: Deployment
       name: checkout

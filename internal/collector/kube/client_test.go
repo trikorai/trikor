@@ -70,7 +70,7 @@ func TestRestConfigIsReadOnlyUserAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.UserAgent != "gitsize (read-only)" || cfg.Host != "https://127.0.0.1:1" {
+	if cfg.UserAgent != "trikor (read-only)" || cfg.Host != "https://127.0.0.1:1" {
 		t.Errorf("cfg = %s %s", cfg.UserAgent, cfg.Host)
 	}
 }

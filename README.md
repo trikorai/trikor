@@ -1,7 +1,7 @@
-# gitsize
+# trikor
 
 **Kubernetes rightsizing that stays in Git.**
-gitsize finds over-provisioned workloads, calculates safe CPU and memory values from real usage,
+trikor finds over-provisioned workloads, calculates safe CPU and memory values from real usage,
 and opens a Pull Request against the exact Helm values, Kustomize overlay, or manifest that owns
 each workload. No runtime mutation. No ArgoCD drift. Every change is a reviewable diff.
 
@@ -15,7 +15,7 @@ Most cost tools either **show** you waste (dashboards that turn into a backlog n
 **mutate** your cluster at runtime (webhooks that change requests behind Git's back, so ArgoCD shows
 `OutOfSync` and nobody knows why a pod was OOMKilled at 3 AM).
 
-gitsize does neither. It behaves like a careful senior SRE: it reads metrics, works out the change,
+trikor does neither. It behaves like a careful senior SRE: it reads metrics, works out the change,
 finds the file that owns the workload, and opens a PR with the numbers and reasoning. You review and
 merge, and your GitOps tool rolls it out as usual.
 
@@ -57,23 +57,23 @@ Lab / pre-alpha: the kube context allowlist is `kind-gitsize` only until you wid
 
 ```bash
 make build
-./bin/gitsize version
+./bin/trikor version
 
 # Show waste per namespace and workload
-./bin/gitsize scan --context kind-gitsize --kubeconfig ~/.kube/gitsize-kind.yaml \
+./bin/trikor scan --context kind-gitsize --kubeconfig ~/.kube/gitsize-kind.yaml \
   --prometheus http://localhost:9090
 
 # See recommendations
-./bin/gitsize recommend --context kind-gitsize --prometheus http://localhost:9090 -o table
+./bin/trikor recommend --context kind-gitsize --prometheus http://localhost:9090 -o table
 
 # Shareable HTML audit (includes idle CPU/mem and idle GPU when DCGM is present)
-./bin/gitsize report --context kind-gitsize --prometheus http://localhost:9090 > report.html
+./bin/trikor report --context kind-gitsize --prometheus http://localhost:9090 > report.html
 
 # Preview diffs against your GitOps repo (dry run; never modifies your checkout)
-./bin/gitsize pr --context kind-gitsize --prometheus http://localhost:9090 --repo /path/to/gitops
+./bin/trikor pr --context kind-gitsize --prometheus http://localhost:9090 --repo /path/to/gitops
 
 # Open PRs (needs $GITHUB_TOKEN or GitLab + git.provider: gitlab)
-./bin/gitsize pr --context kind-gitsize --prometheus http://localhost:9090 \
+./bin/trikor pr --context kind-gitsize --prometheus http://localhost:9090 \
   --repo github.com/acme/gitops --create-pr
 ```
 
@@ -82,7 +82,7 @@ Homebrew / release binaries: `.goreleaser.yaml` is ready; publishing needs the G
 ## Use it from Claude Code or Cursor (MCP)
 
 ```bash
-claude mcp add gitsize -- ./bin/gitsize mcp --context kind-gitsize --prometheus http://localhost:9090
+claude mcp add trikor -- ./bin/trikor mcp --context kind-gitsize --prometheus http://localhost:9090
 ```
 
 Then ask: *"Find my five most over-provisioned deployments and open PRs for the high-confidence ones."*
@@ -113,7 +113,7 @@ PR creation through MCP is disabled unless you start the server with `--allow-pr
 
 ## Configuration
 
-Create a `.gitsize.yaml` file. See [docs/architecture.md](docs/architecture.md) §13 for the full schema.
+Create a `.trikor.yaml` file. See [docs/architecture.md](docs/architecture.md) §13 for the full schema.
 
 ```yaml
 prometheus:

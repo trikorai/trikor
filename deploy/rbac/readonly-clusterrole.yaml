@@ -1,11 +1,11 @@
-# Read-only ClusterRole for gitsize (docs/architecture.md §14).
+# Read-only ClusterRole for trikor (docs/architecture.md §14).
 # No secrets. No create/update/patch/delete verbs.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: gitsize-readonly
+  name: trikor-readonly
   labels:
-    app.kubernetes.io/name: gitsize
+    app.kubernetes.io/name: trikor
 rules:
   - apiGroups: [""]
     resources: [pods, nodes, namespaces]
@@ -34,14 +34,14 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: gitsize-readonly
+  name: trikor-readonly
   labels:
-    app.kubernetes.io/name: gitsize
+    app.kubernetes.io/name: trikor
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: gitsize-readonly
+  name: trikor-readonly
 subjects:
   - kind: ServiceAccount
-    name: gitsize
-    namespace: gitsize
+    name: trikor
+    namespace: trikor

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gitsize/gitsize/internal/domain"
+	"github.com/trikorai/trikor/internal/domain"
 )
 
 type fakeScanner struct {
@@ -74,9 +74,9 @@ func newFixture(allowPR bool) *fixture {
 				Workload: domain.WorkloadRef{Namespace: "shop", Kind: domain.Deployment, Name: "cart"}, Skipped: true, SkipReason: "below the $5.00 minimum",
 			}},
 		},
-		pr: &fakePR{res: PRResult{Groups: []PRGroupResult{{Title: "t", File: "apps/shop.yaml", Branch: "gitsize/x", PRURL: "https://example.test/pr/1"}}}},
+		pr: &fakePR{res: PRResult{Groups: []PRGroupResult{{Title: "t", File: "apps/shop.yaml", Branch: "trikor/x", PRURL: "https://example.test/pr/1"}}}},
 	}
-	f.srv = &Server{Name: "gitsize", Version: "v0", Scanner: f.sc, Recommender: f.rc, PR: f.pr, AllowPR: allowPR}
+	f.srv = &Server{Name: "trikor", Version: "v0", Scanner: f.sc, Recommender: f.rc, PR: f.pr, AllowPR: allowPR}
 	return f
 }
 
@@ -139,7 +139,7 @@ func TestInitialize(t *testing.T) {
 			if _, ok := res["capabilities"].(map[string]any)["tools"]; !ok {
 				t.Errorf("tools capability missing: %v", res)
 			}
-			if res["serverInfo"].(map[string]any)["name"] != "gitsize" {
+			if res["serverInfo"].(map[string]any)["name"] != "trikor" {
 				t.Errorf("serverInfo = %v", res["serverInfo"])
 			}
 			if resp["jsonrpc"] != "2.0" || resp["id"].(float64) != 1 {

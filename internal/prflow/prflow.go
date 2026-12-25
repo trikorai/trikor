@@ -12,7 +12,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/gitsize/gitsize/internal/domain"
+	"github.com/trikorai/trikor/internal/domain"
 )
 
 // Locator finds the Git source of a workload (nil, nil = not found).
@@ -220,7 +220,7 @@ func GroupID(g Group) string {
 }
 
 // Marker is the hidden dedupe marker placed in the PR body.
-func Marker(id string) string { return "<!-- gitsize:id=" + id + " -->" }
+func Marker(id string) string { return "<!-- trikor:id=" + id + " -->" }
 
 // ensureMarker appends the dedupe marker if an explainer dropped it.
 func ensureMarker(body, id string) string {
@@ -233,7 +233,7 @@ func ensureMarker(body, id string) string {
 
 var unsafeBranch = regexp.MustCompile(`[^a-z0-9-]+`)
 
-// BranchName is gitsize/<namespace>-<name>-<id6> (single workload) or gitsize/<path>-<id6>.
+// BranchName is trikor/<namespace>-<name>-<id6> (single workload) or trikor/<path>-<id6>.
 func BranchName(g Group, id string) string {
 	slug := strings.ReplaceAll(g.Loc.FilePath, "/", "-")
 	if len(g.Recs) == 1 {
@@ -243,10 +243,10 @@ func BranchName(g Group, id string) string {
 	if len(slug) > 50 {
 		slug = strings.TrimRight(slug[:50], "-")
 	}
-	return "gitsize/" + slug + "-" + id[:6]
+	return "trikor/" + slug + "-" + id[:6]
 }
 
-// Labels for the PR: gitsize, cost-optimization, and the lowest confidence in the group.
+// Labels for the PR: trikor, cost-optimization, and the lowest confidence in the group.
 func Labels(g Group) []string {
 	conf := domain.High
 	for _, r := range g.Recs {
@@ -254,5 +254,5 @@ func Labels(g Group) []string {
 			conf = r.Confidence
 		}
 	}
-	return []string{"gitsize", "cost-optimization", "confidence:" + string(conf)}
+	return []string{"trikor", "cost-optimization", "confidence:" + string(conf)}
 }

@@ -17,7 +17,7 @@ formatters:
   settings:
     goimports:
       local-prefixes:
-        - github.com/gitsize/gitsize
+        - github.com/trikorai/trikor
   exclusions:
     paths:
       - test/corpus/repos # third-party clones (make corpus): never reformat them

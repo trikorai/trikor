@@ -37,7 +37,7 @@ func server(t *testing.T, openPRs string) (*httptest.Server, *[]call) {
 	return srv, &calls
 }
 
-var req = Request{Owner: "acme", Repo: "gitops", Head: "gitsize/x", Base: "main", Title: "t", Body: "b <!-- gitsize:id=abc -->", Marker: "<!-- gitsize:id=abc -->", Labels: []string{"gitsize"}}
+var req = Request{Owner: "acme", Repo: "gitops", Head: "trikor/x", Base: "main", Title: "t", Body: "b <!-- trikor:id=abc -->", Marker: "<!-- trikor:id=abc -->", Labels: []string{"trikor"}}
 
 func TestOpenNew(t *testing.T) {
 	srv, calls := server(t, `[{"number": 1, "body": "unrelated"}]`)
@@ -50,13 +50,13 @@ func TestOpenNew(t *testing.T) {
 	}
 	var body map[string]string
 	_ = json.Unmarshal([]byte((*calls)[1].body), &body)
-	if body["head"] != "gitsize/x" || body["base"] != "main" {
+	if body["head"] != "trikor/x" || body["base"] != "main" {
 		t.Errorf("create body = %v", body)
 	}
 }
 
 func TestUpdateExisting(t *testing.T) {
-	srv, calls := server(t, `[{"number": 3, "body": "old <!-- gitsize:id=abc -->", "head": {"ref": "gitsize/x", "repo": {"full_name": "acme/gitops"}}}]`)
+	srv, calls := server(t, `[{"number": 3, "body": "old <!-- trikor:id=abc -->", "head": {"ref": "trikor/x", "repo": {"full_name": "acme/gitops"}}}]`)
 	pr, err := (&Client{BaseURL: srv.URL, Token: "tok"}).OpenOrUpdate(context.Background(), req)
 	if err != nil || pr.Number != 3 {
 		t.Fatalf("pr = %+v, err = %v", pr, err)
@@ -93,12 +93,12 @@ func TestParseRepo(t *testing.T) {
 }
 
 // A PR carrying the marker is only ours if its head is our branch in our repo. Anyone can paste
-// the marker into a PR from a fork; updating that PR would dress their code up as a gitsize PR.
+// the marker into a PR from a fork; updating that PR would dress their code up as a trikor PR.
 func TestNeverAdoptsForeignPR(t *testing.T) {
 	tests := []struct{ name, open string }{
-		{"fork with the same branch name", `[{"number": 3, "body": "<!-- gitsize:id=abc -->", "head": {"ref": "gitsize/x", "repo": {"full_name": "evil/gitops"}}}]`},
-		{"other branch", `[{"number": 3, "body": "<!-- gitsize:id=abc -->", "head": {"ref": "feature", "repo": {"full_name": "acme/gitops"}}}]`},
-		{"deleted fork", `[{"number": 3, "body": "<!-- gitsize:id=abc -->", "head": {"ref": "gitsize/x", "repo": null}}]`},
+		{"fork with the same branch name", `[{"number": 3, "body": "<!-- trikor:id=abc -->", "head": {"ref": "trikor/x", "repo": {"full_name": "evil/gitops"}}}]`},
+		{"other branch", `[{"number": 3, "body": "<!-- trikor:id=abc -->", "head": {"ref": "feature", "repo": {"full_name": "acme/gitops"}}}]`},
+		{"deleted fork", `[{"number": 3, "body": "<!-- trikor:id=abc -->", "head": {"ref": "trikor/x", "repo": null}}]`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

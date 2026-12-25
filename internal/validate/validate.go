@@ -16,8 +16,8 @@ import (
 
 	"sigs.k8s.io/kustomize/kyaml/yaml"
 
-	"github.com/gitsize/gitsize/internal/domain"
-	qty "github.com/gitsize/gitsize/internal/quantity"
+	"github.com/trikorai/trikor/internal/domain"
+	qty "github.com/trikorai/trikor/internal/quantity"
 )
 
 // Validator snapshots the rendered state of a location before and after patching.

@@ -40,7 +40,7 @@ func restConfig(kubeconfigPath, kubeContext string, allowed []string) (*rest.Con
 	if err != nil {
 		return nil, fmt.Errorf("load kubeconfig context %s: %w", kubeContext, err)
 	}
-	cfg.UserAgent = "gitsize (read-only)"
+	cfg.UserAgent = "trikor (read-only)"
 	return cfg, nil
 }
 

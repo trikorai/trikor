@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gitsize/gitsize/internal/config"
+	"github.com/trikorai/trikor/internal/config"
 )
 
 // With the stubs in scan_test.go:

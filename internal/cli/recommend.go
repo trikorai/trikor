@@ -11,9 +11,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/gitsize/gitsize/internal/config"
-	"github.com/gitsize/gitsize/internal/domain"
-	"github.com/gitsize/gitsize/internal/recommender"
+	"github.com/trikorai/trikor/internal/config"
+	"github.com/trikorai/trikor/internal/domain"
+	"github.com/trikorai/trikor/internal/recommender"
 )
 
 type recommendFlags struct {
@@ -149,7 +149,7 @@ func renderTable(out io.Writer, shown, skipped []domain.Recommendation) error {
 
 func renderMarkdown(out io.Writer, shown, skipped []domain.Recommendation) error {
 	var buf bytes.Buffer
-	_, _ = fmt.Fprintf(&buf, "# gitsize recommendations\n\n**%d workload(s), total saving ~$%.2f/month**\n\n", len(shown), totalSavings(shown))
+	_, _ = fmt.Fprintf(&buf, "# trikor recommendations\n\n**%d workload(s), total saving ~$%.2f/month**\n\n", len(shown), totalSavings(shown))
 	_, _ = fmt.Fprintln(&buf, "| Workload | Container | CPU req | CPU limit | Mem req | Mem limit | Confidence | Saving $/mo |")
 	_, _ = fmt.Fprintln(&buf, "|---|---|---|---|---|---|---|---|")
 	for _, r := range shown {

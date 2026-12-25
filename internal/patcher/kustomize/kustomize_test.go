@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gitsize/gitsize/internal/domain"
-	"github.com/gitsize/gitsize/internal/patcher/yamledit"
-	"github.com/gitsize/gitsize/internal/testutil"
+	"github.com/trikorai/trikor/internal/domain"
+	"github.com/trikorai/trikor/internal/patcher/yamledit"
+	"github.com/trikorai/trikor/internal/testutil"
 )
 
 var checkoutRec = domain.Recommendation{
@@ -34,7 +34,7 @@ func TestAddPatchGolden(t *testing.T) {
 	for _, name := range []string{"noPatches", "withPatches"} {
 		t.Run(name, func(t *testing.T) {
 			in := testutil.ReadGolden(t, "kustomize/kustomization-"+name+".in.yaml")
-			out, err := AddPatch(in, "gitsize-deployment-checkout.yaml", "Deployment", "checkout")
+			out, err := AddPatch(in, "trikor-deployment-checkout.yaml", "Deployment", "checkout")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -73,7 +73,7 @@ func TestApplyCreatesPatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"overlays/prod/gitsize-deployment-checkout.yaml", "overlays/prod/kustomization.yaml"}
+	want := []string{"overlays/prod/trikor-deployment-checkout.yaml", "overlays/prod/kustomization.yaml"}
 	if !reflect.DeepEqual(files, want) {
 		t.Errorf("files = %v", files)
 	}
@@ -130,7 +130,7 @@ func TestApplyNoKustomization(t *testing.T) {
 // whole block, not after its `|-` line (which would cut the JSON patch in two).
 func TestAddPatchAfterInlinePatch(t *testing.T) {
 	in := testutil.ReadGolden(t, "kustomize/kustomization-inlinePatch.in.yaml")
-	out, err := AddPatch(in, "gitsize-deployment-checkout.yaml", "Deployment", "checkout")
+	out, err := AddPatch(in, "trikor-deployment-checkout.yaml", "Deployment", "checkout")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +168,7 @@ func TestAddPatchEdgeCases(t *testing.T) {
 }
 
 // A patch file outside the overlay dir (e.g. ../shared) is used by other overlays too,
-// so gitsize must add its own patch instead of editing the shared one.
+// so trikor must add its own patch instead of editing the shared one.
 func TestApplyNeverEditsSharedPatch(t *testing.T) {
 	shared := `apiVersion: apps/v1
 kind: Deployment
@@ -191,7 +191,7 @@ spec:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"prod/gitsize-deployment-checkout.yaml", "prod/kustomization.yaml"}; !reflect.DeepEqual(files, want) {
+	if want := []string{"prod/trikor-deployment-checkout.yaml", "prod/kustomization.yaml"}; !reflect.DeepEqual(files, want) {
 		t.Errorf("files = %v, want %v", files, want)
 	}
 	if got, _ := os.ReadFile(filepath.Join(root, "shared/resources.yaml")); string(got) != shared {
@@ -272,7 +272,7 @@ func TestApplyBuildsWithRealKustomize(t *testing.T) {
 					Proposed: domain.Resources{CPURequestMilli: 500}}},
 			}
 			loc := domain.SourceLocation{FilePath: "prod", Format: domain.Kustomize}
-			for run := 1; run <= 2; run++ { // the second run finds and edits gitsize's own patch
+			for run := 1; run <= 2; run++ { // the second run finds and edits trikor's own patch
 				if run == 2 {
 					rec.Containers[0].Current, rec.Containers[0].Proposed = rec.Containers[0].Proposed, domain.Resources{CPURequestMilli: 250}
 				}

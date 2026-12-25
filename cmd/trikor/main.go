@@ -1,4 +1,4 @@
-// Command gitsize is the CLI entry point. It is the only place that wires concrete implementations.
+// Command trikor is the CLI entry point. It is the only place that wires concrete implementations.
 package main
 
 import (
@@ -6,25 +6,25 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/gitsize/gitsize/internal/cli"
-	"github.com/gitsize/gitsize/internal/collector/kube"
-	"github.com/gitsize/gitsize/internal/collector/prom"
-	"github.com/gitsize/gitsize/internal/explain"
-	"github.com/gitsize/gitsize/internal/gitops"
-	"github.com/gitsize/gitsize/internal/locator"
-	"github.com/gitsize/gitsize/internal/locator/argocd"
-	"github.com/gitsize/gitsize/internal/locator/flux"
-	"github.com/gitsize/gitsize/internal/locator/helmlabels"
-	"github.com/gitsize/gitsize/internal/locator/helmprobe"
-	"github.com/gitsize/gitsize/internal/locator/search"
-	"github.com/gitsize/gitsize/internal/patcher/helm"
-	"github.com/gitsize/gitsize/internal/patcher/kustomize"
-	"github.com/gitsize/gitsize/internal/patcher/manifest"
-	"github.com/gitsize/gitsize/internal/prflow"
-	"github.com/gitsize/gitsize/internal/pricing"
-	"github.com/gitsize/gitsize/internal/provider/github"
-	"github.com/gitsize/gitsize/internal/provider/gitlab"
-	"github.com/gitsize/gitsize/internal/validate"
+	"github.com/trikorai/trikor/internal/cli"
+	"github.com/trikorai/trikor/internal/collector/kube"
+	"github.com/trikorai/trikor/internal/collector/prom"
+	"github.com/trikorai/trikor/internal/explain"
+	"github.com/trikorai/trikor/internal/gitops"
+	"github.com/trikorai/trikor/internal/locator"
+	"github.com/trikorai/trikor/internal/locator/argocd"
+	"github.com/trikorai/trikor/internal/locator/flux"
+	"github.com/trikorai/trikor/internal/locator/helmlabels"
+	"github.com/trikorai/trikor/internal/locator/helmprobe"
+	"github.com/trikorai/trikor/internal/locator/search"
+	"github.com/trikorai/trikor/internal/patcher/helm"
+	"github.com/trikorai/trikor/internal/patcher/kustomize"
+	"github.com/trikorai/trikor/internal/patcher/manifest"
+	"github.com/trikorai/trikor/internal/prflow"
+	"github.com/trikorai/trikor/internal/pricing"
+	"github.com/trikorai/trikor/internal/provider/github"
+	"github.com/trikorai/trikor/internal/provider/gitlab"
+	"github.com/trikorai/trikor/internal/validate"
 )
 
 // Set via -ldflags "-X main.version=..." by the Makefile / GoReleaser.

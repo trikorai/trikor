@@ -8,11 +8,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gitsize/gitsize/internal/gitops"
-	"github.com/gitsize/gitsize/internal/locator/search"
-	"github.com/gitsize/gitsize/internal/patcher/manifest"
-	"github.com/gitsize/gitsize/internal/prflow"
-	"github.com/gitsize/gitsize/internal/validate"
+	"github.com/trikorai/trikor/internal/gitops"
+	"github.com/trikorai/trikor/internal/locator/search"
+	"github.com/trikorai/trikor/internal/patcher/manifest"
+	"github.com/trikorai/trikor/internal/prflow"
+	"github.com/trikorai/trikor/internal/validate"
 )
 
 // The stub inventory (scan_test.go) has shop/checkout with api 1000m / 2Gi (limit 2Gi), 3 replicas.
@@ -126,14 +126,14 @@ func TestPRCreate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if len(opened) != 1 || opened[0].base != "main" || !strings.HasPrefix(opened[0].head, "gitsize/shop-checkout-") ||
+	if len(opened) != 1 || opened[0].base != "main" || !strings.HasPrefix(opened[0].head, "trikor/shop-checkout-") ||
 		!strings.Contains(opened[0].body, opened[0].marker) || !strings.Contains(out, "PR: https://github.com/acme/gitops/pull/1") {
 		t.Fatalf("opened = %+v\n%s", opened, out)
 	}
 	if opened[0].provider != "github" || opened[0].token != "test-token" {
 		t.Errorf("default provider/token = %q/%q, want github/test-token", opened[0].provider, opened[0].token)
 	}
-	branches, _ := exec.Command("git", "-C", origin, "branch", "--list", "gitsize/*").Output()
+	branches, _ := exec.Command("git", "-C", origin, "branch", "--list", "trikor/*").Output()
 	if !strings.Contains(string(branches), opened[0].head) {
 		t.Errorf("branch %s not pushed; branches: %s", opened[0].head, branches)
 	}
@@ -145,7 +145,7 @@ func TestPRCreateGitLabProvider(t *testing.T) {
 	t.Setenv(GitLabTokenEnv, "gitlab-token")
 	metricsErr = nil
 	origin := gitOrigin(t)
-	cfg := filepath.Join(t.TempDir(), "gitsize.yaml")
+	cfg := filepath.Join(t.TempDir(), "trikor.yaml")
 	if err := os.WriteFile(cfg, []byte("git:\n  provider: gitlab\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestPRGitLabNeedsItsOwnToken(t *testing.T) {
 	t.Chdir(t.TempDir())
 	t.Setenv(TokenEnv, "github-token")
 	t.Setenv(GitLabTokenEnv, "")
-	cfg := filepath.Join(t.TempDir(), "gitsize.yaml")
+	cfg := filepath.Join(t.TempDir(), "trikor.yaml")
 	if err := os.WriteFile(cfg, []byte("git:\n  provider: gitlab\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

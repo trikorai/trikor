@@ -1,16 +1,16 @@
 # yaml-language-server: $schema=https://goreleaser.com/static/schema.json
 version: 2
 
-project_name: gitsize
+project_name: trikor
 
 before:
   hooks:
     - go mod tidy
 
 builds:
-  - id: gitsize
-    main: ./cmd/gitsize
-    binary: gitsize
+  - id: trikor
+    main: ./cmd/trikor
+    binary: trikor
     env:
       - CGO_ENABLED=0
     goos: [linux, darwin, windows]
@@ -41,17 +41,17 @@ changelog:
 
 brews:
   - repository:
-      owner: gitsize
+      owner: trikorai
       name: homebrew-tap
       token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
     directory: Formula
-    homepage: https://github.com/gitsize/gitsize
+    homepage: https://github.com/trikorai/trikor
     description: GitOps-native Kubernetes rightsizing CLI
     license: Apache-2.0
     install: |
-      bin.install "gitsize"
+      bin.install "trikor"
     test: |
-      assert_match "gitsize", shell_output("#{bin}/gitsize version")
+      assert_match "trikor", shell_output("#{bin}/trikor version")
 
 # Enable when a container registry and cosign keys are configured:
 # dockers: ...

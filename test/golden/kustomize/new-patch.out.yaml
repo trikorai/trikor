@@ -1,4 +1,4 @@
-# Managed by gitsize: resource rightsizing for shop/checkout.
+# Managed by trikor: resource rightsizing for shop/checkout.
 apiVersion: apps/v1
 kind: Deployment
 metadata:

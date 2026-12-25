@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gitsize/gitsize/internal/domain"
-	"github.com/gitsize/gitsize/internal/testutil"
+	"github.com/trikorai/trikor/internal/domain"
+	"github.com/trikorai/trikor/internal/testutil"
 )
 
 func ref(name string) domain.WorkloadRef {
@@ -131,7 +131,7 @@ func TestRunDryRun(t *testing.T) {
 	if p.applied != 1 || strings.Join(repo.log, "|") != "checkout "+res[0].Branch+" main|reset" {
 		t.Errorf("log = %v", repo.log)
 	}
-	if !strings.HasPrefix(res[0].Branch, "gitsize/shop-checkout-") {
+	if !strings.HasPrefix(res[0].Branch, "trikor/shop-checkout-") {
 		t.Errorf("branch = %s", res[0].Branch)
 	}
 }
@@ -149,16 +149,16 @@ func TestRunCreatePR(t *testing.T) {
 	if res[0].Err != nil || res[0].PRURL == "" {
 		t.Fatalf("res = %+v", res[0])
 	}
-	if !strings.Contains(gotBody, gotMarker) || !strings.HasPrefix(gotMarker, "<!-- gitsize:id=") {
+	if !strings.Contains(gotBody, gotMarker) || !strings.HasPrefix(gotMarker, "<!-- trikor:id=") {
 		t.Errorf("marker %q not in body", gotMarker)
 	}
-	if strings.Join(gotLabels, ",") != "gitsize,cost-optimization,confidence:medium" {
+	if strings.Join(gotLabels, ",") != "trikor,cost-optimization,confidence:medium" {
 		t.Errorf("labels = %v", gotLabels)
 	}
-	if res[0].Title != "gitsize: rightsize 2 workloads in apps/shop.yaml — save ~$35/mo" {
+	if res[0].Title != "trikor: rightsize 2 workloads in apps/shop.yaml — save ~$35/mo" {
 		t.Errorf("title = %q", res[0].Title)
 	}
-	if !strings.Contains(strings.Join(repo.log, "|"), "push gitsize/apps-shop-yaml-") {
+	if !strings.Contains(strings.Join(repo.log, "|"), "push trikor/apps-shop-yaml-") {
 		t.Errorf("log = %v", repo.log)
 	}
 }
@@ -240,9 +240,9 @@ func TestBranchName(t *testing.T) {
 		g    Group
 		want string
 	}{
-		{"single workload", Group{Recs: []domain.Recommendation{{Workload: ref("checkout")}}}, "gitsize/shop-checkout-abcdef"},
-		{"file path", Group{Loc: domain.SourceLocation{FilePath: "apps/Prod/values.yaml"}, Recs: make([]domain.Recommendation, 2)}, "gitsize/apps-prod-values-yaml-abcdef"},
-		{"cut never leaves a trailing dash", Group{Recs: []domain.Recommendation{{Workload: long}}}, "gitsize/ns-" + strings.Repeat("a", 46) + "-abcdef"},
+		{"single workload", Group{Recs: []domain.Recommendation{{Workload: ref("checkout")}}}, "trikor/shop-checkout-abcdef"},
+		{"file path", Group{Loc: domain.SourceLocation{FilePath: "apps/Prod/values.yaml"}, Recs: make([]domain.Recommendation, 2)}, "trikor/apps-prod-values-yaml-abcdef"},
+		{"cut never leaves a trailing dash", Group{Recs: []domain.Recommendation{{Workload: long}}}, "trikor/ns-" + strings.Repeat("a", 46) + "-abcdef"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

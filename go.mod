@@ -1,4 +1,4 @@
-module github.com/gitsize/gitsize
+module github.com/trikorai/trikor
 
 go 1.27.5
 

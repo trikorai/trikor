@@ -13,9 +13,9 @@ once you have what you need. Don't read everything up front, because it wastes t
 
 | Path | What |
 |---|---|
-| `cmd/gitsize/main.go` | entry point; the only place that wires concrete types |
+| `cmd/trikor/main.go` | entry point; the only place that wires concrete types |
 | `internal/domain` | core types (§4). No internal imports. **Ask before changing.** |
-| `internal/config` | `.gitsize.yaml` defaults, strict decode, validation, `14d` durations |
+| `internal/config` | `.trikor.yaml` defaults, strict decode, validation, `14d` durations |
 | `internal/cli` | cobra commands: `version`, `config validate`, `scan`, `recommend`, `pr`, `report`, `mcp`; `pool.go` = bounded worker pool |
 | `internal/collector/kube` | read-only workloads/HPAs/nodes; `CheckContext` allowlist (only `kind-gitsize`) |
 | `internal/collector/prom` | stdlib Prometheus client + CPU/mem queries + optional DCGM GPU (`AttachGPU`) |
@@ -31,7 +31,7 @@ once you have what you need. Don't read everything up front, because it wastes t
 | `internal/mcpserver` | stdlib MCP over stdio (newline-delimited JSON-RPC); 5 tools behind interfaces; PR tool needs `AllowPR` |
 | `internal/explain` | optional LLM PR-body rewrite (Anthropic via net/http); number check + redact; off by default |
 | `internal/testutil` | `Golden()` helper (`-update` flag) |
-| `charts/gitsize` | Helm CronJob chart (read-only RBAC) |
+| `charts/trikor` | Helm CronJob chart (read-only RBAC) |
 | `deploy/rbac` | standalone read-only ClusterRole |
 | `test/fixtures/prom` | recorded Prometheus responses |
 | `test/corpus` | `make corpus`: real-world GitOps repos (list in `repos.txt`, clones gitignored), `corpus` build tag |

@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gitsize/gitsize/internal/domain"
-	"github.com/gitsize/gitsize/internal/testutil"
+	"github.com/trikorai/trikor/internal/domain"
+	"github.com/trikorai/trikor/internal/testutil"
 )
 
 func ref(ns, name string) domain.WorkloadRef {
@@ -147,7 +147,7 @@ func TestMarkdown(t *testing.T) {
 	}
 	out := buf.String()
 	for _, want := range []string{
-		"# gitsize waste audit",
+		"# trikor waste audit",
 		"Cluster: `kind-gitsize` · Window: 14d · Generated: 2026-12-01 09:30 UTC",
 		"**3 workload(s), total saving ~$59.75/month** · idle cost $64.42/month",
 		"| shop | 2 | 52.50 | 61.32 |",

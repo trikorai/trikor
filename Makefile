@@ -1,5 +1,5 @@
-BIN      := bin/gitsize
-PKG      := ./cmd/gitsize
+BIN      := bin/trikor
+PKG      := ./cmd/trikor
 VERSION  ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT   ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
 DATE     ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -42,8 +42,8 @@ corpus:
 	@cat test/corpus/results.md
 
 chart:
-	helm lint charts/gitsize
-	helm template gitsize charts/gitsize >/dev/null
+	helm lint charts/trikor
+	helm template trikor charts/trikor >/dev/null
 
 # Local GoReleaser dry-run (no publish). Requires goreleaser installed.
 release-snapshot:

@@ -13,9 +13,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/gitsize/gitsize/internal/domain"
-	"github.com/gitsize/gitsize/internal/locator/helmprobe"
-	"github.com/gitsize/gitsize/internal/patcher/yamledit"
+	"github.com/trikorai/trikor/internal/domain"
+	"github.com/trikorai/trikor/internal/locator/helmprobe"
+	"github.com/trikorai/trikor/internal/patcher/yamledit"
 )
 
 // Keys Helm (and the app.kubernetes.io convention) put on the objects of a release.
@@ -43,7 +43,7 @@ type Locator struct {
 func (l *Locator) Name() string { return "helm-labels" }
 
 // Locate implements locator.Locator. nil, nil: not a Helm release, or nothing in the repo matches.
-// Several equally good files are an error: gitsize never guesses which environment to edit.
+// Several equally good files are an error: trikor never guesses which environment to edit.
 func (l *Locator) Locate(ctx context.Context, w domain.Workload) (*domain.SourceLocation, error) {
 	rel, ns := releaseOf(w)
 	if rel == "" {

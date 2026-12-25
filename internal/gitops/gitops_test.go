@@ -51,7 +51,7 @@ func TestCloneDiffResetCommitPush(t *testing.T) {
 	if u, err := r.RemoteURL(ctx); err != nil || !strings.HasPrefix(u, "file://") {
 		t.Errorf("RemoteURL = %q, %v", u, err)
 	}
-	if err := r.Checkout(ctx, "gitsize/test", base); err != nil {
+	if err := r.Checkout(ctx, "trikor/test", base); err != nil {
 		t.Fatal(err)
 	}
 	write := func() {
@@ -71,14 +71,14 @@ func TestCloneDiffResetCommitPush(t *testing.T) {
 	}
 
 	write()
-	if err := r.Commit(ctx, "gitsize: test"); err != nil {
+	if err := r.Commit(ctx, "trikor: test"); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Push(ctx, "gitsize/test"); err != nil {
+	if err := r.Push(ctx, "trikor/test"); err != nil {
 		t.Fatal(err)
 	}
-	out, err := exec.Command("git", "-C", src, "log", "--format=%an %s", "gitsize/test", "-1").Output()
-	if err != nil || strings.TrimSpace(string(out)) != "gitsize gitsize: test" {
+	out, err := exec.Command("git", "-C", src, "log", "--format=%an %s", "trikor/test", "-1").Output()
+	if err != nil || strings.TrimSpace(string(out)) != "trikor trikor: test" {
 		t.Errorf("pushed commit = %q, %v", out, err)
 	}
 }
@@ -131,12 +131,12 @@ func TestCheckoutRejectsOptionLikeBase(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = r.Cleanup() }()
-	if err := r.Checkout(context.Background(), "gitsize/x", "--orphan=evil"); err == nil {
+	if err := r.Checkout(context.Background(), "trikor/x", "--orphan=evil"); err == nil {
 		t.Error("want error for option-like base")
 	}
 }
 
-// A file gitsize writes into a gitignored path (e.g. a new kustomize patch under an ignored
+// A file trikor writes into a gitignored path (e.g. a new kustomize patch under an ignored
 // `kustomize/` dir) must show in the diff, be committed with the kustomization that references
 // it, and be removed by Reset. Otherwise the PR points at a file that is not in it.
 func TestIgnoredPathsAreHandled(t *testing.T) {

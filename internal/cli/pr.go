@@ -9,9 +9,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/gitsize/gitsize/internal/config"
-	"github.com/gitsize/gitsize/internal/domain"
-	"github.com/gitsize/gitsize/internal/prflow"
+	"github.com/trikorai/trikor/internal/config"
+	"github.com/trikorai/trikor/internal/domain"
+	"github.com/trikorai/trikor/internal/prflow"
 )
 
 // PRRepo is a disposable clone of the GitOps repo. Implemented by gitops.Repo.
@@ -147,7 +147,7 @@ type prRun struct {
 }
 
 // executePR clones the repo, locates and patches each recommendation, and (with createPR) opens PRs.
-// It is shared by `gitsize pr` and the MCP create_rightsizing_pr tool.
+// It is shared by `trikor pr` and the MCP create_rightsizing_pr tool.
 func executePR(ctx context.Context, pd PRDeps, d *clusterData, recs []domain.Recommendation, p prRun) ([]prflow.Result, []prflow.Skip, error) {
 	repo, err := pd.CloneRepo(ctx, p.repo, p.token)
 	if err != nil {

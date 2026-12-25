@@ -10,9 +10,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/gitsize/gitsize/internal/domain"
-	"github.com/gitsize/gitsize/internal/patcher/kustomize"
-	"github.com/gitsize/gitsize/internal/patcher/yamledit"
+	"github.com/trikorai/trikor/internal/domain"
+	"github.com/trikorai/trikor/internal/patcher/kustomize"
+	"github.com/trikorai/trikor/internal/patcher/yamledit"
 )
 
 // Locator searches RepoDir/Scope for a document with the workload's kind and name.
@@ -31,7 +31,7 @@ type match struct {
 }
 
 // Locate returns the single manifest defining w. Several candidates that cannot be told
-// apart by namespace is an error (gitsize never guesses which environment to edit).
+// apart by namespace is an error (trikor never guesses which environment to edit).
 func (l Locator) Locate(_ context.Context, w domain.Workload) (*domain.SourceLocation, error) {
 	root := filepath.Join(l.RepoDir, l.Scope)
 	var matches []match

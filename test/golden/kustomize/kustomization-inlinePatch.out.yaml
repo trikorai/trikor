@@ -11,7 +11,7 @@ patches:
     - op: replace
       path: /spec/replicas
       value: 3
-- path: gitsize-deployment-checkout.yaml
+- path: trikor-deployment-checkout.yaml
   target:
     kind: Deployment
     name: checkout

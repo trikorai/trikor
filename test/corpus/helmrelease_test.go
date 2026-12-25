@@ -19,11 +19,11 @@ import (
 	dynfake "k8s.io/client-go/dynamic/fake"
 	"sigs.k8s.io/kustomize/kyaml/yaml"
 
-	"github.com/gitsize/gitsize/internal/domain"
-	"github.com/gitsize/gitsize/internal/locator/flux"
-	"github.com/gitsize/gitsize/internal/patcher/helm"
-	"github.com/gitsize/gitsize/internal/patcher/yamledit"
-	"github.com/gitsize/gitsize/internal/validate"
+	"github.com/trikorai/trikor/internal/domain"
+	"github.com/trikorai/trikor/internal/locator/flux"
+	"github.com/trikorai/trikor/internal/patcher/helm"
+	"github.com/trikorai/trikor/internal/patcher/yamledit"
+	"github.com/trikorai/trikor/internal/validate"
 )
 
 // --- Flux HelmReleases whose resources are set in inline spec.values ---

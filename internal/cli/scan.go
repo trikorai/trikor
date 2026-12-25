@@ -12,10 +12,10 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/gitsize/gitsize/internal/collector/kube"
-	"github.com/gitsize/gitsize/internal/config"
-	"github.com/gitsize/gitsize/internal/domain"
-	"github.com/gitsize/gitsize/internal/recommender"
+	"github.com/trikorai/trikor/internal/collector/kube"
+	"github.com/trikorai/trikor/internal/config"
+	"github.com/trikorai/trikor/internal/domain"
+	"github.com/trikorai/trikor/internal/recommender"
 )
 
 // usageConcurrency bounds parallel Prometheus calls (one worker per slot).

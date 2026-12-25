@@ -29,7 +29,7 @@ func TestVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "gitsize v0.0.1 (commit abc123, built 2026-12-01)\n"
+	want := "trikor v0.0.1 (commit abc123, built 2026-12-01)\n"
 	if out != want {
 		t.Errorf("got %q, want %q", out, want)
 	}
@@ -69,7 +69,7 @@ func TestConfigValidate(t *testing.T) {
 }
 
 func TestConfigValidateDefaultFileOptional(t *testing.T) {
-	t.Chdir(t.TempDir()) // no .gitsize.yaml here
+	t.Chdir(t.TempDir()) // no .trikor.yaml here
 	out, err := run(t, "config", "validate")
 	if err != nil || !strings.Contains(out, "window 14d") {
 		t.Errorf("out = %q, err = %v", out, err)

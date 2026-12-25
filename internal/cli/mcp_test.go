@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// runMCPCmd runs `gitsize mcp <args>` with stdin = the given JSON-RPC lines.
+// runMCPCmd runs `trikor mcp <args>` with stdin = the given JSON-RPC lines.
 func runMCPCmd(t *testing.T, extra Deps, stdin []string, args ...string) (string, error) {
 	t.Helper()
 	var out bytes.Buffer

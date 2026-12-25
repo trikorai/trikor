@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/gitsize/gitsize/internal/domain"
+	"github.com/trikorai/trikor/internal/domain"
 )
 
 type fake struct {

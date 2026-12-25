@@ -21,7 +21,7 @@ type Client struct {
 	HTTP    *http.Client
 }
 
-// MR is the subset of a merge request gitsize needs.
+// MR is the subset of a merge request trikor needs.
 type MR struct {
 	IID             int    `json:"iid"`
 	URL             string `json:"web_url"`
@@ -120,7 +120,7 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 		return fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "gitsize")
+	req.Header.Set("User-Agent", "trikor")
 	if c.Token != "" {
 		req.Header.Set("PRIVATE-TOKEN", c.Token)
 	}

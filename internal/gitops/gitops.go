@@ -13,10 +13,10 @@ import (
 	"strings"
 )
 
-// Author is the identity used for gitsize's commits in the temporary clone.
+// Author is the identity used for trikor's commits in the temporary clone.
 const (
-	AuthorName  = "gitsize"
-	AuthorEmail = "gitsize@users.noreply.github.com"
+	AuthorName  = "trikor"
+	AuthorEmail = "trikor@users.noreply.github.com"
 )
 
 // Repo is a clone in a temporary directory.
@@ -27,7 +27,7 @@ type Repo struct {
 
 // Clone makes a shallow clone of src (a URL or a local path) into a new temp dir.
 func Clone(ctx context.Context, src, token string) (*Repo, error) {
-	dir, err := os.MkdirTemp("", "gitsize-repo-*")
+	dir, err := os.MkdirTemp("", "trikor-repo-*")
 	if err != nil {
 		return nil, fmt.Errorf("temp dir: %w", err)
 	}
@@ -70,7 +70,7 @@ func (r *Repo) Checkout(ctx context.Context, branch, base string) error {
 
 // Diff shows all working-tree changes, including new files.
 //
-// The clone is fresh, so every ignored file in it was written by gitsize (e.g. a patch under a
+// The clone is fresh, so every ignored file in it was written by trikor (e.g. a patch under a
 // gitignored path): Diff, Commit and Reset therefore include ignored files (--force / -x).
 func (r *Repo) Diff(ctx context.Context) (string, error) {
 	if _, err := r.git(ctx, "add", "-A", "-N", "--force"); err != nil {
@@ -88,7 +88,7 @@ func (r *Repo) Reset(ctx context.Context) error {
 	return err
 }
 
-// Commit stages everything and commits as gitsize.
+// Commit stages everything and commits as trikor.
 func (r *Repo) Commit(ctx context.Context, msg string) error {
 	if _, err := r.git(ctx, "add", "-A", "--force"); err != nil {
 		return err
@@ -97,7 +97,7 @@ func (r *Repo) Commit(ctx context.Context, msg string) error {
 	return err
 }
 
-// Push force-pushes branch (gitsize owns its branches; re-runs update them).
+// Push force-pushes branch (trikor owns its branches; re-runs update them).
 func (r *Repo) Push(ctx context.Context, branch string) error {
 	_, err := r.git(ctx, "push", "-q", "--force", "origin", "HEAD:refs/heads/"+branch)
 	return err

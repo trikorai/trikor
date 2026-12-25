@@ -1,4 +1,4 @@
-// Package domain holds gitsize's core types. It must not import any other internal package.
+// Package domain holds trikor's core types. It must not import any other internal package.
 package domain
 
 import (

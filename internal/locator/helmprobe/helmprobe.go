@@ -15,8 +15,8 @@ import (
 
 	"sigs.k8s.io/kustomize/kyaml/yaml"
 
-	"github.com/gitsize/gitsize/internal/domain"
-	"github.com/gitsize/gitsize/internal/patcher/yamledit"
+	"github.com/trikorai/trikor/internal/domain"
+	"github.com/trikorai/trikor/internal/patcher/yamledit"
 )
 
 // Sentinel is the CPU request value written at a candidate key during probing.
@@ -32,7 +32,7 @@ type ExecRenderer struct{ Bin string }
 
 // Render implements Renderer.
 func (r ExecRenderer) Render(ctx context.Context, release, chartDir string, valueFiles []string, extra []byte) ([]byte, error) {
-	tmp, err := os.CreateTemp("", "gitsize-probe-*.yaml")
+	tmp, err := os.CreateTemp("", "trikor-probe-*.yaml")
 	if err != nil {
 		return nil, fmt.Errorf("probe values file: %w", err)
 	}

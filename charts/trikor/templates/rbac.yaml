@@ -2,9 +2,9 @@
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: {{ include "gitsize.fullname" . }}
+  name: {{ include "trikor.fullname" . }}
   labels:
-    {{- include "gitsize.labels" . | nindent 4 }}
+    {{- include "trikor.labels" . | nindent 4 }}
 rules:
   - apiGroups: [""]
     resources: [pods, nodes, namespaces]
@@ -31,15 +31,15 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ include "gitsize.fullname" . }}
+  name: {{ include "trikor.fullname" . }}
   labels:
-    {{- include "gitsize.labels" . | nindent 4 }}
+    {{- include "trikor.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: {{ include "gitsize.fullname" . }}
+  name: {{ include "trikor.fullname" . }}
 subjects:
   - kind: ServiceAccount
-    name: {{ include "gitsize.serviceAccountName" . }}
+    name: {{ include "trikor.serviceAccountName" . }}
     namespace: {{ .Release.Namespace }}
 {{- end }}

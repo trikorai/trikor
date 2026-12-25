@@ -1,4 +1,4 @@
-// Package cli defines gitsize's cobra commands. It holds no business logic.
+// Package cli defines trikor's cobra commands. It holds no business logic.
 package cli
 
 import (
@@ -7,7 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/gitsize/gitsize/internal/config"
+	"github.com/trikorai/trikor/internal/config"
 )
 
 // BuildInfo is injected at build time via -ldflags (see Makefile).
@@ -28,9 +28,9 @@ type Deps struct {
 // NewRootCommand builds the command tree. out receives all normal output.
 func NewRootCommand(info BuildInfo, deps Deps, out io.Writer) *cobra.Command {
 	root := &cobra.Command{
-		Use:           "gitsize",
+		Use:           "trikor",
 		Short:         "GitOps-native Kubernetes rightsizing",
-		Long:          "gitsize finds over-provisioned workloads and opens PRs against the Git file that owns them.",
+		Long:          "trikor finds over-provisioned workloads and opens PRs against the Git file that owns them.",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
@@ -48,7 +48,7 @@ func newVersionCommand(info BuildInfo) *cobra.Command {
 		Short: "Print version information",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			_, err := fmt.Fprintf(cmd.OutOrStdout(), "gitsize %s (commit %s, built %s)\n", info.Version, info.Commit, info.Date)
+			_, err := fmt.Fprintf(cmd.OutOrStdout(), "trikor %s (commit %s, built %s)\n", info.Version, info.Commit, info.Date)
 			return err
 		},
 	}

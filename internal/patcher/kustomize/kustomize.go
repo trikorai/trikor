@@ -13,9 +13,9 @@ import (
 
 	"sigs.k8s.io/kustomize/kyaml/yaml"
 
-	"github.com/gitsize/gitsize/internal/domain"
-	"github.com/gitsize/gitsize/internal/patcher/manifest"
-	"github.com/gitsize/gitsize/internal/patcher/yamledit"
+	"github.com/trikorai/trikor/internal/domain"
+	"github.com/trikorai/trikor/internal/patcher/manifest"
+	"github.com/trikorai/trikor/internal/patcher/yamledit"
 )
 
 // KustomizationNames are the file names kustomize accepts, in lookup order.
@@ -121,7 +121,7 @@ func incomingName(kSrc []byte, rendered string) string {
 }
 
 // listPatchFiles returns local file paths from `patches[].path` and `patchesStrategicMerge`.
-// Entries with a `target:` are included (gitsize registers its own patches that way); coversAll
+// Entries with a `target:` are included (trikor registers its own patches that way); coversAll
 // later keeps only files that are strategic-merge patches for the workload.
 func listPatchFiles(kSrc []byte) ([]string, error) {
 	docs, err := yamledit.ParseDocs(kSrc)
@@ -163,9 +163,9 @@ func coversAll(src []byte, rec domain.Recommendation) bool {
 	return true
 }
 
-// PatchFileName is the file gitsize creates in an overlay for a workload.
+// PatchFileName is the file trikor creates in an overlay for a workload.
 func PatchFileName(w domain.WorkloadRef) string {
-	return fmt.Sprintf("gitsize-%s-%s.yaml", strings.ToLower(string(w.Kind)), w.Name)
+	return fmt.Sprintf("trikor-%s-%s.yaml", strings.ToLower(string(w.Kind)), w.Name)
 }
 
 // NewPatch renders a strategic-merge patch with the changed values. A removed value is
@@ -173,7 +173,7 @@ func PatchFileName(w domain.WorkloadRef) string {
 func NewPatch(rec domain.Recommendation) []byte {
 	var b strings.Builder
 	w := rec.Workload
-	fmt.Fprintf(&b, "# Managed by gitsize: resource rightsizing for %s/%s.\napiVersion: apps/v1\nkind: %s\nmetadata:\n  name: %s\nspec:\n  template:\n    spec:\n      containers:\n", w.Namespace, w.Name, w.Kind, w.Name)
+	fmt.Fprintf(&b, "# Managed by trikor: resource rightsizing for %s/%s.\napiVersion: apps/v1\nkind: %s\nmetadata:\n  name: %s\nspec:\n  template:\n    spec:\n      containers:\n", w.Namespace, w.Name, w.Kind, w.Name)
 	for _, c := range rec.Containers {
 		if c.Current == c.Proposed {
 			continue

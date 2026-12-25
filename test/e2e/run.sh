@@ -1,5 +1,5 @@
 #!/bin/sh
-# End-to-end check of every gitsize command against the kind lab (`make e2e`). Read-only for the
+# End-to-end check of every trikor command against the kind lab (`make e2e`). Read-only for the
 # cluster; `pr` runs as a dry run against the local lab repo, which must stay untouched.
 #
 # Needs: the kind-gitsize lab (kube-prometheus-stack + Online Boutique in namespace boutique),
@@ -7,15 +7,15 @@
 #   kubectl --kubeconfig ~/.kube/gitsize-kind.yaml --context kind-gitsize -n monitoring \
 #     port-forward svc/kps-kube-prometheus-stack-prometheus 9090:9090
 #
-# Overrides: GITSIZE_KUBECONFIG, GITSIZE_LAB_PROMETHEUS, GITSIZE_LAB_REPO, GITSIZE_LAB_WINDOW.
+# Overrides: TRIKOR_KUBECONFIG, TRIKOR_LAB_PROMETHEUS, TRIKOR_LAB_REPO, TRIKOR_LAB_WINDOW.
 set -eu
 
-G=./bin/gitsize
-KC=${GITSIZE_KUBECONFIG:-$HOME/.kube/gitsize-kind.yaml}
-PROM=${GITSIZE_LAB_PROMETHEUS:-http://localhost:9090}
-REPO=${GITSIZE_LAB_REPO:-$HOME/gitsize-lab-gitops}
-WINDOW=${GITSIZE_LAB_WINDOW:-1h}
-OUT=$(mktemp -d "${TMPDIR:-/tmp}/gitsize-e2e.XXXXXX")
+G=./bin/trikor
+KC=${TRIKOR_KUBECONFIG:-$HOME/.kube/gitsize-kind.yaml}
+PROM=${TRIKOR_LAB_PROMETHEUS:-http://localhost:9090}
+REPO=${TRIKOR_LAB_REPO:-$HOME/gitsize-lab-gitops}
+WINDOW=${TRIKOR_LAB_WINDOW:-1h}
+OUT=$(mktemp -d "${TMPDIR:-/tmp}/trikor-e2e.XXXXXX")
 pass=0
 
 ok() { pass=$((pass + 1)); echo "  ok   $1"; }
@@ -93,7 +93,7 @@ EOF
 ok "mcp: tools work; PR tool refused without --allow-pr; context argument rejected"
 
 echo "prometheus queries"
-GITSIZE_LAB_PROMETHEUS=$PROM GITSIZE_LAB_WINDOW=$WINDOW go test -tags lab -count=1 -run TestLiveQueries ./internal/collector/prom/ > "$OUT/promql.txt" 2>&1 || fail "live PromQL test"
+TRIKOR_LAB_PROMETHEUS=$PROM TRIKOR_LAB_WINDOW=$WINDOW go test -tags lab -count=1 -run TestLiveQueries ./internal/collector/prom/ > "$OUT/promql.txt" 2>&1 || fail "live PromQL test"
 ok "every PromQL query runs on the lab Prometheus"
 
 echo "e2e: $pass checks passed (outputs in $OUT)"

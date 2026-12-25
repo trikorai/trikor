@@ -9,7 +9,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/gitsize/gitsize/internal/domain"
+	"github.com/trikorai/trikor/internal/domain"
 )
 
 // IdleRow is the idle (requested but unused) monthly cost of one container,

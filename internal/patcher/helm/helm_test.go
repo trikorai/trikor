@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gitsize/gitsize/internal/domain"
-	"github.com/gitsize/gitsize/internal/testutil"
+	"github.com/trikorai/trikor/internal/domain"
+	"github.com/trikorai/trikor/internal/testutil"
 )
 
 var apiRec = domain.Recommendation{

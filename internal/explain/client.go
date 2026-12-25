@@ -100,7 +100,7 @@ func (c *Client) Complete(ctx context.Context, system, user string) (string, err
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("anthropic-version", "2023-06-01")
-	req.Header.Set("User-Agent", "gitsize")
+	req.Header.Set("User-Agent", "trikor")
 	req.Header.Set("x-api-key", c.APIKey)
 
 	hc := c.HTTP
