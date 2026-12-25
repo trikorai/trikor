@@ -89,7 +89,8 @@ pricing ─────────────┘   (deterministic)  (ArgoCD/Fl
   - HPA-aware: changes that would only trigger scale-out are skipped.
 - **The AI never decides numbers.** The optional LLM explainer only writes the PR description from
   values the algorithm computed, using your own API key.
-- **No telemetry.** Your data stays on your machine.
+- **No telemetry.** trikor only talks to your Kubernetes API, your Prometheus, your Git host (for
+  PRs) and, if you enable the explainer, your LLM provider.
 
 ## Install
 
@@ -111,9 +112,19 @@ With Go (1.27+):
 go install github.com/trikorai/trikor/cmd/trikor@v0.1.0
 ```
 
-Homebrew comes later.
+As a container (linux/amd64 and linux/arm64; includes `git`, `helm` and `kubectl`):
 
-From source: `make build` → `./bin/trikor`.
+```bash
+docker run --rm ghcr.io/trikorai/trikor:0.1.0 version
+```
+
+In the cluster with Helm (see [Run it in the cluster](#run-it-in-the-cluster-prometheus-metrics-and-grafana)):
+
+```bash
+helm install trikor oci://ghcr.io/trikorai/charts/trikor --version 0.1.0 -n trikor --create-namespace
+```
+
+Homebrew comes later. From source: `make build` → `./bin/trikor`.
 
 ## Quickstart
 
@@ -203,6 +214,55 @@ or not enough data). The cost of the live change is an estimate of requested res
 prices. Real infrastructure savings stay "unavailable" without billing data. trikor never changes
 the cluster: a rollback is a PR. Details: [docs/architecture.md](docs/architecture.md) §10.1.
 
+## Run it in the cluster: Prometheus metrics and Grafana
+
+`trikor serve` runs the same read-only scan and recommendations every `--interval` and serves them
+on `/metrics`, so Prometheus can scrape them and Grafana can chart them. It never writes to the
+cluster and never opens PRs. The Helm chart runs it as a hardened Deployment (non-root, read-only
+root filesystem, no capabilities) with the read-only ClusterRole, using the pod's service account
+through the reserved context `in-cluster`.
+
+```bash
+# With kube-prometheus-stack in "monitoring": scrape trikor and add its Grafana dashboard
+helm install trikor oci://ghcr.io/trikorai/charts/trikor --version 0.1.0 -n trikor --create-namespace \
+  --set prometheus.url=http://kube-prometheus-stack-prometheus.monitoring.svc:9090 \
+  --set serve.serviceMonitor.enabled=true \
+  --set serve.serviceMonitor.labels.release=kube-prometheus-stack \
+  --set grafanaDashboard.enabled=true \
+  --set prometheusRule.enabled=true
+
+# Or run it anywhere with a kubeconfig
+trikor serve --context my-cluster --prometheus http://localhost:9090 --interval 1h --listen :8080
+```
+
+Endpoints: `/metrics` (Prometheus text format), `/healthz`, and `/readyz` (ready after the first
+successful scan). A failed scan keeps serving the last good result and sets
+`trikor_last_scan_success` to 0.
+
+| Metric | Labels | What |
+|---|---|---|
+| `trikor_monthly_savings_dollars` | `cluster` | Estimated monthly saving over all recommendations |
+| `trikor_workload_monthly_savings_dollars` | `namespace`, `kind`, `workload`, `confidence` | Estimated saving per workload |
+| `trikor_container_idle_cost_monthly_dollars` | `namespace`, `kind`, `workload`, `container` | Cost of requested-but-unused CPU and memory |
+| `trikor_container_requests` / `trikor_container_limits` | … `resource` (`cpu` in cores, `memory` in bytes) | Current values |
+| `trikor_container_recommended_requests` / `trikor_container_recommended_limits` | … `resource` | Recommended values (absent for skipped workloads) |
+| `trikor_container_usage` | … `resource`, `quantile` (`0.5`, `0.95`, `0.99`, `1` = max) | Observed usage over the window |
+| `trikor_container_data_coverage_ratio` | … | Share of the window with usage samples |
+| `trikor_workload_skipped` | … `reason` | Why a workload is not resized: `low_coverage`, `below_min_saving`, `already_rightsized`, `vpa_active`, `hpa_no_saving`, `opted_out`, `autoscaler_unknown`, `no_usage_data`, `no_containers` |
+| `trikor_workloads` | `state` (`recommended`, `skipped`) | Counts |
+| `trikor_last_scan_success`, `trikor_last_scan_timestamp_seconds`, `trikor_last_scan_duration_seconds`, `trikor_scans_total` | `result` | Scanner health |
+| `trikor_info` | `version`, `window` | Build and settings |
+
+Every number comes from the same recommender as `trikor recommend`, and label values never carry
+free text, so cardinality stays at a few series per container. The dashboard
+([charts/trikor/dashboards/trikor.json](charts/trikor/dashboards/trikor.json), also importable by hand)
+shows potential savings and idle cost over time, idle cost by namespace, requested vs recommended vs
+used per container, and why workloads are skipped. The optional PrometheusRule alerts when scans fail
+or go stale, and, if you set `prometheusRule.savingsThreshold`, when savings pass a dollar amount.
+
+To open PRs on a schedule from the cluster, enable the CronJob (`prs.enabled=true`, `prs.repo=...`,
+a Secret with `GITHUB_TOKEN`). It runs as a dry run until you set `prs.createPR=true`.
+
 ## Use it from Claude Code or Cursor (MCP)
 
 ```bash
@@ -249,9 +309,12 @@ Shipped in v0.1:
 - [x] `verify`: post-merge regression check from the PR's embedded baseline, with rollback PRs
 - [x] MCP server for Claude Code and Cursor (tested over stdio; not yet in a real client session)
 
+- [x] `serve` + Helm chart: `/metrics` for Prometheus, Grafana dashboard, alerts, optional scheduled PR CronJob
+  (serve tested in the container against the lab; the chart is lint- and render-tested, not yet installed on a live cluster)
+- [x] Container image for linux/amd64 and linux/arm64
+
 Later:
 
-- [ ] In-cluster agent with scheduled PRs
 - [ ] GPU rightsizing PRs (time-slicing/MIG, smaller GPU types, scale-to-zero)
 
 ## Configuration
@@ -277,10 +340,8 @@ git:
 
 ## Contributing
 
-Issues and PRs are welcome. Please read [docs/architecture.md](docs/architecture.md) first.
-
-- Every change needs tests. Recommender changes need a table-test case, and patcher changes need a golden file.
-- Run `make test` and `make lint` before opening a PR.
+Issues and PRs are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Report security issues privately,
+as described in [SECURITY.md](SECURITY.md).
 
 ## License
 
