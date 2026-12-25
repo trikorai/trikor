@@ -1,0 +1,10 @@
+.git
+bin
+dist
+test
+docs
+charts
+deploy
+*.md
+.env
+*.kubeconfig

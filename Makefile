@@ -5,7 +5,7 @@ COMMIT   ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
 DATE     ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS  := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)
 
-.PHONY: build test lint fmt tidy vuln check e2e corpus chart clean release-snapshot
+.PHONY: build test lint fmt tidy vuln check e2e corpus chart image clean release-snapshot
 
 build:
 	go build -ldflags "$(LDFLAGS)" -o $(BIN) $(PKG)
@@ -44,6 +44,11 @@ corpus:
 chart:
 	helm lint charts/trikor
 	helm template trikor charts/trikor >/dev/null
+
+# Local image for the host platform (release CI builds linux/amd64 + linux/arm64 and pushes to GHCR).
+IMAGE ?= trikor:dev
+image:
+	docker buildx build --load -t $(IMAGE) --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) --build-arg DATE=$(DATE) .
 
 # Local GoReleaser dry-run (no publish). Requires goreleaser installed.
 release-snapshot:
