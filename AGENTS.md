@@ -7,7 +7,6 @@ once you have what you need. Don't read everything up front, because it wastes t
 2. **`docs/tasks.md`**: what's done, what's next, and the acceptance criteria. Pick the first unchecked task
    in the current week.
 3. **`docs/architecture.md`**: read only the section for your task (the section numbers are listed in `tasks.md`).
-4. `docs/strategy.md`: business context. Read it only if the task is about product scope, the README, or pricing.
 
 ## Repo map (only what exists today)
 

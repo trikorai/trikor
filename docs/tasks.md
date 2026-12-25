@@ -131,7 +131,7 @@ Weeks 11–12 are launch (Show HN, etc.) — mostly HUMAN. Remaining eng polish:
 
 ## v0.1 launch (Trikor)
 
-- [x] Commit 1: rename gitsize → Trikor (`4f95340`).
+- [x] Commit 1: rename gitsize → Trikor (`b9a0091`).
 - [x] Commit 2: explainable recommendations + honest PR output (memory p50, confidence reasons, all rejections, unit totals, `-o json-v1`, PR title/body split, pricing assumptions; `recommend -o json` `[]` fix).
 - [x] Commit 3: workload-aware safety: VPA (skip Auto/Recreate), KEDA ScaledObject detection, memory-target HPA, chart RBAC (`keda.sh`, `autoscaling.k8s.io`, read-only), CronJob/Job report-only, per-kind policy profiles + all tunables in `.trikor.yaml`.
 - [x] Commit 4: `trikor check` (CI guardrail, no cluster): `--base` (merge base, read-only git) / `--before` / snapshot; static rates from `check.pricing`, an instance type, or the embedded default; rules with configurable severities + net and per-workload budgets; `-o table|json|md|github`; exit 0/1/2; GitHub Actions / GitLab CI docs (§8.2).
