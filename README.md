@@ -307,7 +307,7 @@ Shipped in v0.1:
 - [x] Idle and underused GPU report (NVIDIA DCGM; report-only)
 - [x] `check`: CI cost guardrail for manifest changes (no cluster)
 - [x] `verify`: post-merge regression check from the PR's embedded baseline, with rollback PRs
-- [x] MCP server for Claude Code and Cursor (tested over stdio; not yet in a real client session)
+- [x] MCP server for Claude Code and Cursor (tested in a real Claude Code session; Cursor not yet tried)
 
 - [x] `serve` + Helm chart: `/metrics` for Prometheus, Grafana dashboard, alerts, optional scheduled PR CronJob
   (serve tested in the container against the lab; the chart is lint- and render-tested, not yet installed on a live cluster)

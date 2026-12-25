@@ -80,7 +80,7 @@ The living checklist. Agents should update it when they finish a task. § number
 - [x] `internal/mcpserver`: minimal MCP over stdio with `encoding/json` only. Newline-delimited JSON-RPC 2.0; `initialize`, `ping`, `tools/list`, `tools/call`; notifications ignored; batches rejected. Imports only `domain`; tools sit behind `Scanner` / `Recommender` / `PROpener` interfaces.
 - [x] Tools: `scan_cluster`, `list_recommendations`, `explain_workload` (deterministic reasons, no LLM), `savings_summary`, `create_rightsizing_pr` (a tool error unless `AllowPR`).
 - [x] `trikor mcp [--context] [--kubeconfig] [-n] [--prometheus] [--window] [--allow-pr --repo ...]`. Adapter in `cli/mcp.go` reuses `gatherCtx` / `recommendAll` / `executePR` (extracted from `runPR`).
-- [ ] Not tried with a real MCP client (Claude Code / Cursor). `make e2e` drives `trikor mcp` over stdio against the live lab (all 5 tools; PR tool refused without `--allow-pr`; a `context` argument is rejected). Still open: an actual Claude Code / Cursor session.
+- [x] Real MCP client: a headless Claude Code session (`claude -p --mcp-config`, trikor as the only server, only trikor tools allowed) called `savings_summary` and `list_recommendations` against the lab and reported the same numbers as the CLI; `create_rightsizing_pr` was refused without `--allow-pr`. `make e2e` also drives all 7 tools over stdio. Cursor not tried.
 - [ ] `savings_summary` groups by namespace only. The by-team label from §12 needs the workload labels on `domain.Recommendation` (domain change, **ask first**).
 
 ## Week 9: report + GPU idle (§16, §17)
