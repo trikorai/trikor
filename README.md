@@ -86,6 +86,40 @@ make build
 
 Homebrew / release binaries: `.goreleaser.yaml` is ready; publishing needs the GitHub org and tap.
 
+## Guard cost in CI: `trikor check`
+
+`trikor check` reviews a pull request's Kubernetes manifests before they merge. It needs no cluster
+and no network. It prices the change in requested CPU and memory at static rates from `.trikor.yaml`
+and flags containers without requests or limits. Exit codes: `0` pass, `1` a rule failed, `2` the
+check could not run.
+
+```bash
+# What changed since the merge base with main (uncommitted files included)
+./bin/trikor check --base origin/main deploy/
+
+# Helm/Kustomize: render both sides, then compare
+helm template app ./chart -f values.yaml > head.yaml   # on the PR branch
+./bin/trikor check --before base.yaml head.yaml -o json
+```
+
+```yaml
+# GitHub Actions: annotations on the PR's files
+- uses: actions/checkout@v4
+  with: {fetch-depth: 0}
+- run: trikor check --base origin/${{ github.base_ref }} deploy/ -o github
+```
+
+```yaml
+# .trikor.yaml
+check:
+  maxMonthlyIncrease: 50        # USD/month for the whole change; over it fails
+  pricing: {cpuCoreHour: 0.0316, memGiBHour: 0.0042}
+  rules: {missingRequests: error, missingMemoryLimit: warn}
+```
+
+Outputs: `-o table|json|md|github`. GitLab CI and every rule are covered in
+[docs/architecture.md](docs/architecture.md) §8.2. Costs are estimates of requested resources, not your bill.
+
 ## Use it from Claude Code or Cursor (MCP)
 
 ```bash
@@ -114,6 +148,7 @@ PR creation through MCP is disabled unless you start the server with `--allow-pr
 - [ ] MCP server for Claude Code and Cursor
 - [ ] Idle and underused GPU report (NVIDIA DCGM)
 - [ ] HTML waste-audit report
+- [ ] `check`: CI cost guardrail for manifest changes (no cluster)
 - [ ] GitLab support
 - [ ] In-cluster agent with scheduled PRs
 - [ ] GPU rightsizing PRs (time-slicing/MIG, smaller GPU types, scale-to-zero)

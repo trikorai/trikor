@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 
@@ -40,6 +41,8 @@ func main() {
 		NewMetrics:    newMetrics,
 		Rates:         clusterRates,
 		PricingSource: pricing.Source,
+		InstanceRates: instanceRates,
+		GitChanges:    gitChanges,
 		PR: cli.PRDeps{
 			CloneRepo:  cloneRepo,
 			NewLocator: newLocator,
@@ -52,6 +55,9 @@ func main() {
 	root := cli.NewRootCommand(cli.BuildInfo{Version: version, Commit: commit, Date: date}, deps, os.Stdout)
 	if err := root.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
+		if e, ok := errors.AsType[*cli.ExitError](err); ok {
+			os.Exit(e.Code)
+		}
 		os.Exit(1)
 	}
 }
@@ -171,4 +177,24 @@ func newExplain(model string, redact bool) (prflow.Explainer, error) {
 		return nil, err
 	}
 	return &explain.Writer{Enabled: true, Redact: redact, Complete: c}, nil
+}
+
+// instanceRates prices one instance type from the embedded tables, for `trikor check`.
+// "" (or an unknown type) gives the GCP default family; known reports whether the type was found.
+func instanceRates(instanceType string) (cpuCoreHour, memGiBHour float64, known bool) {
+	cat, err := pricing.DefaultCatalog()
+	if err != nil {
+		return 0, 0, false
+	}
+	r, unknown := cat.Blend([]pricing.Node{{InstanceType: instanceType, CPUMilli: 1000, MemBytes: 1 << 30}})
+	return r.CPUCoreHour, r.MemGiBHour, instanceType != "" && len(unknown) == 0
+}
+
+// gitChanges adapts gitops.ChangedSince (read-only) to the CLI.
+func gitChanges(ctx context.Context, dir, ref string, paths []string) (cli.GitChanges, error) {
+	c, err := gitops.ChangedSince(ctx, dir, ref, paths)
+	if err != nil {
+		return cli.GitChanges{}, err
+	}
+	return cli.GitChanges{MergeBase: c.MergeBase, Paths: c.Paths, Base: c.Base}, nil
 }

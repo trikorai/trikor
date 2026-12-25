@@ -133,11 +133,20 @@ Weeks 11–12 are launch (Show HN, etc.) — mostly HUMAN. Remaining eng polish:
 - [x] Commit 1: rename gitsize → Trikor (`4db61e1`).
 - [x] Commit 2: explainable recommendations + honest PR output (memory p50, confidence reasons, all rejections, unit totals, `-o json-v1`, PR title/body split, pricing assumptions; `recommend -o json` `[]` fix).
 - [x] Commit 3: workload-aware safety: VPA (skip Auto/Recreate), KEDA ScaledObject detection, memory-target HPA, chart RBAC (`keda.sh`, `autoscaling.k8s.io`, read-only), CronJob/Job report-only, per-kind policy profiles + all tunables in `.trikor.yaml`.
-- [ ] Commit 4: `trikor check` (CI guardrail, static rates, exit codes, `--output json`, GitHub Actions / GitLab CI docs).
+- [x] Commit 4: `trikor check` (CI guardrail, no cluster): `--base` (merge base, read-only git) / `--before` / snapshot; static rates from `check.pricing`, an instance type, or the embedded default; rules with configurable severities + net and per-workload budgets; `-o table|json|md|github`; exit 0/1/2; GitHub Actions / GitLab CI docs (§8.2).
 - [ ] Commit 5: `trikor verify` (baseline embedded in the PR body, post-merge regression report, suggested rollback PR).
 - [ ] Commit 6: MCP tools for `check` and `verify`.
 
 ## Decisions
+
+- 2026-12-25: `trikor check` lives in a new pure package `internal/guard` (parse → pair → rules → `schema.Check`). Its only cost formula is `recommender.MonthlyRequestCost`, extracted from the recommender unchanged, so "numbers come only from the recommender" still holds. No domain change, no new deps.
+- 2026-12-25: `check --base` diffs against the **merge base** of the ref and HEAD (not the ref itself), so newer commits on main don't show up as the PR's changes. Uncommitted and untracked files are included. `gitops.ChangedSince` is the one read-only function that looks at the user's own checkout.
+- 2026-12-25: `check` reads plain manifests only, using the search locator's file rules. Templates that aren't plain YAML, and kustomize patches (no container image), are reported as "not checked", never guessed at. For Helm/Kustomize, render both sides and use `--before`.
+- 2026-12-25: `check` defaults: `missing-requests` error, `missing-memory-limit` warn, `cost-increase` warn, `missing-cpu-limit` off (CPU limits are often deliberately absent). No budget by default. In diff mode the rules apply only to added or changed workloads. The budget is the **net** change, so moving resources between workloads isn't penalised.
+- 2026-12-25: `check` replica model: `spec.replicas` (default 1); an HPA in the same files → `minReplicas`; DaemonSets → `check.daemonSetNodes` (default 1); CronJobs/Jobs → no cost (as in recommend). An unset request takes the limit's value (Kubernetes defaulting).
+- 2026-12-25: `check` exit codes: 1 = policy failure, 2 = could not run (`cli.ExitError`, honoured by main). Other commands still exit 1 on any error (backward compatible). An unknown `check.pricing.instanceType` fails closed (exit 2).
+- 2026-12-25: `check` USD figures are rounded to cents, and budgets compare the same rounded figures the messages print.
+
 
 - 2026-12-01: The module path was a placeholder until the product name was chosen; renamed to `github.com/trikorai/trikor` on 2026-12-25.
 - 2026-12-01: Config YAML is decoded with `sigs.k8s.io/kustomize/kyaml/yaml` (already required for the patcher, §9.2), so no extra YAML dep.
@@ -191,6 +200,7 @@ Weeks 11–12 are launch (Show HN, etc.) — mostly HUMAN. Remaining eng polish:
 
 ## Log
 
+- 2026-12-25: Commit 4, `trikor check`, the CI cost guardrail (no cluster): `internal/guard` (parse manifests, pair base/head by kind/ns/name, rules, budgets), `trikor.check/v1` (`internal/schema/check.go`, golden), `gitops.ChangedSince` (merge base, read-only), `search.Walk`/`IsManifest`/`InManifestDir` shared with the locator, `recommender.MonthlyRequestCost` extracted (existing tests unchanged), `check:` config section, `-o table|json|md|github`, exit 0/1/2. `make check` green; `make e2e` 10/10 (10m window: a fresh Prometheus gap made 30m 67% coverage, and `pr` correctly refused); live on a throwaway clone of the lab repo: +1.9 CPU cores on checkoutservice → +$30.25/month, over a $25 budget → exit 1 with annotations; bad ref → exit 2; lab repo untouched.
 - 2026-12-25: Commit 3, workload-aware safety: VPA (skip any mode but Off) and KEDA ScaledObjects via the dynamic client, detection gaps fail closed; memory-target HPA never lowers memory and the replica model takes max(CPU, memory); KEDA external triggers not modeled; CronJob/Job inventory (report-only, no cost); `Container.GPUs`; per-kind profiles (stateless, stateful, cronjob, jvm, gpu) and every recommender tunable in `.trikor.yaml`; report-only recommendations never reach `pr` / MCP PRs; chart RBAC read-only for `batch`, `autoscaling.k8s.io`, `keda.sh`. `make check`, `make chart` green; `make e2e` 9/9 (30m); live: StatefulSets get the stateful profile.
 - 2026-12-25: Commit 2, explainable recommendations + honest PR output: memory p50 collected; `ConfidenceReasons`, `Rejections` (every skip reason) and `CPURequestChangeMilli`/`MemRequestChangeBytes` on `Recommendation`; `-o json-v1` (`internal/schema`, golden); PR title "requested-resource cost change", body splits units / estimated cost / "reclaimable / verified: unavailable (no billing data)", observed-usage table, pricing assumptions; fixed `recommend -o json` printing `null` when nothing is shown. `make check` green, `make e2e` 9/9 (30m window).
 - 2026-12-25: Renamed gitsize → Trikor (own commit; see the checklist item). Lab infrastructure names kept. `make check` green, `make chart` ok, corpus 227/151/0, `make e2e` 8/8 (30m window: the last hour had a ~20-minute gap, so recommend correctly refused at 67% coverage).

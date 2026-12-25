@@ -28,6 +28,7 @@ type Config struct {
 	Policy     Policy     `yaml:"policy"`
 	Git        Git        `yaml:"git"`
 	Explain    Explain    `yaml:"explain"`
+	Check      Check      `yaml:"check"`
 }
 
 // Kube holds cluster-access safety settings.
@@ -115,6 +116,38 @@ func (q Quantity) Bytes() int64 {
 	return v.Value()
 }
 
+// Check configures `trikor check`, the CI cost guardrail (docs/architecture.md §8.2). It needs
+// no cluster: prices are static.
+type Check struct {
+	// FailOn: error (default) fails on error findings; warn also on warnings; none never fails.
+	FailOn string `yaml:"failOn"`
+	// MaxMonthlyIncrease is the budget for the whole change's net requested-resource cost
+	// increase, in USD/month; nil = no budget. Exceeding it is an error.
+	MaxMonthlyIncrease *float64 `yaml:"maxMonthlyIncrease"`
+	// MaxWorkloadMonthlyIncrease is the same budget per workload; nil = none.
+	MaxWorkloadMonthlyIncrease *float64 `yaml:"maxWorkloadMonthlyIncrease"`
+	// DaemonSetNodes is how many nodes a DaemonSet is priced on (manifests do not say). Default 1.
+	DaemonSetNodes int          `yaml:"daemonSetNodes"`
+	Pricing        CheckPricing `yaml:"pricing"`
+	Rules          CheckRules   `yaml:"rules"`
+}
+
+// CheckPricing sets the static unit prices: both rates, or an instance type priced from the
+// embedded tables, or neither (the embedded GCP default family).
+type CheckPricing struct {
+	CPUCoreHour  float64 `yaml:"cpuCoreHour"` // USD per core-hour
+	MemGiBHour   float64 `yaml:"memGiBHour"`  // USD per GiB-hour
+	InstanceType string  `yaml:"instanceType"`
+}
+
+// CheckRules sets each rule's severity: error, warn or off.
+type CheckRules struct {
+	CostIncrease       string `yaml:"costIncrease"`       // a workload's requested-resource cost rises
+	MissingRequests    string `yaml:"missingRequests"`    // a container has no CPU or memory request
+	MissingMemoryLimit string `yaml:"missingMemoryLimit"` // a container has no memory limit
+	MissingCPULimit    string `yaml:"missingCPULimit"`    // a container has no CPU limit
+}
+
 // Git configures where PRs are opened.
 type Git struct {
 	Provider string `yaml:"provider"`
@@ -152,6 +185,11 @@ func Default() Config {
 		Kube:    Kube{AllowedContexts: []string{"kind-gitsize"}},
 		Git:     Git{Provider: "github", Batch: "per-file"},
 		Explain: Explain{Enabled: false, Redact: true},
+		Check: Check{
+			FailOn:         "error",
+			DaemonSetNodes: 1,
+			Rules:          CheckRules{CostIncrease: "warn", MissingRequests: "error", MissingMemoryLimit: "warn", MissingCPULimit: "off"},
+		},
 	}
 }
 
@@ -205,6 +243,7 @@ func (c Config) Validate() error {
 		validatePolicy("policy.profiles."+pr.name, pr.p, check)
 	}
 	check(ps.CronJob.ReportOnly == nil || *ps.CronJob.ReportOnly, "policy.profiles.cronjob.reportOnly: CronJobs and Jobs are always report-only in v0.1")
+	validateCheck(c.Check, check)
 	check(oneOf(c.Git.Provider, "github", "gitlab"), "git.provider must be github|gitlab, got %q", c.Git.Provider)
 	check(oneOf(c.Git.Batch, "per-file", "per-workload", "per-namespace"), "git.batch must be per-file|per-workload|per-namespace, got %q", c.Git.Batch)
 	check(len(c.Kube.AllowedContexts) > 0, "kube.allowedContexts must list at least one context")
@@ -270,6 +309,35 @@ func validatePolicy(prefix string, p Profile, check func(bool, string, ...any)) 
 	qty("roundCPU", p.RoundCPU, true)
 	qty("minMemory", p.MinMemory, false)
 	qty("roundMemory", p.RoundMemory, true)
+}
+
+func validateCheck(c Check, check func(bool, string, ...any)) {
+	check(oneOf(c.FailOn, "error", "warn", "none"), "check.failOn must be error|warn|none, got %q", c.FailOn)
+	for _, b := range []struct {
+		name string
+		v    *float64
+	}{{"maxMonthlyIncrease", c.MaxMonthlyIncrease}, {"maxWorkloadMonthlyIncrease", c.MaxWorkloadMonthlyIncrease}} {
+		check(b.v == nil || *b.v >= 0, "check.%s must be >= 0, got %v", b.name, deref(b.v))
+	}
+	check(c.DaemonSetNodes >= 1, "check.daemonSetNodes must be >= 1, got %d", c.DaemonSetNodes)
+	p := c.Pricing
+	check(p.CPUCoreHour >= 0 && p.MemGiBHour >= 0, "check.pricing rates must be >= 0")
+	check((p.CPUCoreHour == 0) == (p.MemGiBHour == 0), "check.pricing: set both cpuCoreHour and memGiBHour, or neither")
+	check(p.InstanceType == "" || p.CPUCoreHour == 0, "check.pricing: set rates or instanceType, not both")
+	r := c.Rules
+	for _, rule := range []struct{ name, v string }{
+		{"costIncrease", r.CostIncrease}, {"missingRequests", r.MissingRequests},
+		{"missingMemoryLimit", r.MissingMemoryLimit}, {"missingCPULimit", r.MissingCPULimit},
+	} {
+		check(oneOf(rule.v, "error", "warn", "off"), "check.rules.%s must be error|warn|off, got %q", rule.name, rule.v)
+	}
+}
+
+func deref(v *float64) float64 {
+	if v == nil {
+		return 0
+	}
+	return *v
 }
 
 func oneOf(v string, allowed ...string) bool {

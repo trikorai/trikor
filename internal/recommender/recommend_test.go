@@ -607,3 +607,26 @@ func TestHPAMemoryAndCPUModel(t *testing.T) {
 		t.Errorf("savings %.2f, change %dm %d bytes", rec.MonthlySavings, rec.CPURequestChangeMilli, rec.MemRequestChangeBytes)
 	}
 }
+
+func TestMonthlyRequestCost(t *testing.T) {
+	r := Rates{CPUCoreHour: 0.03, MemGiBHour: 0.004}
+	tests := []struct {
+		name     string
+		res      []domain.Resources
+		replicas int32
+		want     float64
+	}{
+		{"none", nil, 3, 0},
+		{"one core one GiB", []domain.Resources{{CPURequestMilli: 1000, MemRequestBytes: 1 << 30}}, 1, (0.03 + 0.004) * 730},
+		{"two containers × 2", []domain.Resources{{CPURequestMilli: 500}, {MemRequestBytes: 2 << 30}}, 2, (0.015 + 0.008) * 2 * 730},
+		{"limits not counted", []domain.Resources{{CPULimitMilli: 4000, MemLimitBytes: 8 << 30}}, 5, 0},
+		{"zero replicas", []domain.Resources{{CPURequestMilli: 1000}}, 0, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := MonthlyRequestCost(tt.res, tt.replicas, r); math.Abs(got-tt.want) > 1e-9 {
+				t.Errorf("MonthlyRequestCost = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

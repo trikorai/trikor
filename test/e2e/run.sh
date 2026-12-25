@@ -78,6 +78,39 @@ fi
 [ -z "$(git -C "$REPO" status --porcelain)" ] || fail "pr: the lab repo has local changes"
 ok "pr: located, patched, validated; diff touches only resources; lab repo untouched"
 
+echo "check (CI guardrail, no cluster)"
+"$G" check --repo "$REPO" boutique -o json > "$OUT/check-snapshot.json" || fail "check: snapshot of the lab manifests should pass"
+python3 - "$OUT/check-snapshot.json" <<'EOF3' || fail "check -o json contract"
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["schema"] == "trikor.check/v1" and d["mode"] == "snapshot" and d["result"] == "pass", d
+assert len(d["workloads"]) >= 12, len(d["workloads"])
+EOF3
+# A throwaway clone with a CPU request raised: the change must be priced and fail the budget.
+clone="$OUT/check-clone"
+git clone -q "$REPO" "$clone"
+git -C "$clone" checkout -q -b pr
+python3 - "$clone/boutique/manifests.yaml" <<'EOF3'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+i = s.index("cpu: 100m", s.index("name: frontend\n"))
+open(p, "w").write(s[:i] + 'cpu: "2"' + s[i + len("cpu: 100m"):])
+EOF3
+printf 'check:\n  maxMonthlyIncrease: 1\n' > "$OUT/check.yaml"
+set +e
+"$G" check --config "$OUT/check.yaml" --repo "$clone" --base main -o github > "$OUT/check-pr.txt" 2>&1
+code=$?
+"$G" check --repo "$clone" --base no-such-ref > /dev/null 2>&1
+usage=$?
+set -e
+[ "$code" -eq 1 ] || fail "check: a change over budget must exit 1, got $code"
+grep -q '^::error title=trikor budget-exceeded::' "$OUT/check-pr.txt" || fail "check: no budget annotation"
+grep -q '^::warning file=boutique/manifests.yaml,line=[0-9]*,title=trikor cost-increase::' "$OUT/check-pr.txt" || fail "check: no cost-increase annotation"
+[ "$usage" -eq 2 ] || fail "check: an unknown base ref must exit 2, got $usage"
+[ -z "$(git -C "$REPO" status --porcelain)" ] || fail "check: the lab repo has local changes"
+ok "check: snapshot passes; raised request priced, over budget exits 1 with annotations; bad ref exits 2"
+
 echo "mcp (stdio)"
 printf '%s\n' \
 	'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"e2e","version":"0"}}}' \

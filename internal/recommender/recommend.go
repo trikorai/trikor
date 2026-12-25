@@ -395,18 +395,29 @@ func memTarget(w domain.Workload) string {
 }
 
 // monthlyCost is the request cost of all containers (current or proposed) × replicas × 730h.
+func monthlyCost(outs []containerOutcome, replicas int32, r Rates, proposed bool) float64 {
+	res := make([]domain.Resources, 0, len(outs))
+	for _, o := range outs {
+		if proposed {
+			res = append(res, o.rec.Proposed)
+		} else {
+			res = append(res, o.rec.Current)
+		}
+	}
+	return MonthlyRequestCost(res, replicas, r)
+}
+
+// MonthlyRequestCost is the cost of the CPU and memory requests of one pod's containers ×
+// replicas × 730 h/month at rates r. It is the one cost formula: the recommender and
+// `trikor check` both use it. Limits are not counted.
 //
 // The float64(...) conversions are deliberate: Go may fuse x*y+z into one FMA instruction (arm64
 // does), which rounds differently, so two "identical" costs could differ in the last bit (a
 // saving of -2e-17 instead of 0) and results could differ between amd64 and arm64. An explicit
 // conversion forces each product to be rounded on its own, so the numbers are reproducible.
-func monthlyCost(outs []containerOutcome, replicas int32, r Rates, proposed bool) float64 {
+func MonthlyRequestCost(containers []domain.Resources, replicas int32, r Rates) float64 {
 	var perPod float64
-	for _, o := range outs {
-		res := o.rec.Current
-		if proposed {
-			res = o.rec.Proposed
-		}
+	for _, res := range containers {
 		cpu := float64(float64(res.CPURequestMilli) / 1000 * r.CPUCoreHour)
 		mem := float64(float64(res.MemRequestBytes) / bytesPerGiB * r.MemGiBHour)
 		perPod = float64(perPod + cpu + mem)

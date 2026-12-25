@@ -1,5 +1,6 @@
 // Package gitops wraps the `git` CLI for a disposable working clone. The user's own checkout
-// is never modified: everything happens in a temporary clone.
+// is never modified: everything happens in a temporary clone. The one exception is read-only:
+// ChangedSince inspects the user's checkout for `trikor check --base`.
 package gitops
 
 import (

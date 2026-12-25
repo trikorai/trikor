@@ -70,7 +70,7 @@ trikor/
 │   └── trikor/
 │       └── main.go                 # cobra root; wires dependencies
 ├── internal/
-│   ├── cli/                        # cobra commands: scan, recommend, pr, report, mcp, version
+│   ├── cli/                        # cobra commands: scan, recommend, pr, report, check, mcp, version
 │   ├── config/                     # .trikor.yaml loading, defaults, validation
 │   ├── domain/                     # core types (Workload, Usage, Recommendation...) — no deps
 │   ├── collector/
@@ -78,6 +78,8 @@ trikor/
 │   │   └── prom/                   # PromQL queries → domain.UsageStats
 │   ├── pricing/                    # node instance type → $/core-h, $/GB-h (embedded tables + API)
 │   ├── recommender/                # deterministic algorithm + guards + confidence score
+│   ├── guard/                      # `trikor check`: manifest diff + CI rules (no cluster)
+│   ├── schema/                     # versioned JSON documents (recommendations/v1, check/v1)
 │   ├── locator/
 │   │   ├── argocd/                 # Application CR → repo/path/valueFiles
 │   │   ├── flux/                   # Kustomization / HelmRelease → repo/path
@@ -445,6 +447,96 @@ Every rule appends a deterministic line to `Reasons`, e.g.
 `"memory: p99 412Mi, max 455Mi, +20% headroom → 546Mi (was 2Gi)"`. These lines are the PR
 body's source of truth; the LLM only rephrases and summarizes them.
 
+### 8.2 CI guardrail: `trikor check` (`guard`)
+
+`check` runs in CI on a change to plain manifests. It needs no cluster, no Prometheus and no
+network, and is deterministic: the same files and config give the same result.
+
+**Inputs.** Three modes:
+- `--base <ref>`: the files under the given paths that changed since the **merge base** of
+  `<ref>` and `HEAD`, including uncommitted and untracked ones (`gitops.ChangedSince`, read-only
+  on the user's checkout). Commits that landed on the base branch later don't count. CI must
+  fetch enough history to find the merge base.
+- `--before <file|dir>`: compare two sets of files. For Helm/Kustomize, render the base and
+  the head (`helm template`, `kustomize build`) and pass both.
+- Neither: snapshot. Every workload gets the rules, and nothing counts as an increase.
+
+Files are discovered with the search locator's rules (`search.Walk` / `IsManifest` /
+`InManifestDir`): YAML only, no kustomization files, no hidden, `templates` or `charts`
+directories. A file that isn't plain YAML, or a workload document with no container image
+(a kustomize patch), is listed as **not checked** with the reason. It is never guessed at.
+
+**Model.**
+- **Kinds:** Deployment, StatefulSet, ReplicaSet and Pod are priced at `spec.replicas`
+  (default 1).
+- **HPA:** an HPA in the same files sets the count to its `minReplicas`, with a note giving the
+  max.
+- **DaemonSet:** priced on `check.daemonSetNodes` nodes (default 1).
+- **CronJob / Job:** rules apply but there's no cost and no unit totals (§8 rule 6b).
+- **Requests:** an unset request takes the limit's value, as Kubernetes defaulting does.
+- **Matching across sides:** by kind/namespace/name. A name declared in several files on one
+  side (one manifest per environment) is matched per file, so moving a workload to another
+  file isn't a change.
+- **Cost:** `recommender.MonthlyRequestCost` (the recommender's own formula: requests ×
+  replicas × 730 h × unit price), rounded to cents.
+
+**Prices** (static): `check.pricing` rates; else `check.pricing.instanceType` from the embedded
+tables (an unknown type fails closed); else the embedded GCP default family. The source is in
+every output.
+
+**Rules** (severity `error|warn|off` in `check.rules`; findings carry file:line):
+
+| rule | default | fires when |
+|---|---|---|
+| `cost-increase` | warn | a workload's requested-resource cost rises |
+| `budget-exceeded` | error | the change's **net** cost change > `check.maxMonthlyIncrease` (unset = no budget) |
+| `workload-budget-exceeded` | error | one workload's cost change > `check.maxWorkloadMonthlyIncrease` |
+| `missing-requests` | error | a container has no CPU or no memory request |
+| `missing-memory-limit` | warn | a container has no memory limit |
+| `missing-cpu-limit` | off | a container has no CPU limit |
+| `invalid-resources` | error | a quantity doesn't parse |
+
+In diff mode the rules apply only to added or changed workloads: legacy debt elsewhere does not
+block an unrelated PR, but touching a workload means fixing it. Removed workloads count toward
+the net change and get no findings.
+
+**Output.**
+- `-o table` (default).
+- `-o json`: `trikor.check/v1`, golden `test/golden/schema/check-v1.json`. Same compatibility
+  rules as recommendations/v1.
+- `-o md`: for `$GITHUB_STEP_SUMMARY` or a PR comment.
+- `-o github`: GitHub Actions `::error file=…,line=…::` annotations, then the table.
+
+**Exit codes.**
+- 0: pass.
+- 1: policy failure (an error finding; with `--fail-on warn`, any finding; `--fail-on none`
+  never fails).
+- 2: the check could not run (bad flag, config or ref, unreadable path).
+
+```yaml
+# .github/workflows/trikor.yaml
+on: pull_request
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}            # the merge base must be reachable
+      # install trikor first (release binary, or go install …/cmd/trikor@<version>)
+      - run: trikor check --base origin/${{ github.base_ref }} deploy/ -o github
+```
+
+```yaml
+# .gitlab-ci.yml
+trikor-check:
+  rules: [{if: $CI_PIPELINE_SOURCE == "merge_request_event"}]
+  variables: {GIT_DEPTH: 0}
+  script:                            # image with trikor and git installed
+    - git fetch origin $CI_MERGE_REQUEST_TARGET_BRANCH_NAME
+    - trikor check --base origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME deploy/ -o json > trikor-check.json
+  artifacts: {when: always, paths: [trikor-check.json]}
+```
+
 ---
 
 ## 9. Locator (workload → Git file) — the moat
@@ -569,6 +661,8 @@ trikor scan        [--context] [--namespace] [--window 14d]       # waste table
 trikor recommend   [--min-saving 5] [--confidence high] [-o table|json|json-v1|md]
 trikor pr          --repo github.com/org/gitops [--create-pr]     # dry-run by default: prints diffs
 trikor report      -o html > report.html                          # shareable waste audit
+trikor check       [--base origin/main | --before base/] [path...] [-o table|json|md|github] [--fail-on error|warn|none]
+                                                                  # CI guardrail, no cluster (§8.2); exit 0/1/2
 trikor mcp         [--allow-pr]
 trikor version
 ```
@@ -618,6 +712,19 @@ git:
 explain:
   enabled: false
   redact: true
+check:                       # trikor check (§8.2); no cluster needed
+  failOn: error              # error | warn | none
+  maxMonthlyIncrease: 50     # USD/month, net for the whole change; unset = no budget
+  maxWorkloadMonthlyIncrease: 20
+  daemonSetNodes: 1          # nodes a DaemonSet is priced on
+  pricing:                   # both rates, or instanceType, or neither (GCP default family)
+    cpuCoreHour: 0.0316
+    memGiBHour: 0.0042
+  rules:                     # error | warn | off
+    costIncrease: warn
+    missingRequests: error
+    missingMemoryLimit: warn
+    missingCPULimit: off
 ```
 
 ---

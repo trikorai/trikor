@@ -1,0 +1,178 @@
+{
+  "schema": "trikor.check/v1",
+  "result": "fail",
+  "fail_on": "error",
+  "mode": "diff",
+  "base": "origin/main",
+  "base_commit": "",
+  "pricing": {
+    "source": "test rates",
+    "cpu_core_hour_usd": 0.03,
+    "memory_gib_hour_usd": 0.004,
+    "daemonset_nodes": 1,
+    "basis": "declared requests × replicas × 730 h/month × unit price; not usage and not your bill"
+  },
+  "budget": {
+    "max_monthly_increase_usd": 10,
+    "max_workload_monthly_increase_usd": null
+  },
+  "summary": {
+    "workloads": 2,
+    "added": 1,
+    "changed": 1,
+    "removed": 0,
+    "monthly_cost_change_usd": 19.35,
+    "cpu_request_change_millicores": 750,
+    "memory_request_change_bytes": 1073741824,
+    "errors": 2,
+    "warnings": 3
+  },
+  "findings": [
+    {
+      "rule": "budget-exceeded",
+      "severity": "error",
+      "message": "net requested-resource cost change +$19.35/month exceeds check.maxMonthlyIncrease $10.00",
+      "workload": null,
+      "container": "",
+      "file": "",
+      "line": 0
+    },
+    {
+      "rule": "missing-requests",
+      "severity": "error",
+      "message": "container \"app\" has no memory request: it can be scheduled anywhere and is first to be evicted",
+      "workload": {
+        "cluster": "",
+        "namespace": "shop",
+        "kind": "Deployment",
+        "name": "worker"
+      },
+      "container": "app",
+      "file": "apps/worker.yaml",
+      "line": 11
+    },
+    {
+      "rule": "cost-increase",
+      "severity": "warn",
+      "message": "requested-resource cost +$13.87/month (estimate): +500m CPU, +1024Mi memory across 3 replica(s)",
+      "workload": {
+        "cluster": "",
+        "namespace": "shop",
+        "kind": "Deployment",
+        "name": "api"
+      },
+      "container": "",
+      "file": "apps/api.yaml",
+      "line": 1
+    },
+    {
+      "rule": "cost-increase",
+      "severity": "warn",
+      "message": "requested-resource cost +$5.48/month (estimate): +250m CPU, +0Mi memory across 1 replica(s)",
+      "workload": {
+        "cluster": "",
+        "namespace": "shop",
+        "kind": "Deployment",
+        "name": "worker"
+      },
+      "container": "",
+      "file": "apps/worker.yaml",
+      "line": 1
+    },
+    {
+      "rule": "missing-memory-limit",
+      "severity": "warn",
+      "message": "container \"app\" has no memory limit: it can use all of a node's memory",
+      "workload": {
+        "cluster": "",
+        "namespace": "shop",
+        "kind": "Deployment",
+        "name": "worker"
+      },
+      "container": "app",
+      "file": "apps/worker.yaml",
+      "line": 11
+    }
+  ],
+  "workloads": [
+    {
+      "workload": {
+        "cluster": "",
+        "namespace": "shop",
+        "kind": "Deployment",
+        "name": "api"
+      },
+      "file": "apps/api.yaml",
+      "line": 1,
+      "status": "changed",
+      "before": {
+        "replicas": 2,
+        "monthly_cost_usd": 27.74,
+        "containers": [
+          {
+            "name": "app",
+            "resources": {
+              "cpu_request_millicores": 500,
+              "cpu_limit_millicores": 0,
+              "memory_request_bytes": 1073741824,
+              "memory_limit_bytes": 1073741824
+            }
+          }
+        ]
+      },
+      "after": {
+        "replicas": 3,
+        "monthly_cost_usd": 41.61,
+        "containers": [
+          {
+            "name": "app",
+            "resources": {
+              "cpu_request_millicores": 500,
+              "cpu_limit_millicores": 0,
+              "memory_request_bytes": 1073741824,
+              "memory_limit_bytes": 1073741824
+            }
+          }
+        ]
+      },
+      "cost_estimated": true,
+      "monthly_cost_change_usd": 13.87,
+      "cpu_request_change_millicores": 500,
+      "memory_request_change_bytes": 1073741824,
+      "notes": []
+    },
+    {
+      "workload": {
+        "cluster": "",
+        "namespace": "shop",
+        "kind": "Deployment",
+        "name": "worker"
+      },
+      "file": "apps/worker.yaml",
+      "line": 1,
+      "status": "added",
+      "before": null,
+      "after": {
+        "replicas": 1,
+        "monthly_cost_usd": 5.48,
+        "containers": [
+          {
+            "name": "app",
+            "resources": {
+              "cpu_request_millicores": 250,
+              "cpu_limit_millicores": 0,
+              "memory_request_bytes": 0,
+              "memory_limit_bytes": 0
+            }
+          }
+        ]
+      },
+      "cost_estimated": true,
+      "monthly_cost_change_usd": 5.48,
+      "cpu_request_change_millicores": 250,
+      "memory_request_change_bytes": 0,
+      "notes": []
+    }
+  ],
+  "skipped": []
+}

@@ -17,7 +17,8 @@ func run(t *testing.T, args ...string) (string, error) {
 func runWith(t *testing.T, extra Deps, args ...string) (string, error) {
 	t.Helper()
 	var out bytes.Buffer
-	deps := Deps{NewInventory: fakeInventory, NewMetrics: fakeMetrics, Rates: fakeRates, PR: extra.PR}
+	deps := Deps{NewInventory: fakeInventory, NewMetrics: fakeMetrics, Rates: fakeRates, PR: extra.PR,
+		InstanceRates: extra.InstanceRates, GitChanges: extra.GitChanges}
 	cmd := NewRootCommand(BuildInfo{Version: "v0.0.1", Commit: "abc123", Date: "2026-12-01"}, deps, &out)
 	cmd.SetArgs(args)
 	err := cmd.Execute()

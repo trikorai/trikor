@@ -35,23 +35,7 @@ type match struct {
 func (l Locator) Locate(_ context.Context, w domain.Workload) (*domain.SourceLocation, error) {
 	root := filepath.Join(l.RepoDir, l.Scope)
 	var matches []match
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			if path != root && (strings.HasPrefix(d.Name(), ".") || d.Name() == "templates" || d.Name() == "charts") {
-				return filepath.SkipDir // hidden dirs and Helm templates are not plain manifests
-			}
-			return nil
-		}
-		if slices.Contains(kustomize.KustomizationNames, d.Name()) {
-			return nil // collected repo-wide below
-		}
-		ext := filepath.Ext(path)
-		if ext != ".yaml" && ext != ".yml" {
-			return nil
-		}
+	err := Walk(root, func(path string) error {
 		m, ok := matchFile(path, w)
 		if ok {
 			rel, _ := filepath.Rel(l.RepoDir, path)
@@ -99,6 +83,52 @@ func (l Locator) Locate(_ context.Context, w domain.Workload) (*domain.SourceLoc
 		strategy = "search"
 	}
 	return &domain.SourceLocation{FilePath: file, Format: domain.Manifest, YAMLPaths: paths, Strategy: strategy}, nil
+}
+
+// Walk calls fn for every file under root that may be a plain manifest (see IsManifest);
+// hidden directories and Helm templates/charts directories are skipped. root may be a file.
+func Walk(root string, fn func(path string) error) error {
+	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if path != root && skipDir(d.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !IsManifest(d.Name()) {
+			return nil
+		}
+		return fn(path)
+	})
+}
+
+// IsManifest reports whether a file name is a YAML file that is not a kustomization.
+func IsManifest(name string) bool {
+	if slices.Contains(kustomize.KustomizationNames, name) {
+		return false // kustomizations are build inputs, not workloads
+	}
+	ext := filepath.Ext(name)
+	return ext == ".yaml" || ext == ".yml"
+}
+
+// InManifestDir reports whether a slash-separated relative path avoids every directory Walk
+// skips, so a file listed by git is judged the same way as one found by walking.
+func InManifestDir(rel string) bool {
+	dirs := strings.Split(filepath.ToSlash(rel), "/")
+	for _, d := range dirs[:len(dirs)-1] {
+		if skipDir(d) {
+			return false
+		}
+	}
+	return true
+}
+
+// skipDir: hidden dirs and Helm templates are not plain manifests.
+func skipDir(name string) bool {
+	return (strings.HasPrefix(name, ".") && name != "." && name != "..") || name == "templates" || name == "charts"
 }
 
 // findKustomizations lists every kustomization file in the repo (hidden dirs skipped).

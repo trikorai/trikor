@@ -1,0 +1,270 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/trikorai/trikor/internal/config"
+	"github.com/trikorai/trikor/internal/schema"
+)
+
+const checkDeploy = `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: shop
+spec:
+  replicas: REPLICAS
+  template:
+    spec:
+      containers:
+        - name: app
+          image: app:1
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+            limits:
+              memory: 1Gi
+`
+
+func deployWith(replicas string) string { return strings.Replace(checkDeploy, "REPLICAS", replicas, 1) }
+
+// checkDeps prices at $0.03/core-hour, $0.004/GiB-hour; only "e2-standard-4" is a known type.
+func checkDeps(changes GitChangesFunc) Deps {
+	return Deps{
+		InstanceRates: func(t string) (float64, float64, bool) { return 0.03, 0.004, t == "e2-standard-4" },
+		GitChanges:    changes,
+	}
+}
+
+// checkRepo writes files into a temp dir plus a config, and returns the dir and config path.
+func checkRepo(t *testing.T, cfg string, files map[string]string) (dir, cfgPath string) {
+	t.Helper()
+	dir = t.TempDir()
+	for p, s := range files {
+		full := filepath.Join(dir, p)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, full, s)
+	}
+	cfgPath = filepath.Join(t.TempDir(), "trikor.yaml")
+	writeFile(t, cfgPath, cfg)
+	return dir, cfgPath
+}
+
+func exitCode(err error) int {
+	if err == nil {
+		return 0
+	}
+	if e, ok := errors.AsType[*ExitError](err); ok {
+		return e.Code
+	}
+	return -1
+}
+
+func TestCheckBeforeAfter(t *testing.T) {
+	dir, cfg := checkRepo(t, "check:\n  maxMonthlyIncrease: 20\n", map[string]string{
+		"base/api.yaml": deployWith("2"),
+		"head/api.yaml": deployWith("4"),
+	})
+	tests := []struct {
+		name     string
+		args     []string
+		wantCode int
+		want     []string
+	}{
+		{
+			name: "table", args: []string{"--before", filepath.Join(dir, "base"), "head"}, wantCode: 1,
+			want: []string{
+				"trikor check: FAIL", "1 workload(s) changed: 0 added, 1 changed",
+				"+1.00 CPU cores, +2.00 GiB memory", "+$27.74/month (not a billing figure)",
+				"ERROR  budget-exceeded", "net requested-resource cost change +$27.74/month exceeds check.maxMonthlyIncrease $20.00",
+				"WARN   cost-increase", "head/api.yaml:1 shop/Deployment/api",
+				"shop/Deployment/api  changed  2 → 4", "$27.74 → $55.48", "+$27.74",
+				"Prices: embedded on-demand list price, GCP default family",
+			},
+		},
+		{
+			name: "fail-on none passes", args: []string{"--before", filepath.Join(dir, "base"), "head", "--fail-on", "none"}, wantCode: 0,
+			want: []string{"trikor check: PASS"},
+		},
+		{
+			name: "markdown", args: []string{"--before", filepath.Join(dir, "base"), "head", "-o", "md"}, wantCode: 1,
+			want: []string{"## ❌ trikor check: fail", "| error | `budget-exceeded` | (whole change) |", "| `shop/Deployment/api` | changed | 2 → 4 | $27.74 → $55.48 | +$27.74 |"},
+		},
+		{
+			name: "github annotations", args: []string{"--before", filepath.Join(dir, "base"), "head", "-o", "github"}, wantCode: 1,
+			want: []string{
+				"::error title=trikor budget-exceeded::net requested-resource cost change +$27.74/month exceeds",
+				"::warning file=head/api.yaml,line=1,title=trikor cost-increase::requested-resource cost +$27.74/month",
+				"trikor check: FAIL",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := runWith(t, checkDeps(nil), append([]string{"check", "--config", cfg, "--repo", dir}, tt.args...)...)
+			if code := exitCode(err); code != tt.wantCode {
+				t.Fatalf("exit code %d (%v), want %d\n%s", code, err, tt.wantCode, out)
+			}
+			for _, w := range tt.want {
+				if !strings.Contains(out, w) {
+					t.Errorf("output lacks %q:\n%s", w, out)
+				}
+			}
+		})
+	}
+}
+
+func TestCheckJSON(t *testing.T) {
+	dir, cfg := checkRepo(t, "check:\n  pricing:\n    cpuCoreHour: 0.05\n    memGiBHour: 0.005\n", map[string]string{"api.yaml": deployWith("1")})
+	out, err := runWith(t, checkDeps(nil), "check", "--config", cfg, "--repo", dir, "-o", "json")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	var doc schema.Check
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, out)
+	}
+	if doc.Schema != schema.CheckV1 || doc.Mode != "snapshot" || doc.Result != "pass" || len(doc.Workloads) != 1 ||
+		doc.Pricing.Source != "static rates from .trikor.yaml (check.pricing)" || doc.Pricing.CPUCoreHourUSD != 0.05 {
+		t.Errorf("doc = %+v", doc)
+	}
+	if doc.Workloads[0].File != "api.yaml" || doc.Workloads[0].After.MonthlyCostUSD != 21.9 {
+		t.Errorf("workload = %+v", doc.Workloads[0])
+	}
+}
+
+func TestCheckBase(t *testing.T) {
+	dir, cfg := checkRepo(t, "", map[string]string{
+		"apps/api.yaml":      deployWith("3"),
+		"apps/new.yaml":      strings.ReplaceAll(deployWith("1"), "name: api", "name: worker"),
+		"apps/README.md":     "not yaml",
+		"charts/x/vals.yaml": deployWith("9"), // Helm chart dirs are not plain manifests
+	})
+	var gotRef string
+	var gotPaths []string
+	changes := func(_ context.Context, d, ref string, paths []string) (GitChanges, error) {
+		if d != dir {
+			t.Errorf("dir = %s", d)
+		}
+		gotRef, gotPaths = ref, paths
+		return GitChanges{
+			MergeBase: "0123456789abcdef0123",
+			Paths:     []string{"apps/README.md", "apps/api.yaml", "apps/gone.yaml", "apps/new.yaml", "charts/x/vals.yaml"},
+			Base: map[string][]byte{
+				"apps/api.yaml":  []byte(deployWith("2")),
+				"apps/gone.yaml": []byte(strings.ReplaceAll(deployWith("1"), "name: api", "name: old")),
+			},
+		}, nil
+	}
+	out, err := runWith(t, checkDeps(changes), "check", "--config", cfg, "--repo", dir, "--base", "origin/main", "apps", "-o", "json")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if gotRef != "origin/main" || strings.Join(gotPaths, ",") != "apps" {
+		t.Errorf("GitChanges(%q, %v)", gotRef, gotPaths)
+	}
+	var doc schema.Check
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatal(err)
+	}
+	s := doc.Summary
+	if doc.BaseCommit != "0123456789abcdef0123" || s.Added != 1 || s.Changed != 1 || s.Removed != 1 || s.Workloads != 3 {
+		t.Errorf("summary = %+v, base %q", s, doc.BaseCommit)
+	}
+	// api +1 replica (+13.87), worker added (+13.87), old removed (-13.87).
+	if s.MonthlyCostChangeUSD != 13.87 || doc.Result != "pass" {
+		t.Errorf("cost = %v, result %s", s.MonthlyCostChangeUSD, doc.Result)
+	}
+	tbl, _ := runWith(t, checkDeps(changes), "check", "--config", cfg, "--repo", dir, "--base", "origin/main", "apps")
+	if !strings.Contains(tbl, "changes since origin/main (merge base 0123456789ab)") {
+		t.Errorf("table scope:\n%s", tbl)
+	}
+}
+
+func TestCheckUsageErrors(t *testing.T) {
+	dir, cfg := checkRepo(t, "", map[string]string{"api.yaml": deployWith("1")})
+	badCfg := filepath.Join(t.TempDir(), "bad.yaml")
+	writeFile(t, badCfg, "check:\n  failOn: sometimes\n")
+	unknown := filepath.Join(t.TempDir(), "it.yaml")
+	writeFile(t, unknown, "check:\n  pricing:\n    instanceType: z9.huge\n")
+	tests := []struct {
+		name string
+		deps Deps
+		args []string
+		want string
+	}{
+		{"bad output", checkDeps(nil), []string{"-o", "xml"}, "--output must be"},
+		{"bad fail-on", checkDeps(nil), []string{"--fail-on", "maybe"}, "--fail-on must be"},
+		{"both baselines", checkDeps(nil), []string{"--base", "main", "--before", "x"}, "not both"},
+		{"unknown flag", checkDeps(nil), []string{"--nope"}, "unknown flag"},
+		{"bad config", checkDeps(nil), []string{"--config", badCfg}, "check.failOn"},
+		{"unknown instance type fails closed", checkDeps(nil), []string{"--config", unknown}, `"z9.huge" is not in the embedded price tables`},
+		{"no git support", checkDeps(nil), []string{"--base", "main"}, "needs git support"},
+		{"git error", checkDeps(func(context.Context, string, string, []string) (GitChanges, error) {
+			return GitChanges{}, errors.New("no merge base")
+		}), []string{"--base", "main"}, "no merge base"},
+		{"missing path", checkDeps(nil), []string{"nope"}, "read manifests"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			args := append([]string{"check", "--repo", dir}, tt.args...)
+			if !strings.Contains(strings.Join(tt.args, " "), "--config") {
+				args = append(args, "--config", cfg)
+			}
+			out, err := runWith(t, tt.deps, args...)
+			if exitCode(err) != ExitUsage || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err = %v (code %d), want code 2 and %q\n%s", err, exitCode(err), tt.want, out)
+			}
+		})
+	}
+}
+
+func TestCheckRates(t *testing.T) {
+	inst := func(t string) (float64, float64, bool) { return 0.02, 0.003, t == "m5.large" }
+	tests := []struct {
+		name    string
+		p       config.CheckPricing
+		inst    InstanceRatesFunc
+		cpu     float64
+		source  string
+		wantErr string
+	}{
+		{"config rates win", config.CheckPricing{CPUCoreHour: 0.04, MemGiBHour: 0.005}, inst, 0.04, "static rates from .trikor.yaml", ""},
+		{"known instance type", config.CheckPricing{InstanceType: "m5.large"}, inst, 0.02, "embedded on-demand list price for m5.large", ""},
+		{"default family", config.CheckPricing{}, inst, 0.02, "GCP default family", ""},
+		{"unknown instance type", config.CheckPricing{InstanceType: "x"}, inst, 0, "", "not in the embedded price tables"},
+		{"no tables", config.CheckPricing{}, nil, 0, "", "no embedded price tables"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r, source, err := checkRates(tt.p, tt.inst)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || r.CPUCoreHour != tt.cpu || !strings.Contains(source, tt.source) {
+				t.Errorf("rates = %+v, %q, %v", r, source, err)
+			}
+		})
+	}
+}
+
+func TestGitHubEscaping(t *testing.T) {
+	if got := ghData("50% off\nnext"); got != "50%25 off%0Anext" {
+		t.Errorf("ghData = %q", got)
+	}
+	if got := ghProp("a:b,c"); got != "a%3Ab%2Cc" {
+		t.Errorf("ghProp = %q", got)
+	}
+}

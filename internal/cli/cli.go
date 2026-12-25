@@ -25,6 +25,9 @@ type Deps struct {
 	// PricingSource describes where Rates gets prices, for the assumptions in outputs and PRs.
 	PricingSource string
 	PR            PRDeps
+	// For `trikor check` (no cluster): embedded prices per instance type, and read-only git.
+	InstanceRates InstanceRatesFunc
+	GitChanges    GitChangesFunc
 }
 
 // NewRootCommand builds the command tree. out receives all normal output.
@@ -40,7 +43,7 @@ func NewRootCommand(info BuildInfo, deps Deps, out io.Writer) *cobra.Command {
 	root.SetErr(out)
 	root.PersistentFlags().String("config", config.DefaultFile, "path to config file")
 
-	root.AddCommand(newVersionCommand(info), newConfigCommand(), newScanCommand(deps), newRecommendCommand(deps), newPRCommand(deps), newReportCommand(deps), newMCPCommand(info, deps))
+	root.AddCommand(newVersionCommand(info), newConfigCommand(), newScanCommand(deps), newRecommendCommand(deps), newPRCommand(deps), newReportCommand(deps), newMCPCommand(info, deps), newCheckCommand(deps))
 	return root
 }
 

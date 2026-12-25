@@ -175,3 +175,33 @@ func TestSharedBaseOutsideScope(t *testing.T) {
 		t.Errorf("err = %v, want shared-base refusal naming apps/prod", err)
 	}
 }
+
+func TestManifestPredicates(t *testing.T) {
+	for name, want := range map[string]bool{"a.yaml": true, "a.yml": true, "kustomization.yaml": false, "Kustomization": false, "README.md": false} {
+		if got := IsManifest(name); got != want {
+			t.Errorf("IsManifest(%q) = %v", name, got)
+		}
+	}
+	for rel, want := range map[string]bool{"a.yaml": true, "apps/a.yaml": true, ".github/x.yaml": false, "chart/templates/d.yaml": false, "x/charts/y/v.yaml": false, "./a.yaml": true} {
+		if got := InManifestDir(rel); got != want {
+			t.Errorf("InManifestDir(%q) = %v", rel, got)
+		}
+	}
+	dir := t.TempDir()
+	for _, p := range []string{"a.yaml", "kustomization.yaml", ".hidden/b.yaml", "templates/c.yaml", "sub/d.yml", "e.txt"} {
+		full := filepath.Join(dir, p)
+		_ = os.MkdirAll(filepath.Dir(full), 0o755)
+		_ = os.WriteFile(full, []byte("x: 1\n"), 0o644)
+	}
+	var got []string
+	if err := Walk(dir, func(p string) error {
+		rel, _ := filepath.Rel(dir, p)
+		got = append(got, filepath.ToSlash(rel))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got, ",") != "a.yaml,sub/d.yml" {
+		t.Errorf("Walk = %v", got)
+	}
+}
