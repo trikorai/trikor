@@ -43,6 +43,11 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # Same version string and build date as the GoReleaser binaries ("0.1.0", not "v0.1.0").
+      - id: build
+        run: |
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
       - id: meta
         uses: docker/metadata-action@v5
         with:
@@ -60,8 +65,9 @@ jobs:
           provenance: true
           sbom: true
           build-args: |
-            VERSION=${{ github.ref_name }}
+            VERSION=${{ steps.build.outputs.version }}
             COMMIT=${{ github.sha }}
+            DATE=${{ steps.build.outputs.date }}
 
   # Helm chart as an OCI artifact: helm install trikor oci://ghcr.io/trikorai/charts/trikor
   chart:
