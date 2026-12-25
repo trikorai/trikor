@@ -210,6 +210,12 @@ func recommendation(r domain.Recommendation) Recommendation {
 	return out
 }
 
+// ResourcesOf reshapes domain resources (millicores, bytes; 0 = unset).
+func ResourcesOf(r domain.Resources) Resources { return resources(r) }
+
+// UsageOf reshapes observed usage.
+func UsageOf(u domain.UsageStats) Usage { return usage(u) }
+
 func resources(r domain.Resources) Resources {
 	return Resources{r.CPURequestMilli, r.CPULimitMilli, r.MemRequestBytes, r.MemLimitBytes}
 }

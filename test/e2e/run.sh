@@ -67,7 +67,7 @@ ok "report -o html|md|json"
 
 echo "pr (dry run)"
 head=$(git -C "$REPO" rev-parse HEAD)
-lab pr --repo "$REPO" --confidence low --min-saving 0 > "$OUT/pr.txt" 2>&1 || fail "pr dry run (exit status)"
+lab pr --repo "$REPO" --confidence low --min-saving 0 --body-dir "$OUT/bodies" > "$OUT/pr.txt" 2>&1 || fail "pr dry run (exit status)"
 grep -q ' 0 failed' "$OUT/pr.txt" || fail "pr: a file group failed"
 grep -q 'dry run: nothing pushed' "$OUT/pr.txt" || fail "pr: not a dry run"
 grep -q '^+ *\(cpu\|memory\): ' "$OUT/pr.txt" || fail "pr: no resource change in the diff"
@@ -77,6 +77,45 @@ fi
 [ "$(git -C "$REPO" rev-parse HEAD)" = "$head" ] || fail "pr: the lab repo HEAD moved"
 [ -z "$(git -C "$REPO" status --porcelain)" ] || fail "pr: the lab repo has local changes"
 ok "pr: located, patched, validated; diff touches only resources; lab repo untouched"
+
+echo "verify (post-merge, read-only)"
+# The dry-run PR body carries the baseline. Backdate it (it was recorded seconds ago), then:
+# nothing is merged, so every workload is not-deployed (exit 3). A second baseline claims the
+# live values as the PR's expected values: everything is deployed, and no regression may appear.
+python3 - "$OUT" <<'EOF4' || fail "verify: no baseline in the PR body"
+import datetime, glob, json, sys
+out = sys.argv[1]
+src = open(glob.glob(out + "/bodies/*.md")[0]).read()
+start = src.index("<!-- trikor.baseline/v1\n") + len("<!-- trikor.baseline/v1\n")
+b = json.loads(src[start:src.index("\n-->", start)])
+t = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=2)
+b["recorded_at"] = t.strftime("%Y-%m-%dT%H:%M:%SZ")
+json.dump(b, open(out + "/baseline-pending.json", "w"))
+for w in b["workloads"]:
+    for c in w["containers"]:
+        c["expected"] = dict(c["before"])
+        c["before"] = {k: v * 2 for k, v in c["before"].items()}
+json.dump(b, open(out + "/baseline-live.json", "w"))
+EOF4
+set +e
+"$G" verify --context kind-gitsize --kubeconfig "$KC" --prometheus "$PROM" --window "$WINDOW" --baseline "$OUT/baseline-pending.json" -o json > "$OUT/verify-pending.json" 2>/dev/null
+pending=$?
+"$G" verify --context kind-gitsize --kubeconfig "$KC" --prometheus "$PROM" --window "$WINDOW" --baseline "$OUT/baseline-live.json" -o json > "$OUT/verify-live.json" 2>/dev/null
+live=$?
+set -e
+[ "$pending" -eq 3 ] || fail "verify: an undeployed PR must exit 3, got $pending"
+[ "$live" -eq 0 ] || [ "$live" -eq 3 ] || fail "verify: a deployed, healthy change must exit 0 (or 3 on a data gap), got $live"
+python3 - "$OUT/verify-pending.json" "$OUT/verify-live.json" <<'EOF4' || fail "verify -o json contract"
+import json, sys
+p, l = (json.load(open(f)) for f in sys.argv[1:])
+for d in (p, l):
+    assert d["schema"] == "trikor.verification/v1"
+    assert d["verified_billing"]["available"] is False and d["requested_resources"]["kind"] == "estimate"
+assert all(w["status"] == "not-deployed" for w in p["workloads"]) and p["requested_resources"]["live_cpu_change_millicores"] == 0
+assert l["counts"]["regressed"] == 0 and all(w["status"] in ("verified", "insufficient-data") for w in l["workloads"]), l["counts"]
+assert l["requested_resources"]["live_cpu_change_millicores"] == l["requested_resources"]["expected_cpu_change_millicores"] < 0
+EOF4
+ok "verify: baseline read from the PR body; undeployed exits 3; deployed and healthy, live change = expected"
 
 echo "check (CI guardrail, no cluster)"
 "$G" check --repo "$REPO" boutique -o json > "$OUT/check-snapshot.json" || fail "check: snapshot of the lab manifests should pass"

@@ -43,7 +43,7 @@ func NewRootCommand(info BuildInfo, deps Deps, out io.Writer) *cobra.Command {
 	root.SetErr(out)
 	root.PersistentFlags().String("config", config.DefaultFile, "path to config file")
 
-	root.AddCommand(newVersionCommand(info), newConfigCommand(), newScanCommand(deps), newRecommendCommand(deps), newPRCommand(deps), newReportCommand(deps), newMCPCommand(info, deps), newCheckCommand(deps))
+	root.AddCommand(newVersionCommand(info), newConfigCommand(), newScanCommand(deps), newRecommendCommand(deps), newPRCommand(deps), newReportCommand(deps), newMCPCommand(info, deps), newCheckCommand(deps), newVerifyCommand(deps))
 	return root
 }
 

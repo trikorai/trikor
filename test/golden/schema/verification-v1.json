@@ -1,0 +1,136 @@
+{
+  "schema": "trikor.verification/v1",
+  "result": "regressed",
+  "baseline_id": "abc123",
+  "recorded_at": "2026-12-18T12:00:00Z",
+  "checked_at": "2026-12-20T12:00:00Z",
+  "window": "24h0m0s",
+  "window_notes": [
+    "window clamped to 24h0m0s (time since the baseline was recorded)"
+  ],
+  "thresholds": {
+    "min_coverage": 0.8,
+    "throttle_threshold": 0.05,
+    "memory_near_limit_ratio": 0.9
+  },
+  "requested_resources": {
+    "expected_cpu_change_millicores": -1000,
+    "expected_memory_change_bytes": -1073741824,
+    "live_cpu_change_millicores": -1000,
+    "live_memory_change_bytes": -1073741824,
+    "estimated_monthly_saving_usd": 24.82,
+    "recorded_monthly_saving_usd": 25.55,
+    "kind": "estimate",
+    "basis": "(before − live requests) × live replicas × 730 h/month × today's unit price; not usage and not your bill"
+  },
+  "reclaimable_infrastructure": {
+    "available": false,
+    "reason": "no billing or node-consolidation data: lower requests free capacity, and the bill changes only when nodes are removed"
+  },
+  "verified_billing": {
+    "available": false,
+    "reason": "no billing data"
+  },
+  "counts": {
+    "verified": 0,
+    "regressed": 1,
+    "not_deployed": 0,
+    "drifted": 0,
+    "missing": 0,
+    "insufficient_data": 0
+  },
+  "workloads": [
+    {
+      "workload": {
+        "cluster": "kind-gitsize",
+        "namespace": "shop",
+        "kind": "Deployment",
+        "name": "api"
+      },
+      "status": "regressed",
+      "reason": "the change is live and at least one container regressed",
+      "replicas": 2,
+      "findings": [
+        {
+          "rule": "oom-kill",
+          "severity": "error",
+          "container": "app",
+          "message": "1 restart(s) in the window ended OOMKilled (memory request 1024Mi → 512Mi, limit 1024Mi → 512Mi; peak 512Mi)"
+        },
+        {
+          "rule": "memory-near-limit",
+          "severity": "warn",
+          "container": "app",
+          "message": "memory peak 512Mi is 100% of the limit 512Mi"
+        }
+      ],
+      "containers": [
+        {
+          "name": "app",
+          "before": {
+            "cpu_request_millicores": 1000,
+            "cpu_limit_millicores": 0,
+            "memory_request_bytes": 1073741824,
+            "memory_limit_bytes": 1073741824
+          },
+          "expected": {
+            "cpu_request_millicores": 500,
+            "cpu_limit_millicores": 0,
+            "memory_request_bytes": 536870912,
+            "memory_limit_bytes": 536870912
+          },
+          "live": {
+            "cpu_request_millicores": 500,
+            "cpu_limit_millicores": 0,
+            "memory_request_bytes": 536870912,
+            "memory_limit_bytes": 536870912
+          },
+          "usage_before": {
+            "window_seconds": 1209600,
+            "data_coverage": 1,
+            "cpu_p50_millicores": 0,
+            "cpu_p95_millicores": 300,
+            "cpu_p99_millicores": 0,
+            "cpu_max_millicores": 0,
+            "memory_p50_bytes": 0,
+            "memory_p95_bytes": 0,
+            "memory_p99_bytes": 0,
+            "memory_max_bytes": 314572800,
+            "oom_restarts": 0,
+            "restarts": 1,
+            "cpu_throttled_fraction": 0.01
+          },
+          "usage_after": {
+            "window_seconds": 86400,
+            "data_coverage": 1,
+            "cpu_p50_millicores": 0,
+            "cpu_p95_millicores": 320,
+            "cpu_p99_millicores": 0,
+            "cpu_max_millicores": 0,
+            "memory_p50_bytes": 0,
+            "memory_p95_bytes": 0,
+            "memory_p99_bytes": 0,
+            "memory_max_bytes": 536870912,
+            "oom_restarts": 1,
+            "restarts": 1,
+            "cpu_throttled_fraction": 0.01
+          }
+        }
+      ],
+      "rollback": {
+        "advice": "Revert the PR that made this change (your GitOps tool resyncs the previous values), or run `trikor verify --rollback --repo <gitops repo>` for a validated rollback PR. trikor never changes the cluster.",
+        "containers": [
+          {
+            "name": "app",
+            "restore": {
+              "cpu_request_millicores": 1000,
+              "cpu_limit_millicores": 0,
+              "memory_request_bytes": 1073741824,
+              "memory_limit_bytes": 1073741824
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

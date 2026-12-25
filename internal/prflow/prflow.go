@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/trikorai/trikor/internal/domain"
 	"github.com/trikorai/trikor/internal/schema"
@@ -57,7 +58,13 @@ type Group struct {
 	Loc  domain.SourceLocation // shared file/format/strategy
 	Recs []domain.Recommendation
 	Locs []domain.SourceLocation // per-recommendation location (Helm YAML paths differ per workload)
+	// Purpose is "" for rightsizing or PurposeRollback for a PR restoring values from before a
+	// trikor PR (`trikor verify --rollback`). It changes the title, branch and id.
+	Purpose string
 }
+
+// PurposeRollback marks a group that restores the values a regressed trikor PR replaced.
+const PurposeRollback = "rollback"
 
 // Skip is a workload that will not get a PR, with the reason.
 type Skip struct {
@@ -112,6 +119,7 @@ type Result struct {
 	Branch string
 	Title  string
 	Diff   string // dry-run only
+	Body   string // the PR body (also in a dry run), ending with the baseline marker
 	PRURL  string // when a PR was opened/updated
 	Err    error
 }
@@ -126,6 +134,8 @@ type Runner struct {
 	Explain   Explainer // optional; nil keeps the deterministic Body
 	// Assumptions behind the estimates (prices, policy), stated in every PR body.
 	Assumptions schema.Assumptions
+	// Now stamps the baseline; nil = time.Now.
+	Now func() time.Time
 }
 
 // Run processes each group on its own branch; a failing group is reported and reset.
@@ -159,15 +169,20 @@ func (r Runner) runGroup(ctx context.Context, g Group) Result {
 			return res
 		}
 	}
-	if r.Open == nil {
-		res.Diff, res.Err = r.Repo.Diff(ctx)
-		return res
-	}
 	body := Body(g, id, r.Assumptions)
-	if r.Explain != nil {
+	if r.Explain != nil && r.Open != nil {
 		if b, err := r.Explain.PRBody(ctx, g.Recs, body); err == nil && strings.TrimSpace(b) != "" {
 			body = ensureMarker(b, id)
 		}
+	}
+	// The baseline goes last, after any rewrite, so `trikor verify` can always read it back.
+	if body, res.Err = withBaseline(body, g, id, r.now()); res.Err != nil {
+		return res
+	}
+	res.Body = body
+	if r.Open == nil {
+		res.Diff, res.Err = r.Repo.Diff(ctx)
+		return res
 	}
 	if err := r.Repo.Commit(ctx, res.Title); err != nil {
 		res.Err = err
@@ -179,6 +194,22 @@ func (r Runner) runGroup(ctx context.Context, g Group) Result {
 	}
 	res.PRURL, res.Err = r.Open(ctx, res.Branch, r.Base, res.Title, body, Marker(id), Labels(g))
 	return res
+}
+
+func (r Runner) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
+}
+
+// withBaseline appends the trikor.baseline/v1 marker: what the PR changes and the evidence.
+func withBaseline(body string, g Group, id string, now time.Time) (string, error) {
+	m, err := schema.BaselineMarker(schema.NewBaseline(id, g.Recs, now))
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimRight(body, "\n") + "\n\n" + m + "\n", nil
 }
 
 func (r Runner) applyOne(ctx context.Context, p Patcher, loc domain.SourceLocation, rec domain.Recommendation) error {
@@ -218,7 +249,11 @@ func GroupID(g Group) string {
 		refs = append(refs, r.Workload.String())
 	}
 	slices.Sort(refs)
-	sum := sha256.Sum256([]byte(g.Loc.FilePath + "\n" + strings.Join(refs, "\n")))
+	key := g.Loc.FilePath + "\n" + strings.Join(refs, "\n")
+	if g.Purpose != "" {
+		key = g.Purpose + "\n" + key // a rollback never reuses the original PR's id or branch
+	}
+	sum := sha256.Sum256([]byte(key))
 	return hex.EncodeToString(sum[:])[:12]
 }
 
@@ -246,6 +281,9 @@ func BranchName(g Group, id string) string {
 	if len(slug) > 50 {
 		slug = strings.TrimRight(slug[:50], "-")
 	}
+	if g.Purpose != "" {
+		slug = g.Purpose + "-" + slug
+	}
 	return "trikor/" + slug + "-" + id[:6]
 }
 
@@ -256,6 +294,9 @@ func Labels(g Group) []string {
 		if r.Confidence == domain.Low || (r.Confidence == domain.Medium && conf == domain.High) {
 			conf = r.Confidence
 		}
+	}
+	if g.Purpose == PurposeRollback {
+		return []string{"trikor", "rollback"}
 	}
 	return []string{"trikor", "cost-optimization", "confidence:" + string(conf)}
 }

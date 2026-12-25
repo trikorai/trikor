@@ -120,6 +120,26 @@ check:
 Outputs: `-o table|json|md|github`. GitLab CI and every rule are covered in
 [docs/architecture.md](docs/architecture.md) §8.2. Costs are estimates of requested resources, not your bill.
 
+## Check a merged PR: `trikor verify`
+
+Every trikor PR body ends with a hidden baseline: the values before, the values it expected, and the
+usage evidence. After the merge, `trikor verify` reads that body and the live cluster (read-only). It
+tells you whether the change is deployed, the requested-resource change that is actually live, and
+whether anything regressed: OOM kills, CPU throttling, or more restarts.
+
+```bash
+gh pr view 42 --json body -q .body > pr.md
+./bin/trikor verify --baseline pr.md --context kind-gitsize --prometheus http://localhost:9090 --window 24h
+# A regression? Prepare a validated rollback PR (dry run; add --create-pr to open it)
+./bin/trikor verify --baseline pr.md --context kind-gitsize --prometheus http://localhost:9090 \
+  --rollback --repo /path/to/gitops
+```
+
+Exit codes: `0` verified, `1` regressed, `2` could not run, `3` inconclusive (not deployed yet, drifted,
+or not enough data). The cost of the live change is an estimate of requested resources at today's
+prices. Real infrastructure savings stay "unavailable" without billing data. trikor never changes
+the cluster: a rollback is a PR. Details: [docs/architecture.md](docs/architecture.md) §10.1.
+
 ## Use it from Claude Code or Cursor (MCP)
 
 ```bash
@@ -149,6 +169,7 @@ PR creation through MCP is disabled unless you start the server with `--allow-pr
 - [ ] Idle and underused GPU report (NVIDIA DCGM)
 - [ ] HTML waste-audit report
 - [ ] `check`: CI cost guardrail for manifest changes (no cluster)
+- [ ] `verify`: post-merge regression check from the PR's embedded baseline, with rollback PRs
 - [ ] GitLab support
 - [ ] In-cluster agent with scheduled PRs
 - [ ] GPU rightsizing PRs (time-slicing/MIG, smaller GPU types, scale-to-zero)

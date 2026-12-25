@@ -20,6 +20,10 @@ func totalSavings(g Group) float64 {
 // It never promises a saving: lower requests change the bill only when nodes are removed.
 func Title(g Group) string {
 	s := totalSavings(g)
+	verb := "rightsize"
+	if g.Purpose == PurposeRollback {
+		verb = "roll back rightsizing of"
+	}
 	var what string
 	if len(g.Recs) == 1 {
 		w := g.Recs[0].Workload
@@ -29,11 +33,11 @@ func Title(g Group) string {
 	}
 	switch {
 	case s > 0:
-		return fmt.Sprintf("trikor: rightsize %s — requested-resource cost change ~%s/mo", what, usd(-s))
+		return fmt.Sprintf("trikor: %s %s — requested-resource cost change ~%s/mo", verb, what, usd(-s))
 	case s < 0:
-		return fmt.Sprintf("trikor: rightsize %s — reliability fix (requested-resource cost change ~%s/mo)", what, usd(-s))
+		return fmt.Sprintf("trikor: %s %s — reliability fix (requested-resource cost change ~%s/mo)", verb, what, usd(-s))
 	default:
-		return fmt.Sprintf("trikor: rightsize %s — reliability fix", what)
+		return fmt.Sprintf("trikor: %s %s — reliability fix", verb, what)
 	}
 }
 
@@ -59,7 +63,11 @@ func Body(g Group, id string, a schema.Assumptions) string {
 		cpuChange += r.CPURequestChangeMilli
 		memChange += r.MemRequestChangeBytes
 	}
-	fmt.Fprintf(&b, "## Summary\n\ntrikor proposes new resource values for **%d workload(s)** in `%s`.\n\n", len(g.Recs), g.Loc.FilePath)
+	if g.Purpose == PurposeRollback {
+		fmt.Fprintf(&b, "## Summary\n\ntrikor proposes to **restore the values from before an earlier trikor PR** for **%d workload(s)** in `%s`: `trikor verify` saw a regression after it was deployed (see Why).\n\n", len(g.Recs), g.Loc.FilePath)
+	} else {
+		fmt.Fprintf(&b, "## Summary\n\ntrikor proposes new resource values for **%d workload(s)** in `%s`.\n\n", len(g.Recs), g.Loc.FilePath)
+	}
 	b.WriteString("| | |\n|---|---|\n")
 	fmt.Fprintf(&b, "| Requested-resource change | **%+.2f CPU cores, %+.2f GiB memory** (requests × expected replicas; limits not counted) |\n",
 		float64(cpuChange)/1000, float64(memChange)/(1<<30))

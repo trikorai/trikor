@@ -335,3 +335,56 @@ func TestRunRefusesPathOutsideRepo(t *testing.T) {
 		})
 	}
 }
+
+// Every PR body ends with the baseline `trikor verify` reads back, in a dry run too, and an
+// explainer rewrite cannot drop it.
+func TestBodyCarriesBaseline(t *testing.T) {
+	at := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
+	g := group(rec("checkout", 24.8, domain.High))
+	var created string
+	open := func(_ context.Context, _, _, _, body, _ string, _ []string) (string, error) {
+		created = body
+		return "u", nil
+	}
+	for _, r := range []Runner{
+		{Repo: &fakeRepo{}, Base: "main", Patchers: []Patcher{&fakePatcher{}}, Validator: fakeValidator{}, Now: func() time.Time { return at }},
+		{Repo: &fakeRepo{}, Base: "main", Patchers: []Patcher{&fakePatcher{}}, Validator: fakeValidator{}, Now: func() time.Time { return at }, Open: open, Explain: fakeExplain{body: "LLM rewrite"}},
+	} {
+		res := r.Run(context.Background(), []Group{g})[0]
+		if res.Err != nil {
+			t.Fatal(res.Err)
+		}
+		if r.Open != nil && created != res.Body {
+			t.Errorf("opened body differs from Result.Body")
+		}
+		b, err := schema.ParseBaseline([]byte(res.Body))
+		if err != nil {
+			t.Fatalf("body has no baseline: %v\n%s", err, res.Body)
+		}
+		c := b.Workloads[0].Containers[0]
+		if b.ID != GroupID(g) || b.RecordedAt != "2026-12-18T09:00:00Z" || c.Before.CPURequestMillicores != 1000 || c.Expected.CPURequestMillicores != 500 {
+			t.Errorf("baseline = %+v", b)
+		}
+	}
+}
+
+func TestRollbackGroup(t *testing.T) {
+	g := group(rec("checkout", -24.8, domain.High))
+	rb := g
+	rb.Purpose = PurposeRollback
+	if GroupID(rb) == GroupID(g) {
+		t.Error("a rollback must not reuse the original PR's id (it would update the merged PR's branch)")
+	}
+	if got := BranchName(rb, GroupID(rb)); !strings.HasPrefix(got, "trikor/rollback-shop-checkout-") {
+		t.Errorf("branch = %s", got)
+	}
+	if got := Title(rb); got != "trikor: roll back rightsizing of checkout (shop) — reliability fix (requested-resource cost change ~+$25/mo)" {
+		t.Errorf("title = %q", got)
+	}
+	if got := strings.Join(Labels(rb), ","); got != "trikor,rollback" {
+		t.Errorf("labels = %s", got)
+	}
+	if body := Body(rb, "x", schema.Assumptions{}); !strings.Contains(body, "restore the values from before an earlier trikor PR") {
+		t.Errorf("body summary:\n%s", body)
+	}
+}

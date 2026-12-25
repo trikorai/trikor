@@ -20,7 +20,8 @@ once you have what you need. Don't read everything up front, because it wastes t
 | `internal/collector/kube` | read-only workloads/HPAs/nodes; `CheckContext` allowlist (only `kind-gitsize`) |
 | `internal/collector/prom` | stdlib Prometheus client + CPU/mem queries + optional DCGM GPU (`AttachGPU`) |
 | `internal/pricing` | embedded gcp/aws/azure tables, Catalog blend, spot discount, `GPUIdleMonthly` (report-only) |
-| `internal/schema` | versioned machine output (`-o json-v1`, `trikor.recommendations/v1`; `trikor.check/v1`) + `Assumptions` (pricing, policy); reshapes recommender numbers only |
+| `internal/schema` | versioned machine output (`-o json-v1`, `trikor.recommendations/v1`; `trikor.check/v1`, `trikor.baseline/v1`, `trikor.verification/v1`) + `Assumptions` (pricing, policy); reshapes recommender numbers only |
+| `internal/verify` | `trikor verify`: PR baseline (`trikor.baseline/v1`) vs live cluster; statuses, regression rules, rollback suggestion; pure |
 | `internal/guard` | `trikor check`: CI guardrail on manifest changes (no cluster); costs via `recommender.MonthlyRequestCost` only |
 | `internal/quantity` | `Parse`: bounded `resource.ParseQuantity` for values read from repo files (huge exponents hang the original) |
 | `internal/recommender` | **all numbers**: `Recommend` (§8 rules), `IdleMonthlyCost` |

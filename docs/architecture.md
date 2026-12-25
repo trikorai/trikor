@@ -70,7 +70,7 @@ trikor/
 │   └── trikor/
 │       └── main.go                 # cobra root; wires dependencies
 ├── internal/
-│   ├── cli/                        # cobra commands: scan, recommend, pr, report, check, mcp, version
+│   ├── cli/                        # cobra commands: scan, recommend, pr, report, check, verify, mcp, version
 │   ├── config/                     # .trikor.yaml loading, defaults, validation
 │   ├── domain/                     # core types (Workload, Usage, Recommendation...) — no deps
 │   ├── collector/
@@ -79,7 +79,8 @@ trikor/
 │   ├── pricing/                    # node instance type → $/core-h, $/GB-h (embedded tables + API)
 │   ├── recommender/                # deterministic algorithm + guards + confidence score
 │   ├── guard/                      # `trikor check`: manifest diff + CI rules (no cluster)
-│   ├── schema/                     # versioned JSON documents (recommendations/v1, check/v1)
+│   ├── verify/                     # `trikor verify`: PR baseline vs live cluster (pure)
+│   ├── schema/                     # versioned JSON (recommendations/v1, check/v1, baseline/v1, verification/v1)
 │   ├── locator/
 │   │   ├── argocd/                 # Application CR → repo/path/valueFiles
 │   │   ├── flux/                   # Kustomization / HelmRelease → repo/path
@@ -621,9 +622,67 @@ Charts name resource keys differently (`resources`, `api.resources`, `deployment
     unpriced instance types, and the cost basis (requests × replicas × 730 h × unit price).
   - Risk & rollback: "Revert this PR; ArgoCD will resync."
   - How the file was found (`Strategy`).
-- Labels: `trikor`, `cost-optimization`, confidence label.
+  - Last: the hidden **baseline** `<!-- trikor.baseline/v1 {json} -->`: per container the values
+    before and the expected values, plus the usage evidence. It is appended after any LLM
+    rewrite, so it is always there, and it is read back by `trikor verify` (§10.1). The JSON is
+    HTML-escaped and can't close the comment early. `pr --body-dir DIR` saves each body,
+    in a dry run too.
+- Labels: `trikor`, `cost-optimization`, confidence label (rollback PRs: `trikor`, `rollback`).
 - Token: GitHub fine-grained PAT or GitHub App (later) with `contents:write`, `pull_requests:write`
   on selected repos only.
+
+### 10.1 After the merge: `trikor verify` (`verify`)
+
+`verify` checks a PR's claim against the live cluster. It reads the cluster and Prometheus only,
+and it is stateless: the claim is the PR body's baseline (`--baseline pr.md`, `-`, or bare JSON;
+e.g. `gh pr view 42 --json body -q .body`).
+
+- **Refusals (exit 2).**
+  - A body without the marker, or with several markers.
+  - A baseline from another cluster than `--context`. The context allowlist still applies.
+  - A baseline recorded less than a minute ago.
+- **Window.** `--window` (default **24h**, not the config's pre-change window), cut to the time
+  since the baseline was recorded. trikor can't see when the change synced, so the report says
+  to keep the window inside the time since the rollout.
+- **Statuses**, one per workload:
+
+| status | when |
+|---|---|
+| `verified` | live requests/limits = the PR's expected values, coverage ≥ the profile's `minCoverage`, no regression |
+| `regressed` | live = expected and an error rule fired (counts even with low coverage: an OOM kill is a fact) |
+| `not-deployed` | live = the values before (not merged or not synced) |
+| `drifted` | live matches neither (edited since, or partly rolled out); nothing is judged |
+| `missing` | the workload is not in the cluster |
+| `insufficient-data` | deployed, no regression, but coverage below `minCoverage` (fail closed: not a pass) |
+
+- **Rules** (errors are regressions, warnings are risks):
+
+| rule | severity | fires when |
+|---|---|---|
+| `oom-kill` | error | any restart in the window ended OOMKilled |
+| `cpu-throttling` | error | throttled fraction > the profile's `throttleThreshold` and higher than before |
+| `restarts` | warn | non-OOM restarts per day > 2× the rate before |
+| `memory-above-request` | warn | memory peak > the new memory request |
+| `memory-near-limit` | warn | memory peak ≥ 90% of the new memory limit |
+| `cpu-above-request` | warn | CPU p95 > the new CPU request |
+
+- **Honest math.** `requested_resources` holds the expected and the live request change, both
+  at the **live** replica count (HPA replica changes aren't the PR's doing). It also holds the
+  estimated monthly saving of the live change (`recommender.MonthlyRequestCost` at today's node
+  prices, `kind: estimate`) next to the PR's recorded estimate. `reclaimable_infrastructure` and
+  `verified_billing` stay `available: false` (no billing data).
+- **Rollback.**
+  - A regressed workload gets a suggested rollback: revert the PR, or restore the listed before
+    values.
+  - `--rollback --repo R` prepares a rollback PR through the normal locate → patch → validate
+    flow, as a dry run unless `--create-pr`.
+  - The rollback group has its own id and a `trikor/rollback-…` branch, so it never touches the
+    merged PR's branch. Its title is "roll back rightsizing of …".
+  - The values come from the baseline. trikor never changes the cluster.
+- **Output.** `-o table|md|json`; the JSON is `trikor.verification/v1`, golden
+  `test/golden/schema/verification-v1.json`.
+- **Exit codes.** 0 verified, 1 regressed, 2 could not run, 3 inconclusive (not deployed,
+  drifted, missing, insufficient data).
 
 ---
 
@@ -663,6 +722,8 @@ trikor pr          --repo github.com/org/gitops [--create-pr]     # dry-run by d
 trikor report      -o html > report.html                          # shareable waste audit
 trikor check       [--base origin/main | --before base/] [path...] [-o table|json|md|github] [--fail-on error|warn|none]
                                                                   # CI guardrail, no cluster (§8.2); exit 0/1/2
+trikor verify      --baseline pr.md --context X [--window 24h] [-o table|json|md] [--rollback --repo R [--create-pr]]
+                                                                  # after the merge (§10.1); exit 0/1/2/3
 trikor mcp         [--allow-pr]
 trikor version
 ```

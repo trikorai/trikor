@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -38,6 +39,7 @@ type prFlags struct {
 	repo, repoURL, base string
 	createPR            bool
 	redact              bool
+	bodyDir             string
 }
 
 // Token environment variables, one per git.provider; only read with --create-pr.
@@ -74,6 +76,7 @@ github, the default) or $GITLAB_TOKEN (git.provider: gitlab) for --create-pr.`,
 	f.StringVar(&fl.repoURL, "repo-url", "", "canonical repo URL for ArgoCD matching (default: --repo when it is a URL)")
 	f.StringVar(&fl.base, "base", "", "base branch for PRs (default: the repo's default branch)")
 	f.BoolVar(&fl.createPR, "create-pr", false, "push branches and open PRs (default: dry run, print diffs)")
+	f.StringVar(&fl.bodyDir, "body-dir", "", "write each PR body (with its trikor.baseline/v1 marker for `trikor verify`) to this directory")
 	f.BoolVar(&fl.redact, "redact", true, "when explain.enabled, replace namespace/workload names before the LLM call (default: config explain.redact)")
 	f.StringVar(&fl.confidence, "confidence", "medium", "minimum confidence to patch: high|medium|low")
 	f.Float64Var(&fl.minSaving, "min-saving", -1, "minimum monthly saving in USD; -1 uses policy.minMonthlySaving")
@@ -133,7 +136,7 @@ func runPR(cmd *cobra.Command, deps Deps, fl *prFlags) error {
 		repo: fl.repo, repoURL: fl.repoURL, base: fl.base,
 		kubeconfig: fl.kubeconfig, kubeContext: fl.kubeContext,
 		createPR: fl.createPR, provider: provider, token: token, redact: redact,
-		assumptions: assumptions(d, deps.PricingSource, policies.base),
+		assumptions: assumptions(d, deps.PricingSource, policies.base), bodyDir: fl.bodyDir,
 	})
 	if err != nil {
 		return err
@@ -148,6 +151,8 @@ type prRun struct {
 	provider, token                              string // provider = config git.provider
 	redact                                       bool   // resolved: flag, else config
 	assumptions                                  schema.Assumptions
+	purpose                                      string // "" or prflow.PurposeRollback
+	bodyDir                                      string // write each PR body here ("" = don't)
 }
 
 // executePR clones the repo, locates and patches each recommendation, and (with createPR) opens PRs.
@@ -179,6 +184,9 @@ func executePR(ctx context.Context, pd PRDeps, d *clusterData, recs []domain.Rec
 	}
 
 	groups, skips := prflow.Plan(ctx, loc, d.workloads, recs)
+	for i := range groups {
+		groups[i].Purpose = p.purpose
+	}
 	runner := prflow.Runner{Repo: repo, Base: base, Patchers: pd.Patchers, Validator: pd.Validator, Assumptions: p.assumptions}
 	if p.createPR {
 		prURL := remote
@@ -195,7 +203,31 @@ func executePR(ctx context.Context, pd PRDeps, d *clusterData, recs []domain.Rec
 			}
 		}
 	}
-	return runner.Run(ctx, groups), skips, nil
+	results := runner.Run(ctx, groups)
+	if p.bodyDir != "" {
+		if err := writeBodies(p.bodyDir, results); err != nil {
+			return nil, nil, err
+		}
+	}
+	return results, skips, nil
+}
+
+// writeBodies saves each group's PR body (with its baseline) as <dir>/<branch>.md, e.g. to
+// review it in a dry run or to keep it for `trikor verify --baseline`.
+func writeBodies(dir string, results []prflow.Result) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("--body-dir: %w", err)
+	}
+	for _, r := range results {
+		if r.Body == "" {
+			continue
+		}
+		name := strings.ReplaceAll(r.Branch, "/", "-") + ".md"
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(r.Body), 0o644); err != nil {
+			return fmt.Errorf("--body-dir: %w", err)
+		}
+	}
+	return nil
 }
 
 // splitReportOnly separates recommendations that must not get a PR (CronJob/Job, report-only

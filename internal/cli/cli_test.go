@@ -19,6 +19,9 @@ func runWith(t *testing.T, extra Deps, args ...string) (string, error) {
 	var out bytes.Buffer
 	deps := Deps{NewInventory: fakeInventory, NewMetrics: fakeMetrics, Rates: fakeRates, PR: extra.PR,
 		InstanceRates: extra.InstanceRates, GitChanges: extra.GitChanges}
+	if extra.NewMetrics != nil {
+		deps.NewMetrics = extra.NewMetrics
+	}
 	cmd := NewRootCommand(BuildInfo{Version: "v0.0.1", Commit: "abc123", Date: "2026-12-01"}, deps, &out)
 	cmd.SetArgs(args)
 	err := cmd.Execute()
