@@ -187,12 +187,16 @@ func TestPRErrors(t *testing.T) {
 	t.Chdir(t.TempDir())
 	t.Setenv(TokenEnv, "")
 	var opened []openCall
+	// git.repo in config stands in for --repo (the Helm chart passes --repo, CLI users may not).
+	withRepo := filepath.Join(t.TempDir(), "trikor.yaml")
+	writeFile(t, withRepo, "git:\n  repo: https://github.com/acme/gitops\n")
 	tests := []struct {
 		name string
 		args []string
 		want string
 	}{
-		{"repo required", []string{"pr", "--context", "kind-gitsize"}, "--repo is required"},
+		{"repo required", []string{"pr", "--context", "kind-gitsize"}, "--repo is required (or set git.repo"},
+		{"git.repo from config replaces --repo", []string{"pr", "--context", "kind-gitsize", "--config", withRepo}, "needs usage data"},
 		{"token required", []string{"pr", "--context", "kind-gitsize", "--repo", "x", "--create-pr"}, TokenEnv},
 		{"bad confidence", []string{"pr", "--context", "kind-gitsize", "--repo", "x", "--confidence", "x"}, "--confidence"},
 		{"no prometheus", []string{"pr", "--context", "kind-gitsize", "--repo", "x"}, "needs usage data"},

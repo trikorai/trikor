@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -72,7 +73,7 @@ github, the default) or $GITLAB_TOKEN (git.provider: gitlab) for --create-pr.`,
 	}
 	addClusterFlags(cmd, &fl.scanFlags)
 	f := cmd.Flags()
-	f.StringVar(&fl.repo, "repo", "", "GitOps repo: URL or local path (required); never modified in place, a temp clone is used")
+	f.StringVar(&fl.repo, "repo", "", "GitOps repo: URL or local path (default: git.repo from config); never modified in place, a temp clone is used")
 	f.StringVar(&fl.repoURL, "repo-url", "", "canonical repo URL for ArgoCD matching (default: --repo when it is a URL)")
 	f.StringVar(&fl.base, "base", "", "base branch for PRs (default: the repo's default branch)")
 	f.BoolVar(&fl.createPR, "create-pr", false, "push branches and open PRs (default: dry run, print diffs)")
@@ -85,16 +86,17 @@ github, the default) or $GITLAB_TOKEN (git.provider: gitlab) for --create-pr.`,
 
 func runPR(cmd *cobra.Command, deps Deps, fl *prFlags) error {
 	ctx := cmd.Context()
-	if fl.repo == "" {
-		return fmt.Errorf("--repo is required")
+	git, err := gitConfig(cmd)
+	if err != nil {
+		return err
+	}
+	provider := git.Provider
+	if fl.repo = cmp.Or(fl.repo, git.Repo); fl.repo == "" {
+		return fmt.Errorf("--repo is required (or set git.repo in config)")
 	}
 	minConf, ok := confidenceRank[domain.Confidence(fl.confidence)]
 	if !ok {
 		return fmt.Errorf("--confidence must be high|medium|low, got %q", fl.confidence)
-	}
-	provider, err := gitProvider(cmd)
-	if err != nil {
-		return err
 	}
 	token := ""
 	if fl.createPR {
@@ -280,15 +282,21 @@ func printPRResults(out interface{ Write([]byte) (int, error) }, results []prflo
 
 // gitProvider reads git.provider from the --config file (default "github").
 func gitProvider(cmd *cobra.Command) (string, error) {
+	git, err := gitConfig(cmd)
+	return git.Provider, err
+}
+
+// gitConfig loads the config's git section before any cluster call, so flag errors come first.
+func gitConfig(cmd *cobra.Command) (config.Git, error) {
 	path, err := cmd.Flags().GetString("config")
 	if err != nil {
-		return "", fmt.Errorf("read --config flag: %w", err)
+		return config.Git{}, fmt.Errorf("read --config flag: %w", err)
 	}
 	cfg, err := config.LoadFile(path, cmd.Flags().Changed("config"))
 	if err != nil {
-		return "", err
+		return config.Git{}, err
 	}
-	return cfg.Git.Provider, nil
+	return cfg.Git, nil
 }
 
 func prKind(provider string) string {

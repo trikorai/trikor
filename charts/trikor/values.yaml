@@ -75,7 +75,7 @@ prs:
   schedule: "0 9 * * 1" # UTC; Mondays 09:00
   repo: "" # required, e.g. https://github.com/acme/gitops
   # false = dry run (logs the diff, pushes nothing).
-  createPR: true
+  createPR: false # true opens PRs; leave false to review the logged diffs first
   confidence: medium
   # Secret with GITHUB_TOKEN (or GITLAB_TOKEN for git.provider: gitlab); never commit tokens.
   existingSecret: trikor-secrets
