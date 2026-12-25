@@ -34,7 +34,8 @@ type Config struct {
 // Kube holds cluster-access safety settings.
 type Kube struct {
 	// AllowedContexts is the kube-context allowlist. Empty context is always refused.
-	// Default: ["kind-gitsize"]. Widen deliberately for CronJob / non-lab use.
+	// Default: ["kind-gitsize"]. Widen deliberately for non-lab use. The reserved name
+	// "in-cluster" means the pod's own service account (Helm chart / `trikor serve` in a pod).
 	AllowedContexts []string `yaml:"allowedContexts"`
 }
 

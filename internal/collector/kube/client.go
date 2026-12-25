@@ -13,6 +13,13 @@ import (
 // DefaultAllowedContexts is the dev-phase allowlist (CLAUDE.md rule 1).
 var DefaultAllowedContexts = []string{"kind-gitsize"}
 
+// InClusterContext is the reserved context name for the pod's own service account. It works
+// only when listed in the allowlist and passed explicitly, like any other context.
+const InClusterContext = "in-cluster"
+
+// inClusterConfig is a variable so tests can run outside a pod.
+var inClusterConfig = rest.InClusterConfig
+
 // CheckContext refuses an empty context (never fall back to the kubeconfig's
 // current-context) and any context not in allowed.
 func CheckContext(kubeContext string, allowed []string) error {
@@ -31,6 +38,9 @@ func restConfig(kubeconfigPath, kubeContext string, allowed []string) (*rest.Con
 	if err := CheckContext(kubeContext, allowed); err != nil {
 		return nil, err
 	}
+	if kubeContext == InClusterContext {
+		return podConfig(kubeconfigPath)
+	}
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
 	if kubeconfigPath != "" {
 		rules.ExplicitPath = kubeconfigPath
@@ -39,6 +49,20 @@ func restConfig(kubeconfigPath, kubeContext string, allowed []string) (*rest.Con
 	cfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, overrides).ClientConfig()
 	if err != nil {
 		return nil, fmt.Errorf("load kubeconfig context %s: %w", kubeContext, err)
+	}
+	cfg.UserAgent = "trikor (read-only)"
+	return cfg, nil
+}
+
+// podConfig uses the pod's service account. A --kubeconfig alongside it is refused, so it is
+// never unclear which credentials trikor reads with.
+func podConfig(kubeconfigPath string) (*rest.Config, error) {
+	if kubeconfigPath != "" {
+		return nil, fmt.Errorf("context %q uses the pod's service account; drop --kubeconfig %s", InClusterContext, kubeconfigPath)
+	}
+	cfg, err := inClusterConfig()
+	if err != nil {
+		return nil, fmt.Errorf("context %q needs trikor running in a pod: %w", InClusterContext, err)
 	}
 	cfg.UserAgent = "trikor (read-only)"
 	return cfg, nil

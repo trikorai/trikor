@@ -64,7 +64,7 @@ func newScanCommand(deps Deps) *cobra.Command {
 // addClusterFlags registers the flags shared by scan and recommend.
 func addClusterFlags(cmd *cobra.Command, fl *scanFlags) {
 	f := cmd.Flags()
-	f.StringVar(&fl.kubeContext, "context", "", "kube context to use (required; current-context is never used)")
+	f.StringVar(&fl.kubeContext, "context", "", "kube context to use (required; current-context is never used; \"in-cluster\" = the pod's service account, if allowlisted)")
 	f.StringVar(&fl.kubeconfig, "kubeconfig", "", "path to kubeconfig (default: $KUBECONFIG or ~/.kube/config)")
 	f.StringSliceVarP(&fl.namespaces, "namespace", "n", nil, "namespaces to scan (default: all, minus config excludes)")
 	f.StringVarP(&fl.selector, "selector", "l", "", "label selector, e.g. team=payments")
