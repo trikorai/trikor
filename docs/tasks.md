@@ -97,11 +97,11 @@ The living checklist. Agents should update it when they finish a task. § number
 - [x] `deploy/rbac/readonly-clusterrole.yaml`.
 - [ ] Signed releases (cosign) + SBOM in CI — enable when registry/keys exist.
 - [x] Container image: `Dockerfile` (trikor + git + helm v3 + kubectl, pinned and SHA-256-checked, non-root, read-only rootfs OK); release pushes `ghcr.io/trikorai/trikor:<ver>` for amd64/arm64 and the chart to `oci://ghcr.io/trikorai/charts`. CI builds + smoke-tests the image. Tested locally: `serve` in the container against the lab.
-- [ ] HUMAN: after the first release, set the GHCR packages `trikor` and `charts/trikor` to public (they start private).
+- [x] GHCR packages `trikor` and `charts/trikor` are public (org setting "Package creation: Public" had to be enabled first). Repo public since 2026-12-25; private vulnerability reporting on.
 - [ ] Homebrew tap: needs the `trikorai/homebrew-tap` repo + `HOMEBREW_TAP_GITHUB_TOKEN`, then re-enable `brews:` in `.goreleaser.yaml`.
 - [x] In-cluster mode: reserved context `in-cluster` (must be allowlisted and passed explicitly; `--kubeconfig` with it is refused).
 - [x] `trikor serve`: rescan every `--interval`, `/metrics` (stdlib exposition, bounded labels via `recommender.RejectionCategory`), `/healthz`, `/readyz`; keeps the last result on a failed scan. Tested live against the lab (197 series, 12 workloads) natively and in the container.
-- [ ] Install the chart on the kind lab (needs the user's OK: it writes to the lab cluster) and check ServiceMonitor scrape + Grafana dashboard end to end.
+- [x] Chart installed on the kind lab: pod Ready via `in-cluster`, ServiceMonitor scraped (`up{job="trikor"}=1`), 4 alert rules healthy, Grafana sidecar loaded the dashboard (reload 200), all 21 panel queries return data. Also installed anonymously from `oci://ghcr.io/trikorai/charts/trikor:0.1.0` with the published image. Still open: a visual check of the dashboard in the Grafana UI.
 - [ ] Run the `prs` CronJob in a pod against a real GitHub test repo.
 - [ ] Demo video / install docs polish — HUMAN.
 
