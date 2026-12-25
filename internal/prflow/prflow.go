@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/trikorai/trikor/internal/domain"
+	"github.com/trikorai/trikor/internal/schema"
 )
 
 // Locator finds the Git source of a workload (nil, nil = not found).
@@ -123,6 +124,8 @@ type Runner struct {
 	Validator Validator
 	Open      OpenPR
 	Explain   Explainer // optional; nil keeps the deterministic Body
+	// Assumptions behind the estimates (prices, policy), stated in every PR body.
+	Assumptions schema.Assumptions
 }
 
 // Run processes each group on its own branch; a failing group is reported and reset.
@@ -160,7 +163,7 @@ func (r Runner) runGroup(ctx context.Context, g Group) Result {
 		res.Diff, res.Err = r.Repo.Diff(ctx)
 		return res
 	}
-	body := Body(g, id)
+	body := Body(g, id, r.Assumptions)
 	if r.Explain != nil {
 		if b, err := r.Explain.PRBody(ctx, g.Recs, body); err == nil && strings.TrimSpace(b) != "" {
 			body = ensureMarker(b, id)

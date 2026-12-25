@@ -1,16 +1,39 @@
 ## Summary
 
-trikor proposes new resource values for **1 workload(s)** in `apps/shop.yaml`, an estimated **$24.82/month** change in requested-resource cost (positive = saving).
+trikor proposes new resource values for **1 workload(s)** in `apps/shop.yaml`.
 
-| Workload | Container | CPU request | CPU limit | Memory request | Memory limit | p95 CPU | max memory | OOM restarts | Confidence |
-|---|---|---|---|---|---|---|---|---|---|
-| shop/checkout | api | 1000m → **500m** | - | 2048Mi → **1232Mi** | 2048Mi → **1232Mi** | 200m | 1024Mi | 0 | high |
+| | |
+|---|---|
+| Requested-resource change | **-1.00 CPU cores, -1.59 GiB memory** (requests × expected replicas; limits not counted) |
+| Estimated requested-resource cost change | **-$24.82/month** (estimate: see pricing assumptions) |
+| Reclaimable / verified infrastructure savings | unavailable (no billing data) |
+
+Lower requests free cluster capacity; the bill changes only when nodes are removed (by the cluster autoscaler or by you).
+
+## Proposed changes
+
+| Workload | Container | CPU request | CPU limit | Memory request | Memory limit | Confidence |
+|---|---|---|---|---|---|---|
+| shop/checkout | api | 1000m → **500m** | - | 2048Mi → **1232Mi** | 2048Mi → **1232Mi** | medium |
+
+## Observed usage (window 14d)
+
+| Workload | Container | CPU p50 / p95 / p99 / peak | Memory p50 / p99 / peak | CPU throttled | OOM restarts | Coverage | Headroom CPU / memory |
+|---|---|---|---|---|---|---|---|
+| shop/checkout | api | 100m / 200m / 300m / 400m | 800Mi / 950Mi / 1024Mi | 1.0% | 0 | 90% | +15% / +20% |
 
 ## Why
 
-**kind-gitsize/shop/Deployment/checkout** (saving $24.82/month)
+**kind-gitsize/shop/Deployment/checkout** (estimated requested-resource saving $24.82/month, confidence medium)
+- Confidence medium: data coverage 90% (< 95%) for container "api"
 - `api` cpu: p95 200m, +15% headroom → 230m (was 1000m)
 - `api` cpu request: capped at -50% per PR → 500m (target 230m in a later PR)
+
+## Pricing assumptions
+
+- Prices: embedded on-demand list-price tables (GCP, AWS, Azure); spot nodes discounted.
+- Each workload is priced at the capacity-weighted blend of the nodes its pods run on (cluster blend: $0.0218/core-hour, $0.0029/GiB-hour).
+- Cost = requests × replicas × 730 h/month × unit price. It is not usage and not your bill.
 
 ## Risk and rollback
 

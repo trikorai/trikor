@@ -165,6 +165,7 @@ func (b *mcpBackend) CreatePRs(ctx context.Context, req mcpserver.PRRequest) (mc
 		repo: b.fl.repo, repoURL: b.fl.repoURL, base: b.fl.base,
 		kubeconfig: b.fl.kubeconfig, kubeContext: b.fl.kubeContext,
 		createPR: !req.DryRun, provider: provider, token: token, redact: d.cfg.Explain.Redact,
+		assumptions: assumptions(d, b.deps.PricingSource, policyFromConfig(d.cfg.Policy)),
 	})
 	if err != nil {
 		return res, err

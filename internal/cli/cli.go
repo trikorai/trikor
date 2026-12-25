@@ -22,7 +22,9 @@ type Deps struct {
 	NewInventory InventoryFactory
 	NewMetrics   MetricsFactory
 	Rates        RatesFunc
-	PR           PRDeps
+	// PricingSource describes where Rates gets prices, for the assumptions in outputs and PRs.
+	PricingSource string
+	PR            PRDeps
 }
 
 // NewRootCommand builds the command tree. out receives all normal output.

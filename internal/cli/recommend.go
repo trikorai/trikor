@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
@@ -14,6 +15,7 @@ import (
 	"github.com/trikorai/trikor/internal/config"
 	"github.com/trikorai/trikor/internal/domain"
 	"github.com/trikorai/trikor/internal/recommender"
+	"github.com/trikorai/trikor/internal/schema"
 )
 
 type recommendFlags struct {
@@ -36,7 +38,7 @@ func newRecommendCommand(deps Deps) *cobra.Command {
 	}
 	addClusterFlags(cmd, &fl.scanFlags)
 	f := cmd.Flags()
-	f.StringVarP(&fl.output, "output", "o", "table", "output format: table|json|md")
+	f.StringVarP(&fl.output, "output", "o", "table", "output format: table|json|json-v1|md (json-v1: versioned, with assumptions and evidence)")
 	f.StringVar(&fl.confidence, "confidence", "low", "minimum confidence to show: high|medium|low")
 	f.Float64Var(&fl.minSaving, "min-saving", -1, "minimum monthly saving in USD; -1 uses policy.minMonthlySaving")
 	f.BoolVar(&fl.showSkipped, "show-skipped", false, "also list skipped workloads with the reason")
@@ -49,8 +51,8 @@ func runRecommend(cmd *cobra.Command, deps Deps, fl *recommendFlags) error {
 		return fmt.Errorf("--confidence must be high|medium|low, got %q", fl.confidence)
 	}
 	render, ok := renderers[fl.output]
-	if !ok {
-		return fmt.Errorf("--output must be table|json|md, got %q", fl.output)
+	if !ok && fl.output != jsonV1 {
+		return fmt.Errorf("--output must be table|json|json-v1|md, got %q", fl.output)
 	}
 	d, err := gather(cmd, deps, &fl.scanFlags)
 	if err != nil {
@@ -65,7 +67,22 @@ func runRecommend(cmd *cobra.Command, deps Deps, fl *recommendFlags) error {
 		policy.MinMonthlySaving = fl.minSaving
 	}
 	shown, skipped := selectRecs(recommendAll(d, policy), minConf, fl.showSkipped)
+	if fl.output == jsonV1 {
+		all := append(append([]domain.Recommendation{}, shown...), skipped...)
+		return schema.Encode(cmd.OutOrStdout(), schema.NewRecommendations(all, d.window, assumptions(d, deps.PricingSource, policy)))
+	}
 	return render(cmd.OutOrStdout(), shown, skipped)
+}
+
+// jsonV1 is the versioned document (internal/schema); "json" stays the legacy list.
+const jsonV1 = "json-v1"
+
+// rejections joins every reason a workload was skipped.
+func rejections(r domain.Recommendation) string {
+	if len(r.Rejections) > 0 {
+		return strings.Join(r.Rejections, "; ")
+	}
+	return string(r.SkipReason)
 }
 
 // selectRecs splits recs into shown (not skipped, at least minConf, biggest saving first)
@@ -142,14 +159,14 @@ func renderTable(out io.Writer, shown, skipped []domain.Recommendation) error {
 		}
 	}
 	_ = tw.Flush()
-	_, _ = fmt.Fprintf(&buf, "\n%d recommendation(s), total saving $%.2f/month\n", len(shown), totalSavings(shown))
+	_, _ = fmt.Fprintf(&buf, "\n%d recommendation(s), estimated requested-resource saving $%.2f/month (not a billing figure)\n", len(shown), totalSavings(shown))
 	writeSkipped(&buf, skipped)
 	return writeOut(out, buf.Bytes())
 }
 
 func renderMarkdown(out io.Writer, shown, skipped []domain.Recommendation) error {
 	var buf bytes.Buffer
-	_, _ = fmt.Fprintf(&buf, "# trikor recommendations\n\n**%d workload(s), total saving ~$%.2f/month**\n\n", len(shown), totalSavings(shown))
+	_, _ = fmt.Fprintf(&buf, "# trikor recommendations\n\n**%d workload(s), estimated requested-resource saving ~$%.2f/month** (requests × replicas × unit price; reclaimable / verified infrastructure savings: unavailable, no billing data)\n\n", len(shown), totalSavings(shown))
 	_, _ = fmt.Fprintln(&buf, "| Workload | Container | CPU req | CPU limit | Mem req | Mem limit | Confidence | Saving $/mo |")
 	_, _ = fmt.Fprintln(&buf, "|---|---|---|---|---|---|---|---|")
 	for _, r := range shown {
@@ -165,6 +182,9 @@ func renderMarkdown(out io.Writer, shown, skipped []domain.Recommendation) error
 	}
 	for _, r := range shown {
 		_, _ = fmt.Fprintf(&buf, "\n## %s/%s (%s)\n\n", r.Workload.Namespace, r.Workload.Name, r.Workload.Kind)
+		if len(r.ConfidenceReasons) > 0 {
+			_, _ = fmt.Fprintf(&buf, "Confidence **%s**: %s.\n\n", r.Confidence, strings.Join(r.ConfidenceReasons, "; "))
+		}
 		for _, c := range r.Containers {
 			for _, reason := range c.Reasons {
 				_, _ = fmt.Fprintf(&buf, "- `%s` %s\n", c.Container, reason)
@@ -174,14 +194,15 @@ func renderMarkdown(out io.Writer, shown, skipped []domain.Recommendation) error
 	if len(skipped) > 0 {
 		_, _ = fmt.Fprintln(&buf, "\n## Skipped")
 		for _, r := range skipped {
-			_, _ = fmt.Fprintf(&buf, "- %s/%s: %s\n", r.Workload.Namespace, r.Workload.Name, r.SkipReason)
+			_, _ = fmt.Fprintf(&buf, "- %s/%s: %s\n", r.Workload.Namespace, r.Workload.Name, rejections(r))
 		}
 	}
 	return writeOut(out, buf.Bytes())
 }
 
 func renderJSON(out io.Writer, shown, skipped []domain.Recommendation) error {
-	b, err := json.MarshalIndent(append(shown, skipped...), "", "  ")
+	all := append(append([]domain.Recommendation{}, shown...), skipped...) // [] when empty, never null
+	b, err := json.MarshalIndent(all, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode json: %w", err)
 	}
@@ -194,7 +215,7 @@ func writeSkipped(buf *bytes.Buffer, skipped []domain.Recommendation) {
 	}
 	_, _ = fmt.Fprintf(buf, "\nSkipped (%d):\n", len(skipped))
 	for _, r := range skipped {
-		_, _ = fmt.Fprintf(buf, "  %s/%s/%s: %s\n", r.Workload.Namespace, r.Workload.Kind, r.Workload.Name, r.SkipReason)
+		_, _ = fmt.Fprintf(buf, "  %s/%s/%s: %s\n", r.Workload.Namespace, r.Workload.Kind, r.Workload.Name, rejections(r))
 	}
 }
 

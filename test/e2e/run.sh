@@ -44,6 +44,20 @@ lab recommend --confidence low --min-saving 0 -o json > "$OUT/recommend.json" ||
 python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert isinstance(d,list)' "$OUT/recommend.json" || fail "recommend -o json is not a JSON list"
 grep -q -- '-0\.00' "$OUT/recommend.json" && fail "a saving printed as -0.00"
 ok "recommend -o json"
+lab recommend --confidence low --min-saving 0 --show-skipped -o json-v1 > "$OUT/recommend-v1.json" || fail "recommend -o json-v1"
+python3 - "$OUT/recommend-v1.json" <<'EOF2' || fail "recommend -o json-v1 contract"
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["schema"] == "trikor.recommendations/v1", d["schema"]
+assert d["savings"]["requested_resource_cost"]["kind"] == "estimate"
+assert d["savings"]["verified_billing"]["available"] is False
+assert d["counts"]["recommendations"] + d["counts"]["skipped"] == len(d["recommendations"]) >= 12
+for r in d["recommendations"]:
+    assert r["skipped"] == (len(r["rejections"]) > 0), r["workload"]
+    for c in r["containers"]:
+        assert c["usage"]["memory_p50_bytes"] > 0, (r["workload"], c["name"])
+EOF2
+ok "recommend -o json-v1: schema, honest savings split, evidence"
 for o in html md json; do
 	lab report -o "$o" > "$OUT/report.$o" || fail "report -o $o"
 	[ -s "$OUT/report.$o" ] || fail "report -o $o is empty"

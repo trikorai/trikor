@@ -36,9 +36,10 @@ var (
 
 func main() {
 	deps := cli.Deps{
-		NewInventory: newInventory,
-		NewMetrics:   newMetrics,
-		Rates:        clusterRates,
+		NewInventory:  newInventory,
+		NewMetrics:    newMetrics,
+		Rates:         clusterRates,
+		PricingSource: pricing.Source,
 		PR: cli.PRDeps{
 			CloneRepo:  cloneRepo,
 			NewLocator: newLocator,

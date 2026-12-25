@@ -3,6 +3,8 @@ package prflow
 import (
 	"fmt"
 	"strings"
+
+	"github.com/trikorai/trikor/internal/schema"
 )
 
 // totalSavings sums the recommender's numbers (no new numbers are computed here).
@@ -14,7 +16,8 @@ func totalSavings(g Group) float64 {
 	return t
 }
 
-// Title renders e.g. "trikor: rightsize checkout (shop) — save ~$412/mo".
+// Title renders e.g. "trikor: rightsize checkout (shop) — requested-resource cost change ~-$412/mo".
+// It never promises a saving: lower requests change the bill only when nodes are removed.
 func Title(g Group) string {
 	s := totalSavings(g)
 	var what string
@@ -24,36 +27,91 @@ func Title(g Group) string {
 	} else {
 		what = fmt.Sprintf("%d workloads in %s", len(g.Recs), g.Loc.FilePath)
 	}
-	if s > 0 {
-		return fmt.Sprintf("trikor: rightsize %s — save ~$%.0f/mo", what, s)
+	switch {
+	case s > 0:
+		return fmt.Sprintf("trikor: rightsize %s — requested-resource cost change ~%s/mo", what, usd(-s))
+	case s < 0:
+		return fmt.Sprintf("trikor: rightsize %s — reliability fix (requested-resource cost change ~%s/mo)", what, usd(-s))
+	default:
+		return fmt.Sprintf("trikor: rightsize %s — reliability fix", what)
 	}
-	return fmt.Sprintf("trikor: rightsize %s — reliability fix", what)
 }
 
-// Body is the deterministic PR description built only from recommender output.
-func Body(g Group, id string) string {
+// usd formats a signed monthly amount: whole dollars from $10, cents below.
+func usd(v float64) string {
+	sign := "+"
+	if v < 0 {
+		sign, v = "-", -v
+	}
+	if v >= 10 {
+		return fmt.Sprintf("%s$%.0f", sign, v)
+	}
+	return fmt.Sprintf("%s$%.2f", sign, v)
+}
+
+// Body is the deterministic PR description built only from recommender output and the
+// recorded assumptions a (prices, policy). It keeps three figures apart: the requested-resource
+// change (units), its estimated cost, and real infrastructure savings (unknown without billing).
+func Body(g Group, id string, a schema.Assumptions) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "## Summary\n\ntrikor proposes new resource values for **%d workload(s)** in `%s`, an estimated **$%.2f/month** change in requested-resource cost (positive = saving).\n\n",
-		len(g.Recs), g.Loc.FilePath, totalSavings(g))
-	b.WriteString("| Workload | Container | CPU request | CPU limit | Memory request | Memory limit | p95 CPU | max memory | OOM restarts | Confidence |\n")
-	b.WriteString("|---|---|---|---|---|---|---|---|---|---|\n")
+	var cpuChange, memChange int64
+	for _, r := range g.Recs {
+		cpuChange += r.CPURequestChangeMilli
+		memChange += r.MemRequestChangeBytes
+	}
+	fmt.Fprintf(&b, "## Summary\n\ntrikor proposes new resource values for **%d workload(s)** in `%s`.\n\n", len(g.Recs), g.Loc.FilePath)
+	b.WriteString("| | |\n|---|---|\n")
+	fmt.Fprintf(&b, "| Requested-resource change | **%+.2f CPU cores, %+.2f GiB memory** (requests × expected replicas; limits not counted) |\n",
+		float64(cpuChange)/1000, float64(memChange)/(1<<30))
+	fmt.Fprintf(&b, "| Estimated requested-resource cost change | **%s/month** (estimate: see pricing assumptions) |\n", cents(-totalSavings(g)))
+	b.WriteString("| Reclaimable / verified infrastructure savings | unavailable (no billing data) |\n\n")
+	b.WriteString("Lower requests free cluster capacity; the bill changes only when nodes are removed (by the cluster autoscaler or by you).\n\n")
+
+	b.WriteString("## Proposed changes\n\n")
+	b.WriteString("| Workload | Container | CPU request | CPU limit | Memory request | Memory limit | Confidence |\n")
+	b.WriteString("|---|---|---|---|---|---|---|\n")
 	for _, r := range g.Recs {
 		for _, c := range r.Containers {
 			if c.Current == c.Proposed {
 				continue
 			}
-			fmt.Fprintf(&b, "| %s/%s | %s | %s | %s | %s | %s | %dm | %s | %d | %s |\n",
+			fmt.Fprintf(&b, "| %s/%s | %s | %s | %s | %s | %s | %s |\n",
 				r.Workload.Namespace, r.Workload.Name, c.Container,
 				arrow(c.Current.CPURequestMilli, c.Proposed.CPURequestMilli, cpu),
 				arrow(c.Current.CPULimitMilli, c.Proposed.CPULimitMilli, cpu),
 				arrow(c.Current.MemRequestBytes, c.Proposed.MemRequestBytes, mem),
 				arrow(c.Current.MemLimitBytes, c.Proposed.MemLimitBytes, mem),
-				c.Usage.CPUP95Milli, mem(c.Usage.MemMaxBytes), c.Usage.OOMKills, r.Confidence)
+				r.Confidence)
 		}
 	}
+
+	fmt.Fprintf(&b, "\n## Observed usage (window %s)\n\n", window(g))
+	b.WriteString("| Workload | Container | CPU p50 / p95 / p99 / peak | Memory p50 / p99 / peak | CPU throttled | OOM restarts | Coverage | Headroom CPU / memory |\n")
+	b.WriteString("|---|---|---|---|---|---|---|---|\n")
+	headroom := "-"
+	if a.Policy != (schema.Policy{}) {
+		headroom = fmt.Sprintf("+%.0f%% / +%.0f%%", a.Policy.CPUHeadroomPct, a.Policy.MemHeadroomPct)
+	}
+	for _, r := range g.Recs {
+		for _, c := range r.Containers {
+			if c.Current == c.Proposed {
+				continue
+			}
+			u := c.Usage
+			fmt.Fprintf(&b, "| %s/%s | %s | %s / %s / %s / %s | %s / %s / %s | %.1f%% | %d | %.0f%% | %s |\n",
+				r.Workload.Namespace, r.Workload.Name, c.Container,
+				cpu(u.CPUP50Milli), cpu(u.CPUP95Milli), cpu(u.CPUP99Milli), cpu(u.CPUMaxMilli),
+				mem(u.MemP50Bytes), mem(u.MemP99Bytes), mem(u.MemMaxBytes),
+				u.CPUThrottlePct*100, u.OOMKills, u.DataCoverage*100, headroom)
+		}
+	}
+
 	b.WriteString("\n## Why\n\n")
 	for _, r := range g.Recs {
-		fmt.Fprintf(&b, "**%s** (saving $%.2f/month)\n", r.Workload, r.MonthlySavings)
+		fmt.Fprintf(&b, "**%s** (estimated requested-resource saving $%.2f/month, confidence %s)\n", r.Workload, r.MonthlySavings, r.Confidence)
+		if len(r.ConfidenceReasons) > 0 {
+			fmt.Fprintf(&b, "- Confidence %s: %s\n", r.Confidence, strings.Join(r.ConfidenceReasons, "; "))
+		}
 		for _, c := range r.Containers {
 			for _, reason := range c.Reasons {
 				fmt.Fprintf(&b, "- `%s` %s\n", c.Container, reason)
@@ -61,12 +119,42 @@ func Body(g Group, id string) string {
 		}
 		b.WriteString("\n")
 	}
+
+	b.WriteString("## Pricing assumptions\n\n")
+	writePricing(&b, a.Pricing)
+	b.WriteString("- Cost = requests × replicas × 730 h/month × unit price. It is not usage and not your bill.\n\n")
+
 	fmt.Fprintf(&b, "## Risk and rollback\n\n- Usage window: %s; memory is never set below its observed peak; reductions are capped per PR.\n- Rollback: revert this PR — your GitOps tool will resync the previous values.\n- Validation: trikor rendered the change before and after and confirmed only these `resources` fields changed.\n\n",
 		window(g))
 	fmt.Fprintf(&b, "## How the file was found\n\nStrategy: `%s` → `%s` (%s)\n\n", g.Loc.Strategy, g.Loc.FilePath, g.Loc.Format)
 	b.WriteString("_Generated by [trikor](https://github.com/trikorai/trikor). Numbers come from a deterministic algorithm, not an LLM._\n\n")
 	b.WriteString(Marker(id) + "\n")
 	return b.String()
+}
+
+func writePricing(b *strings.Builder, p schema.Pricing) {
+	if p.Source == "" {
+		b.WriteString("- Prices: not recorded for this PR.\n")
+		return
+	}
+	fmt.Fprintf(b, "- Prices: %s.\n", p.Source)
+	blend := fmt.Sprintf("$%.4f/core-hour, $%.4f/GiB-hour", p.ClusterCPUCoreHourUSD, p.ClusterMemGiBHourUSD)
+	if p.PerWorkloadNodeBlend {
+		fmt.Fprintf(b, "- Each workload is priced at the capacity-weighted blend of the nodes its pods run on (cluster blend: %s).\n", blend)
+	} else {
+		fmt.Fprintf(b, "- Every workload is priced at the cluster-wide capacity-weighted blend: %s.\n", blend)
+	}
+	if len(p.UnpricedInstanceTypes) > 0 {
+		fmt.Fprintf(b, "- Unpriced instance types, priced at the default family: %s.\n", strings.Join(p.UnpricedInstanceTypes, ", "))
+	}
+}
+
+// cents formats a signed monthly amount with cents.
+func cents(v float64) string {
+	if v < 0 {
+		return fmt.Sprintf("-$%.2f", -v)
+	}
+	return fmt.Sprintf("+$%.2f", v)
 }
 
 func window(g Group) string {

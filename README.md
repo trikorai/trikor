@@ -65,6 +65,8 @@ make build
 
 # See recommendations
 ./bin/trikor recommend --context kind-gitsize --prometheus http://localhost:9090 -o table
+# Machine-readable, versioned (assumptions, evidence, honest savings split)
+./bin/trikor recommend --context kind-gitsize --prometheus http://localhost:9090 -o json-v1
 
 # Shareable HTML audit (includes idle CPU/mem and idle GPU when DCGM is present)
 ./bin/trikor report --context kind-gitsize --prometheus http://localhost:9090 > report.html

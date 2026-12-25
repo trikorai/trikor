@@ -130,6 +130,15 @@ func TestPRCreate(t *testing.T) {
 		!strings.Contains(opened[0].body, opened[0].marker) || !strings.Contains(out, "PR: https://github.com/acme/gitops/pull/1") {
 		t.Fatalf("opened = %+v\n%s", opened, out)
 	}
+	// The PR body states the real assumptions (policy margins and the cluster price blend).
+	for _, want := range []string{"| +15% / +20% |", "$0.0300/core-hour", "Reclaimable / verified infrastructure savings | unavailable"} {
+		if !strings.Contains(opened[0].body, want) {
+			t.Errorf("PR body missing %q:\n%s", want, opened[0].body)
+		}
+	}
+	if !strings.Contains(opened[0].title, "requested-resource cost change") {
+		t.Errorf("title = %q", opened[0].title)
+	}
 	if opened[0].provider != "github" || opened[0].token != "test-token" {
 		t.Errorf("default provider/token = %q/%q, want github/test-token", opened[0].provider, opened[0].token)
 	}

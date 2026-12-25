@@ -1,0 +1,96 @@
+package schema
+
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/trikorai/trikor/internal/domain"
+	"github.com/trikorai/trikor/internal/testutil"
+)
+
+const mi = int64(1) << 20
+
+func sample() []domain.Recommendation {
+	return []domain.Recommendation{
+		{
+			Workload: domain.WorkloadRef{Cluster: "kind-gitsize", Namespace: "shop", Kind: domain.Deployment, Name: "checkout"},
+			Containers: []domain.ContainerRec{{
+				Container: "api",
+				Current:   domain.Resources{CPURequestMilli: 1000, CPULimitMilli: 2000, MemRequestBytes: 2048 * mi, MemLimitBytes: 2048 * mi},
+				Proposed:  domain.Resources{CPURequestMilli: 500, CPULimitMilli: 1000, MemRequestBytes: 1232 * mi, MemLimitBytes: 1232 * mi},
+				Usage: domain.UsageStats{
+					Window: 14 * 24 * time.Hour, DataCoverage: 0.9,
+					CPUP50Milli: 100, CPUP95Milli: 200, CPUP99Milli: 300, CPUMaxMilli: 400,
+					MemP50Bytes: 800 * mi, MemP95Bytes: 900 * mi, MemP99Bytes: 950 * mi, MemMaxBytes: 1024 * mi,
+					Restarts: 1, CPUThrottlePct: 0.01,
+				},
+				Reasons: []string{"cpu: p95 200m, +15% headroom → 230m (was 1000m)"},
+			}},
+			MonthlySavings:        40.5,
+			Confidence:            domain.Medium,
+			ConfidenceReasons:     []string{`data coverage 90% (< 95%) for container "api"`},
+			CPURequestChangeMilli: -1500,
+			MemRequestChangeBytes: -2448 * mi,
+		},
+		{
+			Workload:   domain.WorkloadRef{Cluster: "kind-gitsize", Namespace: "shop", Kind: domain.Deployment, Name: "web"},
+			Skipped:    true,
+			SkipReason: "no usage data for container \"web\"",
+			Rejections: []string{`no usage data for container "web"`, `not enough data: container "nginx" has 40% coverage, need 80%`},
+		},
+	}
+}
+
+var assumptions = Assumptions{
+	Pricing: Pricing{
+		Source:                "embedded on-demand list-price tables (GCP, AWS, Azure); spot nodes discounted",
+		ClusterCPUCoreHourUSD: 0.0218, ClusterMemGiBHourUSD: 0.0029, PerWorkloadNodeBlend: true,
+		UnpricedInstanceTypes: []string{"(no instance-type label)"},
+	},
+	Policy: Policy{CPUPercentile: 95, CPUHeadroomPct: 15, MemHeadroomPct: 20, MaxReductionPerPRPct: 50, MinCoveragePct: 80, MinMonthlySavingUSD: 5, CPULimits: "keep-ratio"},
+}
+
+func TestRecommendationsGolden(t *testing.T) {
+	doc := NewRecommendations(sample(), 14*24*time.Hour, assumptions)
+	var b bytes.Buffer
+	if err := Encode(&b, doc); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Golden(t, "schema/recommendations-v1.json", b.Bytes())
+}
+
+func TestRecommendationsContract(t *testing.T) {
+	doc := NewRecommendations(sample(), 14*24*time.Hour, assumptions)
+	if doc.Schema != RecommendationsV1 || RecommendationsV1 != "trikor.recommendations/v1" {
+		t.Errorf("schema = %q", doc.Schema)
+	}
+	s := doc.Savings
+	// Totals come only from the recommender's numbers, summed over shown (non-skipped) recs.
+	if s.RequestedResourceCost.EstimatedMonthlySavingUSD != 40.5 || s.CPURequestChangeMillicores != -1500 || s.MemoryRequestChangeBytes != -2448*mi {
+		t.Errorf("totals = %+v", s)
+	}
+	if s.RequestedResourceCost.Kind != "estimate" || s.ReclaimableInfrastructure.Available || s.VerifiedBilling.Available ||
+		!strings.Contains(s.ReclaimableInfrastructure.Reason, "no billing") {
+		t.Errorf("savings scope = %+v", s)
+	}
+	if doc.Counts.Recommendations != 1 || doc.Counts.Skipped != 1 {
+		t.Errorf("counts = %+v", doc.Counts)
+	}
+}
+
+// Empty input still yields lists ([]), never null, at every level.
+func TestRecommendationsEmptyListsAreNotNull(t *testing.T) {
+	recs := []domain.Recommendation{{Workload: domain.WorkloadRef{Name: "x"}, Containers: []domain.ContainerRec{{Container: "c"}}}}
+	for _, in := range [][]domain.Recommendation{nil, recs} {
+		b, err := json.Marshal(NewRecommendations(in, time.Hour, Assumptions{}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), "null") {
+			t.Errorf("null in %s", b)
+		}
+	}
+}

@@ -226,6 +226,9 @@ func blend(price func(Node) (Rates, bool), empty Rates, nodes []Node) (Rates, []
 	return out, unknown
 }
 
+// Source describes DefaultCatalog's prices, for the assumptions shown with every estimate.
+const Source = "embedded on-demand list-price tables (GCP, AWS, Azure; unknown types at the GCP default family); spot nodes discounted"
+
 // Static is a PriceModel with one rate for every workload (cluster-wide blend).
 // Per-workload node weighting comes later (§7).
 type Static struct{ Rates Rates }

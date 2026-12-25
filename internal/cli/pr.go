@@ -12,6 +12,7 @@ import (
 	"github.com/trikorai/trikor/internal/config"
 	"github.com/trikorai/trikor/internal/domain"
 	"github.com/trikorai/trikor/internal/prflow"
+	"github.com/trikorai/trikor/internal/schema"
 )
 
 // PRRepo is a disposable clone of the GitOps repo. Implemented by gitops.Repo.
@@ -131,6 +132,7 @@ func runPR(cmd *cobra.Command, deps Deps, fl *prFlags) error {
 		repo: fl.repo, repoURL: fl.repoURL, base: fl.base,
 		kubeconfig: fl.kubeconfig, kubeContext: fl.kubeContext,
 		createPR: fl.createPR, provider: provider, token: token, redact: redact,
+		assumptions: assumptions(d, deps.PricingSource, policy),
 	})
 	if err != nil {
 		return err
@@ -144,6 +146,7 @@ type prRun struct {
 	createPR                                     bool
 	provider, token                              string // provider = config git.provider
 	redact                                       bool   // resolved: flag, else config
+	assumptions                                  schema.Assumptions
 }
 
 // executePR clones the repo, locates and patches each recommendation, and (with createPR) opens PRs.
@@ -175,7 +178,7 @@ func executePR(ctx context.Context, pd PRDeps, d *clusterData, recs []domain.Rec
 	}
 
 	groups, skips := prflow.Plan(ctx, loc, d.workloads, recs)
-	runner := prflow.Runner{Repo: repo, Base: base, Patchers: pd.Patchers, Validator: pd.Validator}
+	runner := prflow.Runner{Repo: repo, Base: base, Patchers: pd.Patchers, Validator: pd.Validator, Assumptions: p.assumptions}
 	if p.createPR {
 		prURL := remote
 		if isURL(p.repo) {

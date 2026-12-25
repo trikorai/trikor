@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/trikorai/trikor/internal/domain"
+	"github.com/trikorai/trikor/internal/schema"
 	"github.com/trikorai/trikor/internal/testutil"
 )
 
@@ -155,7 +156,7 @@ func TestRunCreatePR(t *testing.T) {
 	if strings.Join(gotLabels, ",") != "trikor,cost-optimization,confidence:medium" {
 		t.Errorf("labels = %v", gotLabels)
 	}
-	if res[0].Title != "trikor: rightsize 2 workloads in apps/shop.yaml — save ~$35/mo" {
+	if res[0].Title != "trikor: rightsize 2 workloads in apps/shop.yaml — requested-resource cost change ~-$35/mo" {
 		t.Errorf("title = %q", res[0].Title)
 	}
 	if !strings.Contains(strings.Join(repo.log, "|"), "push trikor/apps-shop-yaml-") {
@@ -228,9 +229,76 @@ func TestGroupIDStable(t *testing.T) {
 	}
 }
 
+// bodyRec is a fully populated recommendation for the body golden.
+func bodyRec() domain.Recommendation {
+	r := rec("checkout", 24.82, domain.Medium)
+	r.Workload.Cluster = "kind-gitsize"
+	r.ConfidenceReasons = []string{`data coverage 90% (< 95%) for container "api"`}
+	r.CPURequestChangeMilli, r.MemRequestChangeBytes = -1000, -1632<<20
+	r.Containers[0].Usage = domain.UsageStats{
+		Window: 14 * 24 * time.Hour, DataCoverage: 0.9,
+		CPUP50Milli: 100, CPUP95Milli: 200, CPUP99Milli: 300, CPUMaxMilli: 400,
+		MemP50Bytes: 800 << 20, MemP95Bytes: 900 << 20, MemP99Bytes: 950 << 20, MemMaxBytes: 1 << 30,
+		OOMKills: 0, Restarts: 1, CPUThrottlePct: 0.01,
+	}
+	return r
+}
+
+var bodyAssumptions = schema.Assumptions{
+	Pricing: schema.Pricing{
+		Source:                "embedded on-demand list-price tables (GCP, AWS, Azure); spot nodes discounted",
+		ClusterCPUCoreHourUSD: 0.0218, ClusterMemGiBHourUSD: 0.0029, PerWorkloadNodeBlend: true,
+	},
+	Policy: schema.Policy{CPUPercentile: 95, CPUHeadroomPct: 15, MemHeadroomPct: 20, MaxReductionPerPRPct: 50, MinCoveragePct: 80},
+}
+
 func TestBodyGolden(t *testing.T) {
-	g := group(rec("checkout", 24.82, domain.High))
-	testutil.Golden(t, "prflow/body.md", []byte(Body(g, GroupID(g))))
+	g := group(bodyRec())
+	testutil.Golden(t, "prflow/body.md", []byte(Body(g, GroupID(g), bodyAssumptions)))
+}
+
+// The body keeps the three kinds of "savings" apart and states its assumptions.
+func TestBodyHonestSavings(t *testing.T) {
+	g := group(bodyRec())
+	body := Body(g, GroupID(g), bodyAssumptions)
+	for _, want := range []string{
+		"| Requested-resource change | **-1.00 CPU cores, -1.59 GiB memory**",
+		"| Estimated requested-resource cost change | **-$24.82/month** (estimate",
+		"| Reclaimable / verified infrastructure savings | unavailable (no billing data) |",
+		"| shop/checkout | api | 100m / 200m / 300m / 400m | 800Mi / 950Mi / 1024Mi | 1.0% | 0 | 90% | +15% / +20% |",
+		"Confidence medium: data coverage 90% (< 95%)",
+		"capacity-weighted blend of the nodes its pods run on (cluster blend: $0.0218/core-hour, $0.0029/GiB-hour)",
+		"not usage and not your bill",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body missing %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "save ~") || strings.Contains(body, "saves") {
+		t.Errorf("body must not promise savings:\n%s", body)
+	}
+	// Without recorded assumptions the body says so rather than inventing them.
+	bare := Body(g, GroupID(g), schema.Assumptions{})
+	if !strings.Contains(bare, "Prices: not recorded") || !strings.Contains(bare, "| - |") {
+		t.Errorf("bare body:\n%s", bare)
+	}
+}
+
+func TestTitle(t *testing.T) {
+	tests := []struct {
+		saving float64
+		want   string
+	}{
+		{412.4, "trikor: rightsize checkout (shop) — requested-resource cost change ~-$412/mo"},
+		{4.2, "trikor: rightsize checkout (shop) — requested-resource cost change ~-$4.20/mo"},
+		{-3, "trikor: rightsize checkout (shop) — reliability fix (requested-resource cost change ~+$3.00/mo)"},
+		{0, "trikor: rightsize checkout (shop) — reliability fix"},
+	}
+	for _, tt := range tests {
+		if got := Title(group(rec("checkout", tt.saving, domain.High))); got != tt.want {
+			t.Errorf("Title(%v) = %q, want %q", tt.saving, got, tt.want)
+		}
+	}
 }
 
 func TestBranchName(t *testing.T) {

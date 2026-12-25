@@ -52,13 +52,13 @@ func TestUsage(t *testing.T) {
 			name: "full data",
 			vals: map[string]float64{
 				"cpu_p50": 0.1, "cpu_p95": 0.2341, "cpu_p99": 0.3, "cpu_max": 0.9,
-				"mem_p95": 200 << 20, "mem_p99": 210 << 20, "mem_max": 250<<20 + 0.4,
+				"mem_p50": 150 << 20, "mem_p95": 200 << 20, "mem_p99": 210 << 20, "mem_max": 250<<20 + 0.4,
 				"throttle": 0.02, "coverage": 4032, "restarts": 3, "oom_kills": 1.0000001,
 			},
 			want: domain.UsageStats{
 				Window: window, DataCoverage: 1,
 				CPUP50Milli: 100, CPUP95Milli: 235, CPUP99Milli: 300, CPUMaxMilli: 900, // rounded up
-				MemP95Bytes: 200 << 20, MemP99Bytes: 210 << 20, MemMaxBytes: 250<<20 + 1,
+				MemP50Bytes: 150 << 20, MemP95Bytes: 200 << 20, MemP99Bytes: 210 << 20, MemMaxBytes: 250<<20 + 1,
 				OOMKills: 1, Restarts: 3, CPUThrottlePct: 0.02,
 			},
 		},
@@ -140,6 +140,7 @@ func TestQueries(t *testing.T) {
 	want := map[string][]string{
 		"cpu_p95":   {"max(quantile_over_time(0.95, (sum by (pod) (rate(container_cpu_usage_seconds_total{", "[1209600s:300s]"},
 		"mem_max":   {"max(max_over_time((max by (pod) (container_memory_working_set_bytes{"},
+		"mem_p50":   {"max(quantile_over_time(0.5, (max by (pod) (container_memory_working_set_bytes{"},
 		"coverage":  {"count_over_time((sum(rate("},
 		"oom_kills": {`reason="OOMKilled"`, "[1209600s]"},
 	}
@@ -154,8 +155,8 @@ func TestQueries(t *testing.T) {
 	if !strings.Contains(byName["cpu_p95"], `pod=~"web\\.v2-[a-z0-9]+-[a-z0-9]+"`) {
 		t.Errorf("pod selector not escaped: %s", byName["cpu_p95"])
 	}
-	if len(qs) != 11 {
-		t.Errorf("got %d queries, want 11", len(qs))
+	if len(qs) != 12 {
+		t.Errorf("got %d queries, want 12", len(qs))
 	}
 }
 

@@ -72,6 +72,7 @@ type UsageStats struct {
 	CPUP95Milli    int64
 	CPUP99Milli    int64
 	CPUMaxMilli    int64
+	MemP50Bytes    int64
 	MemP95Bytes    int64
 	MemP99Bytes    int64
 	MemMaxBytes    int64
@@ -118,8 +119,15 @@ type Recommendation struct {
 	Containers     []ContainerRec
 	MonthlySavings float64 // USD, positive = saving
 	Confidence     Confidence
-	Skipped        bool
-	SkipReason     SkipReason
+	// ConfidenceReasons names every caveat that lowered Confidence; empty when High.
+	ConfidenceReasons []string
+	Skipped           bool
+	SkipReason        SkipReason // the first of Rejections (kept for compatibility)
+	Rejections        []string   // every reason the workload was skipped
+	// Total requested-resource change across replicas (proposed × expected replicas −
+	// current × current replicas, the same model as MonthlySavings); negative = less requested.
+	CPURequestChangeMilli int64
+	MemRequestChangeBytes int64
 }
 
 // SourceFormat is the kind of file that owns a workload's resources.

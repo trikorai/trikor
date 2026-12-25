@@ -71,31 +71,35 @@ type containerOutcome struct {
 // usage is keyed by container name.
 func Recommend(w domain.Workload, usage map[string]domain.UsageStats, p Policy, r Rates) domain.Recommendation {
 	rec := domain.Recommendation{Workload: w.Ref}
-	skip := func(format string, args ...any) domain.Recommendation {
-		rec.Skipped = true
-		rec.SkipReason = domain.SkipReason(fmt.Sprintf(format, args...))
-		rec.Containers = nil
-		rec.MonthlySavings = 0
-		return rec
+	var rejections []string
+	reject := func(format string, args ...any) { rejections = append(rejections, fmt.Sprintf(format, args...)) }
+	skip := func() domain.Recommendation {
+		return domain.Recommendation{Workload: w.Ref, Skipped: true, SkipReason: domain.SkipReason(rejections[0]), Rejections: rejections}
 	}
 
 	if w.Annotations[SkipAnnotation] == "true" {
-		return skip("opted out via annotation %s", SkipAnnotation)
+		reject("opted out via annotation %s", SkipAnnotation)
+		return skip()
 	}
 	if len(w.Containers) == 0 {
-		return skip("no containers")
+		reject("no containers")
+		return skip()
 	}
 
 	var outs []containerOutcome
 	for _, c := range w.Containers {
 		u, ok := usage[c.Name]
-		if !ok {
-			return skip("no usage data for container %q", c.Name)
+		switch {
+		case !ok:
+			reject("no usage data for container %q", c.Name)
+		case !(u.DataCoverage >= p.MinCoverage): // also catches NaN
+			reject("not enough data: container %q has %.0f%% coverage, need %.0f%%", c.Name, u.DataCoverage*100, p.MinCoverage*100)
+		default:
+			outs = append(outs, recommendContainer(c, u, p))
 		}
-		if !(u.DataCoverage >= p.MinCoverage) { // also catches NaN
-			return skip("not enough data: container %q has %.0f%% coverage, need %.0f%%", c.Name, u.DataCoverage*100, p.MinCoverage*100)
-		}
-		outs = append(outs, recommendContainer(c, u, p))
+	}
+	if len(rejections) > 0 {
+		return skip()
 	}
 
 	changed, increase := false, false
@@ -105,7 +109,8 @@ func Recommend(w domain.Workload, usage map[string]domain.UsageStats, p Policy, 
 		increase = increase || o.increase
 	}
 	if !changed {
-		return skip("no meaningful change (already right-sized or within %.0f%%)", p.MinChangePct*100)
+		reject("no meaningful change (already right-sized or within %.0f%%)", p.MinChangePct*100)
+		return skip()
 	}
 
 	oldReplicas, newReplicas, hpaReason := hpaReplicas(w, outs, p)
@@ -113,15 +118,29 @@ func Recommend(w domain.Workload, usage map[string]domain.UsageStats, p Policy, 
 		rec.Containers[0].Reasons = append(rec.Containers[0].Reasons, hpaReason)
 	}
 	rec.MonthlySavings = monthlyCost(outs, oldReplicas, r, false) - monthlyCost(outs, newReplicas, r, true)
+	rec.CPURequestChangeMilli, rec.MemRequestChangeBytes = requestChange(outs, oldReplicas, newReplicas)
 
 	if w.HPA.Enabled && !increase && rec.MonthlySavings <= 0 {
-		return skip("HPA would scale out — no net saving")
+		reject("HPA would scale out — no net saving")
 	}
 	if !increase && rec.MonthlySavings < p.MinMonthlySaving {
-		return skip("saving $%.2f/month is below the $%.2f minimum", rec.MonthlySavings, p.MinMonthlySaving)
+		reject("saving $%.2f/month is below the $%.2f minimum", rec.MonthlySavings, p.MinMonthlySaving)
 	}
-	rec.Confidence = confidence(w, outs)
+	if len(rejections) > 0 {
+		return skip()
+	}
+	rec.Confidence, rec.ConfidenceReasons = confidence(w, outs)
 	return rec
+}
+
+// requestChange is the total request change across replicas, with the same replica model as
+// the savings: proposed × newR − current × oldR, summed over containers.
+func requestChange(outs []containerOutcome, oldR, newR int32) (cpuMilli, memBytes int64) {
+	for _, o := range outs {
+		cpuMilli += o.rec.Proposed.CPURequestMilli*int64(newR) - o.rec.Current.CPURequestMilli*int64(oldR)
+		memBytes += o.rec.Proposed.MemRequestBytes*int64(newR) - o.rec.Current.MemRequestBytes*int64(oldR)
+	}
+	return cpuMilli, memBytes
 }
 
 func recommendContainer(c domain.Container, u domain.UsageStats, p Policy) containerOutcome {
@@ -300,31 +319,47 @@ func monthlyCost(outs []containerOutcome, replicas int32, r Rates, proposed bool
 	return float64(perPod * float64(replicas) * hoursPerMonth)
 }
 
-// confidence: High = no caveats; Medium = one; Low = two or more (§8.8).
-func confidence(w domain.Workload, outs []containerOutcome) domain.Confidence {
-	caveats := 0
+// confidence: High = no caveats; Medium = one; Low = two or more (§8.8). Each caveat kind counts
+// once and is named in the returned reasons (first container that has it).
+func confidence(w domain.Workload, outs []containerOutcome) (domain.Confidence, []string) {
+	var reasons []string
 	if w.HPA.Enabled {
-		caveats++
+		reasons = append(reasons, "HPA scales this workload: the replica count may change after the PR")
 	}
-	lowCoverage, oom, throttled, jvm := false, false, false, false
-	for _, o := range outs {
-		lowCoverage = lowCoverage || o.rec.Usage.DataCoverage < highCoverage
-		oom = oom || o.oom
-		throttled = throttled || o.throttled
-		jvm = jvm || o.jvmMem
-	}
-	for _, b := range []bool{lowCoverage, oom, throttled, jvm} {
-		if b {
-			caveats++
+	first := func(has func(o containerOutcome) bool, reason func(o containerOutcome) string) {
+		for _, o := range outs {
+			if has(o) {
+				reasons = append(reasons, reason(o))
+				return
+			}
 		}
 	}
-	switch caveats {
+	lowest := -1
+	for i, o := range outs {
+		if o.rec.Usage.DataCoverage < highCoverage && (lowest < 0 || o.rec.Usage.DataCoverage < outs[lowest].rec.Usage.DataCoverage) {
+			lowest = i
+		}
+	}
+	if lowest >= 0 {
+		o := outs[lowest]
+		reasons = append(reasons, fmt.Sprintf("data coverage %.0f%% (< %.0f%%) for container %q", o.rec.Usage.DataCoverage*100, highCoverage*100, o.rec.Container))
+	}
+	first(func(o containerOutcome) bool { return o.oom }, func(o containerOutcome) string {
+		return fmt.Sprintf("container %q was OOMKilled in the window: its memory is not reduced", o.rec.Container)
+	})
+	first(func(o containerOutcome) bool { return o.throttled }, func(o containerOutcome) string {
+		return fmt.Sprintf("container %q CPU throttled %.1f%% of periods: its CPU request is not reduced", o.rec.Container, o.rec.Usage.CPUThrottlePct*100)
+	})
+	first(func(o containerOutcome) bool { return o.jvmMem }, func(o containerOutcome) string {
+		return fmt.Sprintf("container %q is a JVM: its heap flags may also need changing", o.rec.Container)
+	})
+	switch len(reasons) {
 	case 0:
-		return domain.High
+		return domain.High, nil
 	case 1:
-		return domain.Medium
+		return domain.Medium, reasons
 	default:
-		return domain.Low
+		return domain.Low, reasons
 	}
 }
 

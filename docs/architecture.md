@@ -176,6 +176,7 @@ type UsageStats struct {
     CPUP95Milli   int64
     CPUP99Milli   int64
     CPUMaxMilli   int64
+    MemP50Bytes   int64
     MemP95Bytes   int64
     MemP99Bytes   int64
     MemMaxBytes   int64
@@ -215,10 +216,16 @@ type ContainerRec struct {
 type Recommendation struct {
     Workload        WorkloadRef
     Containers      []ContainerRec
-    MonthlySavings  float64    // USD, positive = saving
+    MonthlySavings  float64    // USD, positive = saving (requested-resource estimate)
     Confidence      Confidence
+    ConfidenceReasons []string // every caveat that lowered Confidence; empty when High
     Skipped         bool
-    SkipReason      SkipReason
+    SkipReason      SkipReason // first of Rejections (compatibility)
+    Rejections      []string   // every reason the workload was skipped
+    // Total request change across replicas, same replica model as MonthlySavings
+    // (proposed × expected replicas − current × current replicas); negative = less requested.
+    CPURequestChangeMilli int64
+    MemRequestChangeBytes int64
 }
 
 // Where in Git a workload's resources are defined.
@@ -374,7 +381,10 @@ minCPU: 10m          minMem: 32Mi             roundCPU: 5m   roundMem: 8Mi
 7. **JVM containers:** if `-Xmx`/`MaxRAMPercentage` is detected, memory changes are flagged
    Medium confidence and the PR notes that the heap flag may also need changing.
 8. **Confidence:** High = coverage ≥ 0.95, no OOM/throttle, no HPA/JVM caveats; Medium = one
-   caveat; Low = multiple caveats (Low is reported but never PR'd by default).
+   caveat; Low = multiple caveats (Low is reported but never PR'd by default). Every caveat is
+   named in `ConfidenceReasons` (e.g. `data coverage 90% (< 95%) for container "api"`).
+   Skips keep **every** reason in `Rejections` (all containers lacking data, HPA and minimum
+   together), not just the first.
 9. **Noise filter:** skip changes saving < $5/month or < 10% change — not worth a reviewer's time.
 
 Every rule appends a deterministic line to `Reasons`, e.g.
@@ -449,11 +459,20 @@ Charts name resource keys differently (`resources`, `api.resources`, `deployment
 - **Batching:** one PR per Git file / ArgoCD app (configurable: per workload, per namespace).
 - **Dedupe:** PR body contains a hidden marker `<!-- trikor:id=<hash of workload+file> -->`.
   If an open PR with that marker exists → update it instead of opening a new one.
-- PR title: `trikor: rightsize checkout (prod) — save ~$412/mo`.
-- PR body (template, LLM optional):
-  - Summary line + total monthly saving.
-  - Table: container | CPU req before→after | Mem req before→after | p95 CPU | p99/max mem | OOM restarts | confidence.
-  - "Why" section from deterministic `Reasons`.
+- PR title: `trikor: rightsize checkout (prod) — requested-resource cost change ~-$412/mo`
+  (increases: `— reliability fix (requested-resource cost change ~+$3.00/mo)`). Never "save":
+  lower requests change the bill only when nodes are removed.
+- PR body (template, LLM optional). Three figures are kept apart:
+  1. **Requested-resource change** in units (`-1.00 CPU cores, -1.59 GiB memory`: requests ×
+     expected replicas, from `CPURequestChangeMilli`/`MemRequestChangeBytes`).
+  2. **Estimated requested-resource cost change** (`-$24.82/month`, labelled an estimate).
+  3. **Reclaimable / verified infrastructure savings: unavailable (no billing data).**
+  - Proposed changes table: requests/limits before→after, confidence.
+  - Observed usage table: CPU p50/p95/p99/peak, memory p50/p99/peak, throttled %, OOM restarts,
+    coverage, headroom (policy margins).
+  - "Why" section: confidence reasons, then the deterministic `Reasons`.
+  - Pricing assumptions: price source, per-workload node blend or cluster blend (rates shown),
+    unpriced instance types, and the cost basis (requests × replicas × 730 h × unit price).
   - Risk & rollback: "Revert this PR; ArgoCD will resync."
   - How the file was found (`Strategy`).
 - Labels: `trikor`, `cost-optimization`, confidence label.
@@ -493,12 +512,25 @@ Usage: `claude mcp add trikor -- trikor mcp --context dev` →
 
 ```
 trikor scan        [--context] [--namespace] [--window 14d]       # waste table
-trikor recommend   [--min-saving 5] [--confidence high] [-o table|json|md]
+trikor recommend   [--min-saving 5] [--confidence high] [-o table|json|json-v1|md]
 trikor pr          --repo github.com/org/gitops [--create-pr]     # dry-run by default: prints diffs
 trikor report      -o html > report.html                          # shareable waste audit
 trikor mcp         [--allow-pr]
 trikor version
 ```
+
+### Machine-readable output (`internal/schema`)
+
+`-o json` is the legacy list of raw recommendations (kept for compatibility; `[]` when empty).
+`-o json-v1` is the versioned document `trikor.recommendations/v1` (golden:
+`test/golden/schema/recommendations-v1.json`): `assumptions` (pricing source, cluster rates,
+per-workload blend, unpriced types; policy percentile/headroom/step cap/coverage), `savings`
+(`requested_resource_cost` with `kind: estimate` and its basis, total request change in
+millicores/bytes, `reclaimable_infrastructure` and `verified_billing` with `available: false`
+and the reason), `counts`, and per workload `rejections`, `confidence_reasons`, current/proposed
+in millicores/bytes, and observed usage (p50/p95/p99/max, coverage, OOM restarts, restarts,
+throttled fraction). Within v1 fields are only added; lists are never `null`. The schema only
+reshapes recommender numbers (totals are sums).
 
 ### Config `.trikor.yaml`
 

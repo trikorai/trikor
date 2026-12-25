@@ -382,3 +382,145 @@ func TestSavingExactlyZeroWhenRequestsUnchanged(t *testing.T) {
 		}
 	}
 }
+
+// Every caveat that lowers confidence is named; a high-confidence recommendation has none.
+func TestConfidenceReasons(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(w *domain.Workload, u map[string]domain.UsageStats)
+		conf   domain.Confidence
+		want   []string // substrings, one per reason, in order
+	}{
+		{name: "no caveats", conf: domain.High},
+		{
+			name: "coverage below 95%",
+			mutate: func(_ *domain.Workload, u map[string]domain.UsageStats) {
+				setUsage(u, func(s *domain.UsageStats) { s.DataCoverage = 0.9 })
+			},
+			conf: domain.Medium, want: []string{"data coverage 90% (< 95%)"},
+		},
+		{
+			name: "OOM and throttling",
+			mutate: func(_ *domain.Workload, u map[string]domain.UsageStats) {
+				setUsage(u, func(s *domain.UsageStats) { s.OOMKills = 2; s.CPUThrottlePct = 0.2 })
+			},
+			conf: domain.Low, want: []string{"OOMKilled in the window", "CPU throttled"},
+		},
+		{
+			name: "HPA and JVM",
+			mutate: func(w *domain.Workload, _ map[string]domain.UsageStats) {
+				w.HPA = domain.HPAInfo{Enabled: true, MinReplicas: 1, MaxReplicas: 5}
+				w.Containers[0].IsJVM = true
+			},
+			conf: domain.Low, want: []string{"HPA scales this workload", "JVM"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w, u := base()
+			if tt.mutate != nil {
+				tt.mutate(&w, u)
+			}
+			rec := Recommend(w, u, DefaultPolicy(), testRates)
+			if rec.Skipped {
+				t.Fatalf("skipped: %v", rec.Rejections)
+			}
+			if rec.Confidence != tt.conf {
+				t.Errorf("confidence = %s, want %s", rec.Confidence, tt.conf)
+			}
+			if len(rec.ConfidenceReasons) != len(tt.want) {
+				t.Fatalf("reasons = %q, want %d", rec.ConfidenceReasons, len(tt.want))
+			}
+			for i, s := range tt.want {
+				if !strings.Contains(rec.ConfidenceReasons[i], s) {
+					t.Errorf("reason %d = %q, want %q", i, rec.ConfidenceReasons[i], s)
+				}
+			}
+		})
+	}
+}
+
+// Every reason a workload is skipped is kept, not just the first; SkipReason stays the first.
+func TestRejectionsKeepEveryReason(t *testing.T) {
+	twoContainers := func(w *domain.Workload, u map[string]domain.UsageStats) {
+		w.Containers = append(w.Containers, domain.Container{Name: "sidecar", Current: domain.Resources{CPURequestMilli: 100, MemRequestBytes: 64 * mi}})
+		u["sidecar"] = domain.UsageStats{DataCoverage: 0.4}
+	}
+	tests := []struct {
+		name   string
+		mutate func(w *domain.Workload, u map[string]domain.UsageStats)
+		want   []string
+	}{
+		{
+			name: "two containers without enough data",
+			mutate: func(w *domain.Workload, u map[string]domain.UsageStats) {
+				twoContainers(w, u)
+				setUsage(u, func(s *domain.UsageStats) { s.DataCoverage = 0.5 })
+			},
+			want: []string{`container "api" has 50% coverage`, `container "sidecar" has 40% coverage`},
+		},
+		{
+			name: "missing usage and low coverage",
+			mutate: func(w *domain.Workload, u map[string]domain.UsageStats) {
+				twoContainers(w, u)
+				delete(u, "api")
+			},
+			want: []string{`no usage data for container "api"`, `container "sidecar" has 40% coverage`},
+		},
+		{
+			name: "HPA would scale out and below the minimum",
+			mutate: func(w *domain.Workload, u map[string]domain.UsageStats) {
+				w.Replicas = 4
+				w.HPA = domain.HPAInfo{Enabled: true, MinReplicas: 2, MaxReplicas: 10, CPUTargetPct: ptr[int32](70)}
+				w.Containers[0].Current = domain.Resources{CPURequestMilli: 1000, MemRequestBytes: gi}
+				setUsage(u, func(s *domain.UsageStats) { s.CPUP95Milli = 700; s.MemP99Bytes = 800 * mi; s.MemMaxBytes = 800 * mi })
+			},
+			want: []string{"HPA would scale out", "below the $5.00 minimum"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w, u := base()
+			tt.mutate(&w, u)
+			rec := Recommend(w, u, DefaultPolicy(), testRates)
+			if !rec.Skipped || len(rec.Rejections) != len(tt.want) {
+				t.Fatalf("skipped=%v rejections=%q, want %d", rec.Skipped, rec.Rejections, len(tt.want))
+			}
+			for i, s := range tt.want {
+				if !strings.Contains(rec.Rejections[i], s) {
+					t.Errorf("rejection %d = %q, want %q", i, rec.Rejections[i], s)
+				}
+			}
+			if string(rec.SkipReason) != rec.Rejections[0] {
+				t.Errorf("SkipReason %q != first rejection %q", rec.SkipReason, rec.Rejections[0])
+			}
+		})
+	}
+}
+
+// The request change is proposed × new replicas − current × old replicas, summed over containers
+// (the same replica model as the savings), so an HPA scale-out shows up honestly.
+func TestRequestChange(t *testing.T) {
+	w, u := base() // 2 replicas: cpu 1000m → 500m, memory 1Gi → 512Mi
+	rec := Recommend(w, u, DefaultPolicy(), testRates)
+	if rec.CPURequestChangeMilli != -1000 || rec.MemRequestChangeBytes != -gi {
+		t.Errorf("base: change = %dm, %d bytes; want -1000m, -1Gi", rec.CPURequestChangeMilli, rec.MemRequestChangeBytes)
+	}
+
+	w, u = base()
+	w.Replicas = 4
+	w.HPA = domain.HPAInfo{Enabled: true, MinReplicas: 2, MaxReplicas: 10, CPUTargetPct: ptr[int32](70)}
+	w.Containers[0].Current = domain.Resources{CPURequestMilli: 1000, MemRequestBytes: gi}
+	setUsage(u, func(s *domain.UsageStats) { s.MemP99Bytes = 800 * mi; s.MemMaxBytes = 800 * mi })
+	rec = Recommend(w, u, DefaultPolicy(), testRates)
+	// HPA model: replicas 2 → 3. cpu 500×3 − 1000×2 = −500m; memory unchanged per pod, +1 pod = +1Gi.
+	if rec.CPURequestChangeMilli != -500 || rec.MemRequestChangeBytes != gi {
+		t.Errorf("hpa: change = %dm, %d bytes; want -500m, +1Gi", rec.CPURequestChangeMilli, rec.MemRequestChangeBytes)
+	}
+
+	w, u = base()
+	w.Annotations = map[string]string{SkipAnnotation: "true"}
+	if rec = Recommend(w, u, DefaultPolicy(), testRates); rec.CPURequestChangeMilli != 0 || rec.MemRequestChangeBytes != 0 {
+		t.Errorf("skipped: change = %dm, %d bytes; want 0", rec.CPURequestChangeMilli, rec.MemRequestChangeBytes)
+	}
+}

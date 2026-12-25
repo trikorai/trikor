@@ -1,0 +1,119 @@
+{
+  "schema": "trikor.recommendations/v1",
+  "window": "336h0m0s",
+  "window_seconds": 1209600,
+  "assumptions": {
+    "pricing": {
+      "source": "embedded on-demand list-price tables (GCP, AWS, Azure); spot nodes discounted",
+      "cluster_cpu_core_hour_usd": 0.0218,
+      "cluster_memory_gib_hour_usd": 0.0029,
+      "per_workload_node_blend": true,
+      "unpriced_instance_types": [
+        "(no instance-type label)"
+      ]
+    },
+    "policy": {
+      "cpu_percentile": 95,
+      "cpu_headroom_pct": 15,
+      "memory_headroom_pct": 20,
+      "max_reduction_per_pr_pct": 50,
+      "min_coverage_pct": 80,
+      "min_monthly_saving_usd": 5,
+      "cpu_limits": "keep-ratio"
+    }
+  },
+  "savings": {
+    "requested_resource_cost": {
+      "estimated_monthly_saving_usd": 40.5,
+      "kind": "estimate",
+      "basis": "requests × replicas × 730 h/month × unit price; not usage and not your bill"
+    },
+    "cpu_request_change_millicores": -1500,
+    "memory_request_change_bytes": -2566914048,
+    "reclaimable_infrastructure": {
+      "available": false,
+      "reason": "no billing or node-consolidation data: lower requests free capacity, and the bill changes only when nodes are removed"
+    },
+    "verified_billing": {
+      "available": false,
+      "reason": "no billing data"
+    }
+  },
+  "counts": {
+    "recommendations": 1,
+    "skipped": 1
+  },
+  "recommendations": [
+    {
+      "workload": {
+        "cluster": "kind-gitsize",
+        "namespace": "shop",
+        "kind": "Deployment",
+        "name": "checkout"
+      },
+      "skipped": false,
+      "rejections": [],
+      "confidence": "medium",
+      "confidence_reasons": [
+        "data coverage 90% (< 95%) for container \"api\""
+      ],
+      "estimated_monthly_saving_usd": 40.5,
+      "cpu_request_change_millicores": -1500,
+      "memory_request_change_bytes": -2566914048,
+      "containers": [
+        {
+          "name": "api",
+          "current": {
+            "cpu_request_millicores": 1000,
+            "cpu_limit_millicores": 2000,
+            "memory_request_bytes": 2147483648,
+            "memory_limit_bytes": 2147483648
+          },
+          "proposed": {
+            "cpu_request_millicores": 500,
+            "cpu_limit_millicores": 1000,
+            "memory_request_bytes": 1291845632,
+            "memory_limit_bytes": 1291845632
+          },
+          "usage": {
+            "window_seconds": 1209600,
+            "data_coverage": 0.9,
+            "cpu_p50_millicores": 100,
+            "cpu_p95_millicores": 200,
+            "cpu_p99_millicores": 300,
+            "cpu_max_millicores": 400,
+            "memory_p50_bytes": 838860800,
+            "memory_p95_bytes": 943718400,
+            "memory_p99_bytes": 996147200,
+            "memory_max_bytes": 1073741824,
+            "oom_restarts": 0,
+            "restarts": 1,
+            "cpu_throttled_fraction": 0.01
+          },
+          "reasons": [
+            "cpu: p95 200m, +15% headroom → 230m (was 1000m)"
+          ]
+        }
+      ]
+    },
+    {
+      "workload": {
+        "cluster": "kind-gitsize",
+        "namespace": "shop",
+        "kind": "Deployment",
+        "name": "web"
+      },
+      "skipped": true,
+      "rejections": [
+        "no usage data for container \"web\"",
+        "not enough data: container \"nginx\" has 40% coverage, need 80%"
+      ],
+      "confidence": "",
+      "confidence_reasons": [],
+      "estimated_monthly_saving_usd": 0,
+      "cpu_request_change_millicores": 0,
+      "memory_request_change_bytes": 0,
+      "containers": []
+    }
+  ]
+}

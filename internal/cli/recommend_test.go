@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/trikorai/trikor/internal/config"
+	"github.com/trikorai/trikor/internal/schema"
 )
 
 // With the stubs in scan_test.go:
@@ -69,6 +70,55 @@ func TestRecommendJSON(t *testing.T) {
 	}
 }
 
+// Nothing to show must still be a JSON list, not null (found on the lab when every workload
+// was skipped for low coverage).
+func TestRecommendJSONEmptyIsList(t *testing.T) {
+	t.Chdir(t.TempDir())
+	metricsErr = nil
+	out, err := run(t, "recommend", "--context", "kind-gitsize", "--prometheus", "http://p", "-o", "json", "--confidence", "high")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(out) != "[]" {
+		t.Errorf("got %q, want []", out)
+	}
+}
+
+// -o json-v1 is the versioned document: assumptions, honest savings split, evidence. -o json
+// stays the legacy list (TestRecommendJSON).
+func TestRecommendJSONV1(t *testing.T) {
+	t.Chdir(t.TempDir())
+	metricsErr = nil
+	out, err := run(t, "recommend", "--context", "kind-gitsize", "--prometheus", "http://p", "-o", "json-v1", "--show-skipped")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc schema.Recommendations
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("invalid json: %v\n%s", err, out)
+	}
+	if doc.Schema != schema.RecommendationsV1 || doc.Counts.Recommendations != 1 || doc.Counts.Skipped != 1 {
+		t.Errorf("doc = %+v", doc)
+	}
+	p := doc.Assumptions.Policy
+	if p.CPUPercentile != 95 || p.CPUHeadroomPct != 15 || p.MemHeadroomPct != 20 || p.MaxReductionPerPRPct != 50 || p.MinCoveragePct != 80 {
+		t.Errorf("policy = %+v", p)
+	}
+	if doc.Assumptions.Pricing.Source == "" || doc.Assumptions.Pricing.ClusterCPUCoreHourUSD <= 0 {
+		t.Errorf("pricing = %+v", doc.Assumptions.Pricing)
+	}
+	if doc.Savings.VerifiedBilling.Available || doc.Savings.RequestedResourceCost.Kind != "estimate" {
+		t.Errorf("savings = %+v", doc.Savings)
+	}
+	r := doc.Recommendations[0]
+	if r.Workload.Name != "checkout" || len(r.ConfidenceReasons) != 2 || r.CPURequestChangeMillicores >= 0 {
+		t.Errorf("rec = %+v", r)
+	}
+	if !strings.Contains(out, "(< 95%)") {
+		t.Errorf("json-v1 must not HTML-escape:\n%s", out)
+	}
+}
+
 func TestRecommendErrors(t *testing.T) {
 	t.Chdir(t.TempDir())
 	tests := []struct {
@@ -77,7 +127,7 @@ func TestRecommendErrors(t *testing.T) {
 		wantErr string
 	}{
 		{"no prometheus", []string{"recommend", "--context", "kind-gitsize"}, "needs usage data"},
-		{"bad output", []string{"recommend", "--context", "kind-gitsize", "-o", "xml"}, "--output"},
+		{"bad output", []string{"recommend", "--context", "kind-gitsize", "-o", "xml"}, "table|json|json-v1|md"},
 		{"bad confidence", []string{"recommend", "--context", "kind-gitsize", "--confidence", "very"}, "--confidence"},
 		{"prod context", []string{"recommend", "--context", "EKS-PROD", "--prometheus", "http://p"}, "not allowed"},
 	}
