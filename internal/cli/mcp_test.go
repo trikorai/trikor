@@ -11,7 +11,11 @@ import (
 func runMCPCmd(t *testing.T, extra Deps, stdin []string, args ...string) (string, error) {
 	t.Helper()
 	var out bytes.Buffer
-	deps := Deps{NewInventory: fakeInventory, NewMetrics: fakeMetrics, Rates: fakeRates, PR: extra.PR}
+	deps := Deps{NewInventory: fakeInventory, NewMetrics: fakeMetrics, Rates: fakeRates, PR: extra.PR,
+		InstanceRates: extra.InstanceRates, GitChanges: extra.GitChanges}
+	if extra.NewMetrics != nil {
+		deps.NewMetrics = extra.NewMetrics
+	}
 	cmd := NewRootCommand(BuildInfo{Version: "v0.0.1"}, deps, &out)
 	cmd.SetIn(strings.NewReader(strings.Join(stdin, "\n") + "\n"))
 	cmd.SetArgs(append([]string{"mcp"}, args...))

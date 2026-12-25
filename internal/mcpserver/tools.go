@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/trikorai/trikor/internal/domain"
+	"github.com/trikorai/trikor/internal/schema"
 )
 
 // ErrPRDisabled is returned (as a tool error) by create_rightsizing_pr without AllowPR.
@@ -72,6 +73,33 @@ type PROpener interface {
 	CreatePRs(ctx context.Context, req PRRequest) (PRResult, error)
 }
 
+// CheckRequest is a check_manifests call. Paths are relative to the server's check directory.
+type CheckRequest struct {
+	Paths   []string
+	BaseRef string // git ref; its merge base with HEAD is the baseline
+	Before  string // or: a path with baseline manifests (e.g. a rendered base)
+	FailOn  string // error | warn | none; "" = check.failOn
+}
+
+// Checker runs `trikor check` (no cluster, no network). Implemented in internal/cli.
+type Checker interface {
+	Check(ctx context.Context, req CheckRequest) (schema.Check, error)
+}
+
+// VerifyRequest is a verify_pr call.
+type VerifyRequest struct {
+	Baseline string // the PR body (or bare trikor.baseline/v1 JSON)
+	Window   string // "" = 24h
+}
+
+// Verifier runs `trikor verify` against the server's cluster (read-only). Implemented in internal/cli.
+type Verifier interface {
+	Verify(ctx context.Context, req VerifyRequest) (schema.Verification, error)
+}
+
+// MaxBaselineBytes bounds verify_pr's baseline argument (a PR body is far smaller).
+const MaxBaselineBytes = 1 << 20
+
 type tool struct {
 	Name        string         `json:"name"`
 	Description string         `json:"description"`
@@ -113,6 +141,18 @@ func (s *Server) tools() []tool {
 			})},
 		{"savings_summary", "Total monthly savings and workload counts, overall and per namespace.",
 			obj(nil, map[string]any{"namespaces": nsProp, "min_confidence": confProp, "min_saving": savProp})},
+		{"check_manifests", "Read-only CI guardrail (trikor check) on plain Kubernetes manifests in the server's check directory; no cluster. Returns the trikor.check/v1 document: requested-resource cost change at static prices (an estimate, not billing), findings (missing requests/limits, cost increase, budgets) with file:line, and result pass|fail. Report its numbers as given; do not compute new ones.",
+			obj(nil, map[string]any{
+				"paths":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Files or directories relative to the check directory (default: all of it)"},
+				"base_ref": map[string]any{"type": "string", "description": "Git ref to compare against (its merge base with HEAD), e.g. origin/main; default: no baseline (rules only)"},
+				"before":   map[string]any{"type": "string", "description": "Instead of base_ref: a path (relative to the check directory) with the baseline manifests"},
+				"fail_on":  map[string]any{"type": "string", "enum": []string{"error", "warn", "none"}, "description": "What makes result fail (default: check.failOn)"},
+			})},
+		{"verify_pr", "Read-only post-merge check (trikor verify) of a trikor PR against the server's cluster: pass the PR body, which embeds the trikor.baseline/v1 marker. Returns the trikor.verification/v1 document: per workload verified|regressed|not-deployed|drifted|missing|insufficient-data, regressions (OOM kills, throttling), the live vs expected requested-resource change (estimate; billing unavailable), and suggested rollback values. It never changes the cluster or opens a PR. Report its numbers as given.",
+			obj([]string{"baseline"}, map[string]any{
+				"baseline": map[string]any{"type": "string", "description": "The PR body (e.g. from the Git host) or bare trikor.baseline/v1 JSON"},
+				"window":   map[string]any{"type": "string", "description": "Post-change usage window, e.g. 24h (default 24h; cut to the time since the baseline was recorded)"},
+			})},
 		{"create_rightsizing_pr", prDesc,
 			obj(nil, map[string]any{
 				"namespaces": nsProp, "min_confidence": confProp, "min_saving": savProp,
@@ -182,6 +222,8 @@ func (s *Server) handlers() map[string]handler {
 		"explain_workload":      s.explainWorkload,
 		"savings_summary":       s.savingsSummary,
 		"create_rightsizing_pr": s.createPR,
+		"check_manifests":       s.checkManifests,
+		"verify_pr":             s.verifyPR,
 	}
 }
 
@@ -434,6 +476,66 @@ func (s *Server) createPR(ctx context.Context, raw json.RawMessage) (any, error)
 		res.Groups = []PRGroupResult{}
 	}
 	return res, nil
+}
+
+func (s *Server) checkManifests(ctx context.Context, raw json.RawMessage) (any, error) {
+	var a struct {
+		Paths   []string `json:"paths"`
+		BaseRef string   `json:"base_ref"`
+		Before  string   `json:"before"`
+		FailOn  string   `json:"fail_on"`
+	}
+	if err := decode(raw, &a); err != nil {
+		return nil, err
+	}
+	switch a.FailOn {
+	case "", "error", "warn", "none":
+	default:
+		return nil, badArgsError{fmt.Sprintf("fail_on must be error|warn|none, got %q", a.FailOn)}
+	}
+	if a.BaseRef != "" && a.Before != "" {
+		return nil, badArgsError{"pass base_ref or before, not both"}
+	}
+	if strings.HasPrefix(a.BaseRef, "-") {
+		return nil, badArgsError{fmt.Sprintf("base_ref %q is not a git ref", a.BaseRef)}
+	}
+	for _, p := range append(slices.Clone(a.Paths), a.Before) {
+		if strings.HasPrefix(p, "/") || strings.HasPrefix(p, "-") || slices.Contains(strings.Split(p, "/"), "..") {
+			return nil, badArgsError{fmt.Sprintf("path %q must be relative and inside the check directory", p)}
+		}
+	}
+	if s.Checker == nil {
+		return nil, errors.New("check_manifests is not configured on this server")
+	}
+	doc, err := s.Checker.Check(ctx, CheckRequest{Paths: a.Paths, BaseRef: a.BaseRef, Before: a.Before, FailOn: a.FailOn})
+	if err != nil {
+		return nil, fmt.Errorf("check: %w", err)
+	}
+	return doc, nil
+}
+
+func (s *Server) verifyPR(ctx context.Context, raw json.RawMessage) (any, error) {
+	var a struct {
+		Baseline string `json:"baseline"`
+		Window   string `json:"window"`
+	}
+	if err := decode(raw, &a); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(a.Baseline) == "" {
+		return nil, badArgsError{"baseline is required: the body of the trikor PR"}
+	}
+	if len(a.Baseline) > MaxBaselineBytes {
+		return nil, badArgsError{fmt.Sprintf("baseline is larger than %d bytes", MaxBaselineBytes)}
+	}
+	if s.Verifier == nil {
+		return nil, errors.New("verify_pr is not configured on this server")
+	}
+	doc, err := s.Verifier.Verify(ctx, VerifyRequest{Baseline: a.Baseline, Window: a.Window})
+	if err != nil {
+		return nil, fmt.Errorf("verify: %w", err)
+	}
+	return doc, nil
 }
 
 func sumSavings(recs []domain.Recommendation) float64 {

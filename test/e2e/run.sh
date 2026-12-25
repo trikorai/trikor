@@ -151,6 +151,7 @@ grep -q '^::warning file=boutique/manifests.yaml,line=[0-9]*,title=trikor cost-i
 ok "check: snapshot passes; raised request priced, over budget exits 1 with annotations; bad ref exits 2"
 
 echo "mcp (stdio)"
+verify_call=$(python3 -c 'import json,sys; print(json.dumps({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"verify_pr","arguments":{"baseline":open(sys.argv[1]).read(),"window":sys.argv[2]}}}))' "$OUT/baseline-pending.json" "$WINDOW")
 printf '%s\n' \
 	'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"e2e","version":"0"}}}' \
 	'{"jsonrpc":"2.0","method":"notifications/initialized"}' \
@@ -161,22 +162,31 @@ printf '%s\n' \
 	'{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"explain_workload","arguments":{"namespace":"boutique","name":"frontend"}}}' \
 	'{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"create_rightsizing_pr","arguments":{}}}' \
 	'{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"scan_cluster","arguments":{"context":"eks-prod"}}}' \
-	| lab mcp > "$OUT/mcp.out" 2> "$OUT/mcp.err" || fail "mcp exited non-zero"
+	'{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"check_manifests","arguments":{"paths":["boutique"]}}}' \
+	"$verify_call" \
+	'{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"check_manifests","arguments":{"paths":["../"]}}}' \
+	| lab mcp --check-dir "$REPO" > "$OUT/mcp.out" 2> "$OUT/mcp.err" || fail "mcp exited non-zero"
 python3 - "$OUT/mcp.out" <<'EOF' || fail "mcp responses"
 import json, sys
 got = {m["id"]: m for m in map(json.loads, open(sys.argv[1])) if "id" in m}
-assert sorted(got) == list(range(1, 9)), f"ids {sorted(got)}"
+assert sorted(got) == list(range(1, 12)), f"ids {sorted(got)}"
 assert got[1]["result"]["protocolVersion"] == "2025-06-18"
 names = {t["name"] for t in got[2]["result"]["tools"]}
-assert names == {"scan_cluster", "list_recommendations", "explain_workload", "savings_summary", "create_rightsizing_pr"}, names
+assert names == {"scan_cluster", "list_recommendations", "explain_workload", "savings_summary", "check_manifests", "verify_pr", "create_rightsizing_pr"}, names
 for i in (3, 4, 5, 6):
     r = got[i]["result"]
     assert not r["isError"], (i, r)
     json.loads(r["content"][0]["text"])
 assert got[7]["result"]["isError"] and "--allow-pr" in got[7]["result"]["content"][0]["text"], "PR tool must be refused"
 assert got[8]["error"]["code"] == -32602, "a model must not be able to pass a context"
+ck = json.loads(got[9]["result"]["content"][0]["text"])
+assert not got[9]["result"]["isError"] and ck["schema"] == "trikor.check/v1" and ck["result"] == "pass" and len(ck["workloads"]) >= 12, ck
+vr = json.loads(got[10]["result"]["content"][0]["text"])
+assert not got[10]["result"]["isError"] and vr["schema"] == "trikor.verification/v1", vr
+assert all(w["status"] == "not-deployed" for w in vr["workloads"]) and vr["verified_billing"]["available"] is False
+assert got[11]["error"]["code"] == -32602, "check_manifests must not read outside --check-dir"
 EOF
-ok "mcp: tools work; PR tool refused without --allow-pr; context argument rejected"
+ok "mcp: tools work (incl. check_manifests, verify_pr); PR tool refused without --allow-pr; context argument and paths outside --check-dir rejected"
 
 echo "prometheus queries"
 TRIKOR_LAB_PROMETHEUS=$PROM TRIKOR_LAB_WINDOW=$WINDOW go test -tags lab -count=1 -run TestLiveQueries ./internal/collector/prom/ > "$OUT/promql.txt" 2>&1 || fail "live PromQL test"

@@ -6,6 +6,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -13,12 +14,14 @@ import (
 	"github.com/trikorai/trikor/internal/domain"
 	"github.com/trikorai/trikor/internal/mcpserver"
 	"github.com/trikorai/trikor/internal/recommender"
+	"github.com/trikorai/trikor/internal/schema"
 )
 
 type mcpFlags struct {
 	scanFlags
 	allowPR             bool
 	repo, repoURL, base string
+	checkDir            string
 }
 
 func newMCPCommand(info BuildInfo, deps Deps) *cobra.Command {
@@ -26,10 +29,12 @@ func newMCPCommand(info BuildInfo, deps Deps) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "mcp",
 		Short: "Run an MCP server on stdio (read-only; PRs only with --allow-pr)",
-		Long: `Serves scan_cluster, list_recommendations, explain_workload, savings_summary and
-create_rightsizing_pr as MCP tools (newline-delimited JSON-RPC on stdin/stdout).
-Every tool call re-reads the cluster and Prometheus. create_rightsizing_pr is refused unless --allow-pr
-is set, and it patches only the repo given by --repo (the model cannot choose another one).
+		Long: `Serves scan_cluster, list_recommendations, explain_workload, savings_summary, check_manifests,
+verify_pr and create_rightsizing_pr as MCP tools (newline-delimited JSON-RPC on stdin/stdout).
+Every tool call re-reads the cluster and Prometheus. check_manifests reads only files inside
+--check-dir; verify_pr reads only the --context cluster; both are read-only and never open PRs.
+create_rightsizing_pr is refused unless --allow-pr is set, and it patches only the repo given by
+--repo (the model cannot choose another one).
 Example: claude mcp add trikor -- trikor mcp --context kind-gitsize --prometheus http://localhost:9090`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -42,6 +47,7 @@ Example: claude mcp add trikor -- trikor mcp --context kind-gitsize --prometheus
 	f.StringVar(&fl.repo, "repo", "", "GitOps repo URL or local path used by create_rightsizing_pr")
 	f.StringVar(&fl.repoURL, "repo-url", "", "canonical repo URL for ArgoCD matching (default: --repo when it is a URL)")
 	f.StringVar(&fl.base, "base", "", "base branch for PRs (default: the repo's default branch)")
+	f.StringVar(&fl.checkDir, "check-dir", ".", "directory check_manifests may read (nothing outside it, symlinks included)")
 	return cmd
 }
 
@@ -62,10 +68,15 @@ func runMCP(cmd *cobra.Command, info BuildInfo, deps Deps, fl *mcpFlags) error {
 	if _, err := deps.NewInventory(fl.kubeconfig, fl.kubeContext, cfg.Kube.AllowedContexts); err != nil {
 		return err
 	}
-	b := &mcpBackend{deps: deps, fl: fl, configPath: path, configMustExist: mustExist}
+	root, err := os.OpenRoot(fl.checkDir)
+	if err != nil {
+		return fmt.Errorf("--check-dir: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	b := &mcpBackend{deps: deps, fl: fl, configPath: path, configMustExist: mustExist, checkRoot: root}
 	srv := &mcpserver.Server{
 		Name: "trikor", Version: info.Version,
-		Scanner: b, Recommender: b, AllowPR: fl.allowPR,
+		Scanner: b, Recommender: b, Checker: b, Verifier: b, AllowPR: fl.allowPR,
 	}
 	if fl.allowPR {
 		srv.PR = b
@@ -79,6 +90,28 @@ type mcpBackend struct {
 	fl              *mcpFlags
 	configPath      string
 	configMustExist bool
+	checkRoot       *os.Root // check_manifests reads only through this
+}
+
+// Check implements mcpserver.Checker with the same code as `trikor check` (read-only, no cluster).
+func (b *mcpBackend) Check(ctx context.Context, req mcpserver.CheckRequest) (schema.Check, error) {
+	cfg, err := config.LoadFile(b.configPath, b.configMustExist)
+	if err != nil {
+		return schema.Check{}, err
+	}
+	return checkDoc(ctx, b.deps, cfg, checkInput{
+		base: req.BaseRef, before: req.Before, failOn: req.FailOn, paths: req.Paths,
+		repo: b.fl.checkDir, files: rootFiles{root: b.checkRoot},
+	})
+}
+
+// Verify implements mcpserver.Verifier with the same code as `trikor verify`, without --rollback:
+// it reads the cluster and Prometheus and never opens a PR.
+func (b *mcpBackend) Verify(ctx context.Context, req mcpserver.VerifyRequest) (schema.Verification, error) {
+	sf := b.fl.scanFlags
+	sf.window = req.Window
+	v, _, _, err := verifyDoc(ctx, b.deps, sf, b.configPath, b.configMustExist, []byte(req.Baseline), time.Now())
+	return v, err
 }
 
 // data gathers fresh cluster data; namespaces from the tool call override --namespace.

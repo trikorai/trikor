@@ -70,6 +70,14 @@ func TestChangedSince(t *testing.T) {
 	if got := strings.Join(c.Paths, ","); got != "a.yaml,gone.yaml,new.yaml" || string(c.Base["a.yaml"]) != "cpu: 1\n" {
 		t.Errorf("subdir: paths = %s, base %q", got, c.Base)
 	}
+	for _, bad := range []string{"", "--output=/tmp/x", "-p"} {
+		if _, err := ChangedSince(context.Background(), dir, bad, nil); err == nil || !strings.Contains(err.Error(), "invalid base ref") {
+			t.Errorf("ref %q: err = %v", bad, err)
+		}
+	}
+	if _, err := ChangedSince(context.Background(), dir, "main", []string{"--exec=x"}); err == nil || !strings.Contains(err.Error(), "invalid path") {
+		t.Errorf("option-like path: err = %v", err)
+	}
 	if _, err := ChangedSince(context.Background(), dir, "nope", nil); err == nil || !strings.Contains(err.Error(), "merge base of nope") {
 		t.Errorf("unknown ref: err = %v", err)
 	}

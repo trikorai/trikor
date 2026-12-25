@@ -149,6 +149,12 @@ claude mcp add trikor -- ./bin/trikor mcp --context kind-gitsize --prometheus ht
 Then ask: *"Find my five most over-provisioned deployments and open PRs for the high-confidence ones."*
 PR creation through MCP is disabled unless you start the server with `--allow-pr --repo ...`.
 
+Two more read-only tools return the same versioned JSON as the CLI:
+- `check_manifests` runs `trikor check` on files inside `--check-dir` (default: the current directory). Nothing outside it is read, symlinks included.
+- `verify_pr` runs `trikor verify` on a PR body against the server's cluster. It suggests rollback values and never applies them.
+
+The agent reads the numbers; it never computes them.
+
 ## Supported setups
 
 | Source | Status |

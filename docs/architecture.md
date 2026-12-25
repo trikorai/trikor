@@ -706,7 +706,20 @@ Official MCP Go SDK, stdio transport, started with `trikor mcp`.
 | `list_recommendations` | Recommendations with filters (namespace, min saving, confidence) | No |
 | `explain_workload` | Usage stats + reasons for one workload | No |
 | `savings_summary` | Totals by namespace / team label | No |
+| `check_manifests` | `trikor check` on manifests in `--check-dir` (no cluster) → `trikor.check/v1` | No |
+| `verify_pr` | `trikor verify` of a PR body against the `--context` cluster → `trikor.verification/v1` (rollback values suggested, never applied) | No |
 | `create_rightsizing_pr` | Opens PRs for selected recommendations | Yes — only if started with `--allow-pr` |
+
+`check_manifests` and `verify_pr` run the CLI's own code (`checkDoc`, `verifyDoc`), so a tool
+call and the command give the same document and the same numbers. The model reads structured
+output and never computes a figure.
+- **`check_manifests` file access.** Every file is read through an `os.Root` opened on
+  `--check-dir` (default: the server's working directory). Absolute paths, `..`, and symlinks
+  that leave it are refused. A `base_ref` that starts with `-` is refused, so it can't become a
+  git option. A failing check is data (`result: fail`), not a tool error.
+- **`verify_pr` scope.** It takes the PR body as text (≤ 1 MiB) and reads only the server's
+  `--context`; the model can't pass a context. It has no rollback option and never reaches the
+  PR opener, even with `--allow-pr`.
 
 Usage: `claude mcp add trikor -- trikor mcp --context dev` →
 "find my top 5 wasteful deployments and open PRs for the high-confidence ones."

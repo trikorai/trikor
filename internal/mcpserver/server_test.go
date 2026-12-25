@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/trikorai/trikor/internal/domain"
+	"github.com/trikorai/trikor/internal/schema"
 )
 
 type fakeScanner struct {
@@ -160,7 +161,7 @@ func TestToolsList(t *testing.T) {
 			t.Errorf("tool %v lacks description/schema", tl["name"])
 		}
 	}
-	want := "scan_cluster,list_recommendations,explain_workload,savings_summary,create_rightsizing_pr"
+	want := "scan_cluster,list_recommendations,explain_workload,savings_summary,check_manifests,verify_pr,create_rightsizing_pr"
 	if strings.Join(names, ",") != want {
 		t.Errorf("tools = %v", names)
 	}
@@ -423,5 +424,117 @@ func TestToolsListMarksDisabledPR(t *testing.T) {
 		if strings.Contains(desc, "DISABLED") == allow {
 			t.Errorf("allow=%v description=%q", allow, desc)
 		}
+	}
+}
+
+type fakeChecker struct {
+	doc  schema.Check
+	err  error
+	got  CheckRequest
+	call int
+}
+
+func (f *fakeChecker) Check(_ context.Context, r CheckRequest) (schema.Check, error) {
+	f.call++
+	f.got = r
+	return f.doc, f.err
+}
+
+type fakeVerifier struct {
+	doc  schema.Verification
+	err  error
+	got  VerifyRequest
+	call int
+}
+
+func (f *fakeVerifier) Verify(_ context.Context, r VerifyRequest) (schema.Verification, error) {
+	f.call++
+	f.got = r
+	return f.doc, f.err
+}
+
+func TestCheckManifestsTool(t *testing.T) {
+	f := newFixture(false)
+	ck := &fakeChecker{doc: schema.Check{Schema: schema.CheckV1, Result: "fail", Summary: schema.CheckSummary{MonthlyCostChangeUSD: 27.74, Errors: 1}}}
+	f.srv.Checker = ck
+	resp := f.call(t, toolReq(1, "check_manifests", `{"paths":["deploy"],"base_ref":"origin/main","fail_on":"warn"}`))[0]
+	text, isErr := toolText(t, resp)
+	if isErr {
+		t.Fatalf("tool error: %s", text)
+	}
+	var doc schema.Check
+	if err := json.Unmarshal([]byte(text), &doc); err != nil || doc.Schema != schema.CheckV1 || doc.Summary.MonthlyCostChangeUSD != 27.74 || doc.Result != "fail" {
+		t.Errorf("doc = %+v (%v)\n%s", doc, err, text)
+	}
+	if g := ck.got; strings.Join(g.Paths, ",") != "deploy" || g.BaseRef != "origin/main" || g.FailOn != "warn" {
+		t.Errorf("request = %+v", g)
+	}
+	// A failing check is data, not a tool error: the model reads result and findings.
+	tests := []struct{ name, args, want string }{
+		{"absolute path", `{"paths":["/etc"]}`, "must be relative"},
+		{"parent path", `{"paths":["a/../../x"]}`, "must be relative"},
+		{"before outside", `{"before":"../base"}`, "must be relative"},
+		{"option-like ref", `{"base_ref":"--output=x"}`, "not a git ref"},
+		{"both baselines", `{"base_ref":"main","before":"b"}`, "not both"},
+		{"bad fail_on", `{"fail_on":"maybe"}`, "fail_on must be"},
+		{"unknown key", `{"repo":"/"}`, "unknown field"},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp := f.call(t, toolReq(10+i, "check_manifests", tt.args))[0]
+			e, ok := resp["error"].(map[string]any)
+			if !ok || e["code"].(float64) != codeInvalidParams || !strings.Contains(e["message"].(string), tt.want) {
+				t.Errorf("resp = %v, want -32602 %q", resp, tt.want)
+			}
+		})
+	}
+	if ck.call != 1 {
+		t.Errorf("invalid calls reached the checker: %d calls", ck.call)
+	}
+	ck.err = errors.New("no merge base")
+	if text, isErr := toolText(t, f.call(t, toolReq(30, "check_manifests", `{}`))[0]); !isErr || !strings.Contains(text, "no merge base") {
+		t.Errorf("backend error = %q, %v", text, isErr)
+	}
+	f.srv.Checker = nil
+	if text, isErr := toolText(t, f.call(t, toolReq(31, "check_manifests", `{}`))[0]); !isErr || !strings.Contains(text, "not configured") {
+		t.Errorf("unconfigured = %q", text)
+	}
+}
+
+func TestVerifyPRTool(t *testing.T) {
+	f := newFixture(false) // no --allow-pr: verify is read-only and needs none
+	vf := &fakeVerifier{doc: schema.Verification{Schema: schema.VerificationV1, Result: "regressed",
+		Workloads: []schema.VerifiedWorkload{{Status: "regressed", Rollback: &schema.Rollback{Advice: "revert"}}}}}
+	f.srv.Verifier = vf
+	text, isErr := toolText(t, f.call(t, toolReq(1, "verify_pr", `{"baseline":"## PR\n<!-- trikor.baseline/v1\n{}\n-->","window":"6h"}`))[0])
+	if isErr {
+		t.Fatalf("tool error: %s", text)
+	}
+	var doc schema.Verification
+	if err := json.Unmarshal([]byte(text), &doc); err != nil || doc.Schema != schema.VerificationV1 || doc.Workloads[0].Rollback == nil {
+		t.Errorf("doc = %+v (%v)", doc, err)
+	}
+	if vf.got.Window != "6h" || !strings.Contains(vf.got.Baseline, "trikor.baseline/v1") {
+		t.Errorf("request = %+v", vf.got)
+	}
+	if f.pr.call != 0 {
+		t.Error("verify_pr must never reach the PR opener")
+	}
+	big := `{"baseline":"` + strings.Repeat("x", MaxBaselineBytes+1) + `"}`
+	for i, tt := range []struct{ args, want string }{
+		{`{}`, "baseline is required"},
+		{`{"baseline":"  "}`, "baseline is required"},
+		{big, "larger than"},
+		{`{"baseline":"x","context":"eks-prod"}`, "unknown field"},
+		{`{"baseline":"x","rollback":true}`, "unknown field"},
+	} {
+		resp := f.call(t, toolReq(10+i, "verify_pr", tt.args))[0]
+		e, ok := resp["error"].(map[string]any)
+		if !ok || !strings.Contains(e["message"].(string), tt.want) {
+			t.Errorf("%d: resp = %v, want %q", i, resp, tt.want)
+		}
+	}
+	if vf.call != 1 {
+		t.Errorf("invalid calls reached the verifier: %d", vf.call)
 	}
 }

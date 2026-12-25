@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -93,41 +94,18 @@ func runVerify(cmd *cobra.Command, deps Deps, fl *verifyFlags) error {
 	if fl.createPR && !fl.rollback {
 		return errors.New("--create-pr only applies with --rollback")
 	}
-	b, err := readBaseline(cmd.InOrStdin(), fl.baseline)
+	src, err := readBaselineFile(cmd.InOrStdin(), fl.baseline)
 	if err != nil {
 		return err
 	}
-	for _, w := range b.Workloads {
-		if w.Workload.Cluster != fl.kubeContext {
-			return fmt.Errorf("baseline workload %s/%s is from cluster %q, but --context is %q: pass --context %s", w.Workload.Namespace, w.Workload.Name, w.Workload.Cluster, fl.kubeContext, w.Workload.Cluster)
-		}
-	}
-	now := time.Now()
-	window, notes, err := verifyWindow(fl.window, b.RecordedAt, now)
+	cfgPath, err := cmd.Flags().GetString("config")
 	if err != nil {
-		return err
+		return fmt.Errorf("read --config flag: %w", err)
 	}
-	sf := fl.scanFlags
-	sf.window = window.String()
-	if len(sf.namespaces) == 0 {
-		for _, w := range b.Workloads {
-			if !slices.Contains(sf.namespaces, w.Workload.Namespace) {
-				sf.namespaces = append(sf.namespaces, w.Workload.Namespace)
-			}
-		}
-	}
-	d, err := gather(cmd, deps, &sf)
+	v, d, policies, err := verifyDoc(cmd.Context(), deps, fl.scanFlags, cfgPath, cmd.Flags().Changed("config"), src, time.Now())
 	if err != nil {
-		return err
+		return fmt.Errorf("baseline %s: %w", fl.baseline, err)
 	}
-	if d.rows == nil {
-		return errors.New("verify needs usage data: pass --prometheus or set prometheus.url in config")
-	}
-	policies := policiesFromConfig(d.cfg.Policy)
-	v := verify.Evaluate(b, liveWorkloads(d, policies, fl.kubeContext), verify.Options{
-		Window: window, WindowNotes: notes, Now: now,
-		MinCoverage: policies.base.MinCoverage, ThrottleThreshold: policies.base.ThrottleThreshold,
-	})
 	out := cmd.OutOrStdout()
 	if err := render(out, v); err != nil {
 		return err
@@ -147,7 +125,7 @@ func runVerify(cmd *cobra.Command, deps Deps, fl *verifyFlags) error {
 	}
 }
 
-func readBaseline(stdin io.Reader, path string) (schema.Baseline, error) {
+func readBaselineFile(stdin io.Reader, path string) ([]byte, error) {
 	var src []byte
 	var err error
 	if path == "-" {
@@ -156,13 +134,49 @@ func readBaseline(stdin io.Reader, path string) (schema.Baseline, error) {
 		src, err = os.ReadFile(path)
 	}
 	if err != nil {
-		return schema.Baseline{}, fmt.Errorf("read baseline %s: %w", path, err)
+		return nil, fmt.Errorf("read baseline %s: %w", path, err)
 	}
+	return src, nil
+}
+
+// verifyDoc is the one implementation behind `trikor verify` and the MCP verify_pr tool: parse
+// the baseline, refuse another cluster, cut the window, read the cluster and Prometheus
+// (read-only) and evaluate. sf.window is the requested window ("" = 24h).
+func verifyDoc(ctx context.Context, deps Deps, sf scanFlags, configPath string, configMustExist bool, src []byte, now time.Time) (schema.Verification, *clusterData, policySet, error) {
 	b, err := schema.ParseBaseline(src)
 	if err != nil {
-		return schema.Baseline{}, fmt.Errorf("baseline %s: %w", path, err)
+		return schema.Verification{}, nil, policySet{}, err
 	}
-	return b, nil
+	for _, w := range b.Workloads {
+		if w.Workload.Cluster != sf.kubeContext {
+			return schema.Verification{}, nil, policySet{}, fmt.Errorf("baseline workload %s/%s is from cluster %q, but the context is %q: pass --context %s", w.Workload.Namespace, w.Workload.Name, w.Workload.Cluster, sf.kubeContext, w.Workload.Cluster)
+		}
+	}
+	window, notes, err := verifyWindow(sf.window, b.RecordedAt, now)
+	if err != nil {
+		return schema.Verification{}, nil, policySet{}, err
+	}
+	sf.window = window.String()
+	if len(sf.namespaces) == 0 {
+		for _, w := range b.Workloads {
+			if !slices.Contains(sf.namespaces, w.Workload.Namespace) {
+				sf.namespaces = append(sf.namespaces, w.Workload.Namespace)
+			}
+		}
+	}
+	d, err := gatherCtx(ctx, deps, &sf, configPath, configMustExist)
+	if err != nil {
+		return schema.Verification{}, nil, policySet{}, err
+	}
+	if d.rows == nil {
+		return schema.Verification{}, nil, policySet{}, errors.New("verify needs usage data: pass --prometheus or set prometheus.url in config")
+	}
+	policies := policiesFromConfig(d.cfg.Policy)
+	v := verify.Evaluate(b, liveWorkloads(d, policies, sf.kubeContext), verify.Options{
+		Window: window, WindowNotes: notes, Now: now,
+		MinCoverage: policies.base.MinCoverage, ThrottleThreshold: policies.base.ThrottleThreshold,
+	})
+	return v, d, policies, nil
 }
 
 // verifyWindow is --window (default 24h), cut to the time since the baseline was recorded:

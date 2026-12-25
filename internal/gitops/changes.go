@@ -25,6 +25,14 @@ type Changes struct {
 // The merge base (not ref itself) is the baseline, so commits that landed on the base branch
 // after the PR branched off do not count as changes made by the PR.
 func ChangedSince(ctx context.Context, dir, ref string, paths []string) (Changes, error) {
+	if ref == "" || strings.HasPrefix(ref, "-") {
+		return Changes{}, fmt.Errorf("invalid base ref %q", ref) // never let a ref become a git option
+	}
+	for _, p := range paths {
+		if strings.HasPrefix(p, "-") {
+			return Changes{}, fmt.Errorf("invalid path %q", p)
+		}
+	}
 	if len(paths) == 0 {
 		paths = []string{"."}
 	}

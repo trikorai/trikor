@@ -106,16 +106,54 @@ func runCheck(cmd *cobra.Command, deps Deps, fl *checkFlags, args []string) erro
 	if err != nil {
 		return err
 	}
+	if len(args) == 0 {
+		args = []string{"."}
+	}
+	in := checkInput{base: fl.base, before: fl.before, failOn: fl.failOn, paths: args, files: osFiles{dir: fl.repo}, repo: fl.repo}
+	doc, err := checkDoc(cmd.Context(), deps, cfg, in)
+	if err != nil {
+		return err
+	}
+	if err := render(cmd.OutOrStdout(), doc); err != nil {
+		return err
+	}
+	if doc.Result == "fail" {
+		return &ExitError{Code: ExitPolicy, Err: fmt.Errorf("check failed: %d error(s), %d warning(s) (fail-on %s)", doc.Summary.Errors, doc.Summary.Warnings, doc.FailOn)}
+	}
+	return nil
+}
+
+// checkInput is one check request, from the CLI or the MCP tool.
+type checkInput struct {
+	base, before, failOn string
+	paths                []string
+	repo                 string // where git runs (--base)
+	files                checkFiles
+}
+
+// checkFiles reads manifests: osFiles for the CLI, rootFiles (confined to one directory) for MCP.
+type checkFiles interface {
+	read(rel string) ([]byte, error)          // a repo-relative file
+	collect(rel string) ([]guard.File, error) // manifests under a repo-relative path
+	collectBefore(p string) ([]guard.File, error)
+}
+
+// checkDoc runs a check: config rules and prices, both sides of the change, guard.Run. It is the
+// one implementation behind `trikor check` and the MCP check_manifests tool.
+func checkDoc(ctx context.Context, deps Deps, cfg config.Config, in checkInput) (schema.Check, error) {
+	if in.base != "" && in.before != "" {
+		return schema.Check{}, errors.New("use --base or --before, not both")
+	}
 	c := cfg.Check
-	if fl.failOn != "" {
-		if fl.failOn != "error" && fl.failOn != "warn" && fl.failOn != "none" {
-			return fmt.Errorf("--fail-on must be error|warn|none, got %q", fl.failOn)
+	if in.failOn != "" {
+		if in.failOn != "error" && in.failOn != "warn" && in.failOn != "none" {
+			return schema.Check{}, fmt.Errorf("--fail-on must be error|warn|none, got %q", in.failOn)
 		}
-		c.FailOn = fl.failOn
+		c.FailOn = in.failOn
 	}
 	rates, source, err := checkRates(c.Pricing, deps.InstanceRates)
 	if err != nil {
-		return err
+		return schema.Check{}, err
 	}
 	opts := guard.Options{
 		Rates: rates, PricingSource: source, DaemonSetNodes: c.DaemonSetNodes,
@@ -126,35 +164,28 @@ func runCheck(cmd *cobra.Command, deps Deps, fl *checkFlags, args []string) erro
 		},
 		FailOn: c.FailOn,
 	}
-	if len(args) == 0 {
-		args = []string{"."}
+	if len(in.paths) == 0 {
+		in.paths = []string{"."}
 	}
-	base, head, err := checkInputs(cmd.Context(), deps, fl, args, &opts)
+	base, head, err := checkInputs(ctx, deps, in, &opts)
 	if err != nil {
-		return err
+		return schema.Check{}, err
 	}
-	doc := guard.Run(base, head, opts)
-	if err := render(cmd.OutOrStdout(), doc); err != nil {
-		return err
-	}
-	if doc.Result == "fail" {
-		return &ExitError{Code: ExitPolicy, Err: fmt.Errorf("check failed: %d error(s), %d warning(s) (fail-on %s)", doc.Summary.Errors, doc.Summary.Warnings, doc.FailOn)}
-	}
-	return nil
+	return guard.Run(base, head, opts), nil
 }
 
 // checkInputs reads both sides of the change and records the baseline in opts.
-func checkInputs(ctx context.Context, deps Deps, fl *checkFlags, args []string, opts *guard.Options) (base, head []guard.File, err error) {
+func checkInputs(ctx context.Context, deps Deps, in checkInput, opts *guard.Options) (base, head []guard.File, err error) {
 	switch {
-	case fl.base != "":
+	case in.base != "":
 		if deps.GitChanges == nil {
 			return nil, nil, errors.New("--base needs git support, which this build does not have")
 		}
-		ch, err := deps.GitChanges(ctx, fl.repo, fl.base, args)
+		ch, err := deps.GitChanges(ctx, in.repo, in.base, in.paths)
 		if err != nil {
 			return nil, nil, err
 		}
-		opts.Base, opts.BaseCommit = fl.base, ch.MergeBase
+		opts.Base, opts.BaseCommit = in.base, ch.MergeBase
 		for _, p := range ch.Paths {
 			if !search.IsManifest(path.Base(p)) || !search.InManifestDir(p) {
 				continue
@@ -162,7 +193,7 @@ func checkInputs(ctx context.Context, deps Deps, fl *checkFlags, args []string, 
 			if src, ok := ch.Base[p]; ok {
 				base = append(base, guard.File{Path: p, Src: src})
 			}
-			src, err := os.ReadFile(filepath.Join(fl.repo, filepath.FromSlash(p)))
+			src, err := in.files.read(p)
 			switch {
 			case errors.Is(err, fs.ErrNotExist): // deleted by the change
 			case err != nil:
@@ -172,20 +203,74 @@ func checkInputs(ctx context.Context, deps Deps, fl *checkFlags, args []string, 
 			}
 		}
 		return base, head, nil
-	case fl.before != "":
-		opts.Base = fl.before
-		if base, err = collect(fl.before, ""); err != nil {
+	case in.before != "":
+		opts.Base = in.before
+		if base, err = in.files.collectBefore(in.before); err != nil {
 			return nil, nil, err
 		}
 	}
-	for _, a := range args {
-		files, err := collect(filepath.Join(fl.repo, a), fl.repo)
+	for _, a := range in.paths {
+		files, err := in.files.collect(a)
 		if err != nil {
 			return nil, nil, err
 		}
 		head = append(head, files...)
 	}
 	return base, head, nil
+}
+
+// osFiles reads from the file system as the user running the CLI.
+type osFiles struct{ dir string }
+
+func (f osFiles) read(rel string) ([]byte, error) {
+	return os.ReadFile(filepath.Join(f.dir, filepath.FromSlash(rel)))
+}
+
+func (f osFiles) collect(rel string) ([]guard.File, error) {
+	return collect(filepath.Join(f.dir, rel), f.dir)
+}
+
+// collectBefore: --before is a path as given (relative to the working directory).
+func (f osFiles) collectBefore(p string) ([]guard.File, error) { return collect(p, "") }
+
+// rootFiles reads only inside one directory (os.Root: "..", absolute paths and symlinks that
+// leave it are refused), for tool calls whose paths come from a model.
+type rootFiles struct{ root *os.Root }
+
+func (f rootFiles) read(rel string) ([]byte, error) { return f.root.ReadFile(filepath.FromSlash(rel)) }
+
+func (f rootFiles) collectBefore(p string) ([]guard.File, error) { return f.collect(p) }
+
+func (f rootFiles) collect(rel string) ([]guard.File, error) {
+	rel = path.Clean(filepath.ToSlash(rel))
+	if !filepath.IsLocal(rel) && rel != "." {
+		return nil, fmt.Errorf("path %q must be relative and inside the check directory", rel)
+	}
+	var out []guard.File
+	err := fs.WalkDir(f.root.FS(), rel, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if p != rel && !search.InManifestDir(p+"/x") {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !search.IsManifest(d.Name()) || !search.InManifestDir(p) {
+			return nil
+		}
+		src, err := f.read(p)
+		if err != nil {
+			return err
+		}
+		out = append(out, guard.File{Path: p, Src: src})
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read manifests in %s: %w", rel, err)
+	}
+	return out, nil
 }
 
 // collect reads the manifest files under root (a file or a directory), named relative to rel

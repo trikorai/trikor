@@ -31,7 +31,7 @@ once you have what you need. Don't read everything up front, because it wastes t
 | `internal/gitops`, `internal/provider/{github,gitlab}` | temp clone via `git` CLI; PRs/MRs via net/http |
 | `internal/prflow` | Plan (group per file) + Runner + deterministic PR body; optional `Explainer` |
 | `internal/report` | waste audit HTML/MD/JSON + idle CPU/mem + idle GPU section |
-| `internal/mcpserver` | stdlib MCP over stdio (newline-delimited JSON-RPC); 5 tools behind interfaces; PR tool needs `AllowPR` |
+| `internal/mcpserver` | stdlib MCP over stdio (newline-delimited JSON-RPC); 7 tools behind interfaces (`check_manifests`, `verify_pr` return `internal/schema` documents, read-only); PR tool needs `AllowPR` |
 | `internal/explain` | optional LLM PR-body rewrite (Anthropic via net/http); number check + redact; off by default |
 | `internal/testutil` | `Golden()` helper (`-update` flag) |
 | `charts/trikor` | Helm CronJob chart (read-only RBAC) |

@@ -11,7 +11,8 @@
 // docs/tasks.md Decisions) and can be swapped for the SDK later because the tools sit behind
 // the Scanner, Recommender and PROpener interfaces.
 //
-// The package imports only internal/domain. Cluster, Prometheus and Git access are injected.
+// The package imports only internal/domain and internal/schema (the versioned wire types that
+// check_manifests and verify_pr return). Cluster, Prometheus and Git access are injected.
 package mcpserver
 
 import (
@@ -43,6 +44,10 @@ type Server struct {
 	Scanner       Scanner
 	Recommender   Recommender
 	PR            PROpener
+	// Checker and Verifier back the read-only check_manifests and verify_pr tools; nil = the
+	// tool is listed but returns a tool error.
+	Checker  Checker
+	Verifier Verifier
 	// AllowPR enables create_rightsizing_pr. When false the tool is still listed
 	// (so clients can discover it) but every call returns a tool error.
 	AllowPR bool
