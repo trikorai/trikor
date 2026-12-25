@@ -192,4 +192,22 @@ echo "prometheus queries"
 TRIKOR_LAB_PROMETHEUS=$PROM TRIKOR_LAB_WINDOW=$WINDOW go test -tags lab -count=1 -run TestLiveQueries ./internal/collector/prom/ > "$OUT/promql.txt" 2>&1 || fail "live PromQL test"
 ok "every PromQL query runs on the lab Prometheus"
 
+echo "serve (/metrics)"
+SERVE_ADDR=${TRIKOR_LAB_SERVE_ADDR:-127.0.0.1:18090}
+"$G" serve --context kind-gitsize --kubeconfig "$KC" -n boutique --prometheus "$PROM" --window "$WINDOW" \
+  --listen "$SERVE_ADDR" --interval 1h > "$OUT/serve.log" 2>&1 &
+SERVE_PID=$!
+trap 'kill $SERVE_PID 2>/dev/null || true' EXIT
+i=0; until curl -fsS "http://$SERVE_ADDR/readyz" > /dev/null 2>&1; do
+  i=$((i + 1)); [ $i -lt 60 ] || fail "serve: not ready after 60s"; sleep 1
+done
+curl -fsS -D "$OUT/metrics.headers" "http://$SERVE_ADDR/metrics" > "$OUT/metrics.txt" || fail "serve: GET /metrics"
+grep -qi '^content-type: text/plain; version=0.0.4' "$OUT/metrics.headers" || fail "serve: wrong content type"
+grep -q '^trikor_last_scan_success{cluster="kind-gitsize"} 1$' "$OUT/metrics.txt" || fail "serve: last scan not successful"
+[ "$(grep -c '^trikor_container_requests{.*resource="cpu"' "$OUT/metrics.txt")" -ge 12 ] || fail "serve: expected 12+ containers (skipped ones included)"
+grep -Eq '^trikor_workload_skipped\{.*reason="[^"]*[0-9$%][^"]*"' "$OUT/metrics.txt" && fail "serve: a skip reason label carries numbers"
+grep -q '^trikor_container_idle_cost_monthly_dollars{' "$OUT/metrics.txt" || fail "serve: no idle cost"
+kill $SERVE_PID; wait $SERVE_PID 2>/dev/null || true; trap - EXIT
+ok "serve: /readyz, /metrics with every container, bounded skip reasons, idle cost"
+
 echo "e2e: $pass checks passed (outputs in $OUT)"
