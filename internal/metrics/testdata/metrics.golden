@@ -1,0 +1,58 @@
+# HELP trikor_info Build and scan settings; value is always 1.
+# TYPE trikor_info gauge
+trikor_info{cluster="lab",version="v0.1.0",window="1h0m0s"} 1
+# HELP trikor_last_scan_success 1 if the most recent scan succeeded, else 0.
+# TYPE trikor_last_scan_success gauge
+trikor_last_scan_success{cluster="lab"} 1
+# HELP trikor_scans_total Scans run since start, by result.
+# TYPE trikor_scans_total counter
+trikor_scans_total{cluster="lab",result="error"} 1
+trikor_scans_total{cluster="lab",result="success"} 3
+# HELP trikor_last_scan_timestamp_seconds Unix time the last successful scan finished.
+# TYPE trikor_last_scan_timestamp_seconds gauge
+trikor_last_scan_timestamp_seconds{cluster="lab"} 1798200000
+# HELP trikor_last_scan_duration_seconds Duration of the last successful scan.
+# TYPE trikor_last_scan_duration_seconds gauge
+trikor_last_scan_duration_seconds{cluster="lab"} 1.5
+# HELP trikor_monthly_savings_dollars Sum of estimated monthly savings over recommended workloads.
+# TYPE trikor_monthly_savings_dollars gauge
+trikor_monthly_savings_dollars{cluster="lab"} 12.5
+# HELP trikor_workloads Workloads in the last scan, by state.
+# TYPE trikor_workloads gauge
+trikor_workloads{cluster="lab",state="recommended"} 1
+trikor_workloads{cluster="lab",state="skipped"} 1
+# HELP trikor_container_requests Current resource requests (cpu in cores, memory in bytes).
+# TYPE trikor_container_requests gauge
+trikor_container_requests{cluster="lab",container="server",kind="Deployment",namespace="shop",resource="cpu",workload="cart"} 0.1
+trikor_container_requests{cluster="lab",container="server",kind="Deployment",namespace="shop",resource="cpu",workload="frontend"} 0.2
+trikor_container_requests{cluster="lab",container="server",kind="Deployment",namespace="shop",resource="memory",workload="cart"} 67108864
+trikor_container_requests{cluster="lab",container="server",kind="Deployment",namespace="shop",resource="memory",workload="frontend"} 134217728
+# HELP trikor_container_limits Current resource limits; absent when unset.
+# TYPE trikor_container_limits gauge
+trikor_container_limits{cluster="lab",container="server",kind="Deployment",namespace="shop",resource="cpu",workload="frontend"} 0.4
+# HELP trikor_container_recommended_requests Recommended requests (cpu in cores, memory in bytes); absent for skipped workloads.
+# TYPE trikor_container_recommended_requests gauge
+trikor_container_recommended_requests{cluster="lab",container="server",kind="Deployment",namespace="shop",resource="cpu",workload="frontend"} 0.05
+trikor_container_recommended_requests{cluster="lab",container="server",kind="Deployment",namespace="shop",resource="memory",workload="frontend"} 67108864
+# HELP trikor_container_recommended_limits Recommended limits; absent when unset or skipped.
+# TYPE trikor_container_recommended_limits gauge
+trikor_container_recommended_limits{cluster="lab",container="server",kind="Deployment",namespace="shop",resource="cpu",workload="frontend"} 0.1
+# HELP trikor_container_usage Observed usage over the window (cpu in cores, memory in bytes).
+# TYPE trikor_container_usage gauge
+trikor_container_usage{cluster="lab",container="server",kind="Deployment",namespace="shop",quantile="0.95",resource="cpu",workload="frontend"} 0.031
+trikor_container_usage{cluster="lab",container="server",kind="Deployment",namespace="shop",quantile="0.95",resource="memory",workload="frontend"} 20971520
+trikor_container_usage{cluster="lab",container="server",kind="Deployment",namespace="shop",quantile="1",resource="cpu",workload="frontend"} 0.06
+trikor_container_usage{cluster="lab",container="server",kind="Deployment",namespace="shop",quantile="1",resource="memory",workload="frontend"} 31457280
+# HELP trikor_container_data_coverage_ratio Fraction of the window with usage samples (0-1).
+# TYPE trikor_container_data_coverage_ratio gauge
+trikor_container_data_coverage_ratio{cluster="lab",container="server",kind="Deployment",namespace="shop",workload="cart"} 0.33
+trikor_container_data_coverage_ratio{cluster="lab",container="server",kind="Deployment",namespace="shop",workload="frontend"} 1
+# HELP trikor_container_idle_cost_monthly_dollars Estimated monthly cost of requested-but-unused resources.
+# TYPE trikor_container_idle_cost_monthly_dollars gauge
+trikor_container_idle_cost_monthly_dollars{cluster="lab",container="server",kind="Deployment",namespace="shop",workload="frontend"} 4.25
+# HELP trikor_workload_monthly_savings_dollars Estimated monthly saving if the recommendation is applied.
+# TYPE trikor_workload_monthly_savings_dollars gauge
+trikor_workload_monthly_savings_dollars{cluster="lab",confidence="high",kind="Deployment",namespace="shop",workload="frontend"} 12.5
+# HELP trikor_workload_skipped 1 for each workload trikor will not resize, by reason category.
+# TYPE trikor_workload_skipped gauge
+trikor_workload_skipped{cluster="lab",kind="Deployment",namespace="shop",reason="low_coverage",workload="cart"} 1
