@@ -12,10 +12,17 @@ The living checklist. Agents should update it when they finish a task. § number
 - [x] `internal/cli`: root, `version`, `config validate`
 - [x] Makefile, `.golangci.yaml` (v2), GitHub Actions CI, `.gitignore`
 - [x] `git init` (branch `main`); all files staged
-- [ ] (HUMAN ONLY) Set git identity, first commit, GitHub repo, module path
+- [ ] (HUMAN ONLY) Set git identity, first commit, GitHub repo, module path. Identity + first commit done (`47e7493`, 2026-12-14); GitHub repo + module path still open (product name not final yet; see the rename checklist below).
+  - Rename checklist (agent can do all of it in one task once the name is chosen). **Public contracts first:** after v0.1 ships, changing these breaks users' clusters, repos and open PRs:
+    - Skip annotation `gitsize.io/skip` (`internal/recommender/recommend.go`): must be a DNS domain the project owns.
+    - PR/MR dedupe marker `<!-- gitsize:id=… -->` and branch prefix `gitsize/` (`internal/prflow/prflow.go`).
+    - Config file `.gitsize.yaml` (`internal/config/config.go`).
+    - Binary / CLI `Use`, MCP server name (`internal/cli/cli.go`, `internal/cli/mcp.go`).
+    - Helm chart `charts/gitsize` incl. secret `gitsize-secrets`; GoReleaser `project_name`, Homebrew `owner`, image name.
+    - **Internal:** module path `github.com/gitsize/gitsize` (~130 imports; `go mod edit -module` + rewrite), docs, README, test fixtures, `GITSIZE_LAB_*` env vars.
 - [x] Add `LICENSE` (Apache-2.0)
-- [x] Lab: Colima + kind cluster `gitsize` (kubeconfig `~/.kube/gitsize-kind.yaml`, context `kind-gitsize`)
-- [ ] (HUMAN ONLY) Lab: install kube-prometheus-stack + Online Boutique into kind, then run live tests
+- [x] Lab: kind cluster `gitsize` (kubeconfig `~/.kube/gitsize-kind.yaml`, context `kind-gitsize`). On this Mac it runs on Docker Desktop (4 CPU / 8 GB), not Colima; recreated 2026-12-14.
+- [x] (HUMAN ONLY) Lab: install kube-prometheus-stack + Online Boutique into kind, then run live tests. Done 2026-12-14 (user ran installs; agent fixed Boutique for arm64, see Decisions).
 
 ## Week 2: scan (§6, §7)
 
@@ -24,7 +31,8 @@ The living checklist. Agents should update it when they finish a task. § number
   - **Safety:** `CheckContext` refuses an empty context and anything not in the allowlist (default `kind-gitsize`).
 - [x] `gitsize scan --context kind-gitsize --kubeconfig ~/.kube/gitsize-kind.yaml [-n ns] [-l sel]`: workload table (no usage/cost yet). An explicit `-n` overrides the config excludes. Verified against the real kind cluster.
 - [x] `internal/collector/prom`: stdlib HTTP client + `Source.Usage` (11 PromQL queries, max of per-pod percentiles, coverage, OOM, throttle). Fixture and `httptest` tests.
-  - [ ] **Not yet checked against a real Prometheus.** The PromQL is only string-tested. Once the lab Prometheus is up, run each query from `prom.Queries` (especially `oom_kills` and `coverage`) and fix any syntax or semantics problems.
+  - [x] Checked against real Prometheus 3.17 (lab): every query in `prom.Queries` + `GPUQueries` runs and returns one aggregated value per container. Re-run with `go test -tags lab -run TestLiveQueries -v ./internal/collector/prom/` (needs the port-forward; see the file header).
+  - [x] `oom_kills` counts **every** restart of a container that OOMed at least once (KSM keeps only the last termination reason), so it can overstate. The recommender only uses `> 0` (safe). Reworded (2026-12-14): reason line "N restart(s) in window, at least one OOMKilled", PR column "OOM restarts". Restarts are also fractional (`increase()` extrapolates; rounded).
   - [x] Bounded parallelism across containers in `scan` via `cli/pool.go` (`forEachLimit`, 8 workers).
 - [x] `internal/pricing`: embedded `gcp.json` per-family rates (**approximate, us-central1, verify**), capacity-weighted `Blend`, `Static` price model
 - [x] `kube.Inventory.ListNodes`: instance type, region, spot flag, capacity
@@ -57,10 +65,10 @@ The living checklist. Agents should update it when they finish a task. § number
 - [x] `gitops` (`git` CLI in a temp clone; the token goes in via a `GIT_CONFIG_*` env header, never in argv or URLs), `provider/github` (net/http; marker dedupe, labels)
 - [x] `prflow`: Plan (group per file) and Runner (branch per group, validate, diff or commit/push/PR). The PR body is deterministic (golden `test/golden/prflow/body.md`).
 - [x] `gitsize pr --repo <url|path> [--repo-url] [--base] [--create-pr] [--confidence medium]`. Dry run by default. The user's repo is never modified.
-- [ ] **Not run against a real GitHub or ArgoCD yet.** All paths are unit-tested with fakes, a local git origin, real `helm` and real `kubectl kustomize`.
+- [ ] **Not run against a real GitHub or ArgoCD yet.** `gitsize pr` now runs end to end against the live lab cluster as a dry run (`make e2e`: locate → patch → validate incl. drift → diff, lab repo untouched). Still open: a real GitHub PR (`--create-pr`) and the ArgoCD/Flux locators on a live controller.
 - [ ] Helm: adding a key that no values file sets yet is unsupported (v0.1). Multi-source `$values` is unsupported.
 - [ ] Helm validation compares values only (no full before/after render), because the chart dir isn't in `SourceLocation` (that's a domain type, so **ask before adding fields**).
-- [ ] Kustomize JSON6902 patches (`target:`) are ignored, so a new SMP is added instead. Check that this works on corpus repos.
+- [x] Kustomize JSON6902 patches (`target:`) are ignored, so a new SMP is added instead. Checked on the corpus (0 broken) and with real `kubectl kustomize` tests; gitsize now registers its own SMP with a `target:` too.
 - [x] `locator/flux`, `locator/helmlabels`, GitLab provider (`provider/gitlab`); locator chain in main: ArgoCD → Flux → Helm labels → search.
 
 ## Week 7: explain (§11)
@@ -78,7 +86,7 @@ The living checklist. Agents should update it when they finish a task. § number
 - [x] `internal/mcpserver`: minimal MCP over stdio with `encoding/json` only. Newline-delimited JSON-RPC 2.0; `initialize`, `ping`, `tools/list`, `tools/call`; notifications ignored; batches rejected. Imports only `domain`; tools sit behind `Scanner` / `Recommender` / `PROpener` interfaces.
 - [x] Tools: `scan_cluster`, `list_recommendations`, `explain_workload` (deterministic reasons, no LLM), `savings_summary`, `create_rightsizing_pr` (a tool error unless `AllowPR`).
 - [x] `gitsize mcp [--context] [--kubeconfig] [-n] [--prometheus] [--window] [--allow-pr --repo ...]`. Adapter in `cli/mcp.go` reuses `gatherCtx` / `recommendAll` / `executePR` (extracted from `runPR`).
-- [ ] Not tried with a real MCP client (Claude Code / Cursor). Only protocol-level tests with fake handlers, plus CLI tests with the stub cluster.
+- [ ] Not tried with a real MCP client (Claude Code / Cursor). `make e2e` drives `gitsize mcp` over stdio against the live lab (all 5 tools; PR tool refused without `--allow-pr`; a `context` argument is rejected). Still open: an actual Claude Code / Cursor session.
 - [ ] `savings_summary` groups by namespace only. The by-team label from §12 needs the workload labels on `domain.Recommendation` (domain change, **ask first**).
 
 ## Week 9: report + GPU idle (§16, §17)
@@ -113,11 +121,15 @@ product decision (e.g. propose unset requests).
 - [x] A. Package-by-package bug review (recommender → … → cli). Each fix has a regression test, written before the fix.
 - [x] B. Every package ≥ 80% coverage (lowest: patcher/manifest 83.3%). `cmd/gitsize` 21% → 86%, `locator` 0 → 100%, `patcher/yamledit` no tests → 92%.
 - [x] C. Real-world corpus: `make corpus` (12 public repos, `test/corpus/`). 201 pass / 137 unsupported / **0 broken**. Results in `test/corpus/results.md` (gitignored, regenerated).
+- [x] E. `make e2e` (`test/e2e/run.sh`): 8 checks of every command against the live lab: context refusals, scan, recommend, report ×3, pr dry run (diff only touches resources, lab repo untouched), MCP over stdio, live PromQL. Verified it fails on broken preconditions.
+- [x] F. `make vuln`: Go 1.27.4 stdlib + golang.org/x/net v0.57.0 had 9 reachable vulnerabilities; now Go 1.27.5 + x/net v0.64.0, "No vulnerabilities found".
 - [x] D. `FuzzSetResources` in `patcher/yamledit` (invariant: decoded YAML differs only in the target values). Found 5 editor bugs; ~6M execs clean after the fixes.
 - [ ] Open: Helm validation compares values files only. The corpus harness does a full before/after render and found no problem, but the product can't until the chart dir is in `SourceLocation` (domain change, **ask first**).
-- [ ] Open: Flux `HelmRelease` inline `spec.values` and ArgoCD remote charts are unsupported. 5 corpus repos (e.g. onedr0p/home-ops, 82 HelmReleases) set resources only that way. Biggest coverage gap for homelab-style users; needs a design decision.
+- [x] Flux `HelmRelease` inline `spec.values` (2026-12-14, "match by values", see Decisions). Corpus onedr0p/home-ops: 26 pass, 14 unsupported (top-level `spec.values.resources`), 0 broken.
+- [ ] Open: top-level `spec.values.resources` (single-workload charts: echo, recyclarr, cloudnative-pg …, 14 in onedr0p) and per-component maps (`resources.osd`, rook-ceph). Would need a rule for which container a top-level block controls; decide if wanted.
+- [ ] Open: ArgoCD remote charts (Application `spec.source.chart` from a Helm repo, values inline in the Application) are unsupported.
 - [ ] Open: 123 of 137 corpus "unsupported" are search ambiguity (same Deployment in several files, e.g. `*-all-in-one.yaml` + `kustomize/base`). In a real run ArgoCD/Flux usually scope the search to the app path; worth checking on the lab.
-- [ ] Open: the drift check (validate) refuses a PR when the file declares a value the cluster isn't running. Verify how often that fires on the lab before deciding whether it should only warn.
+- [ ] Open: the drift check (validate) refuses a PR when the file declares a value the cluster isn't running. On the lab it fired 0 times across 10 workloads (cluster applied from the repo). Revisit on a real cluster with manual edits before deciding whether it should only warn.
 
 ## Later
 Weeks 11–12 are launch (Show HN, etc.) — mostly HUMAN. Remaining eng polish: e2e/corpus against the lab, live Prom/Argo/GitHub checks, cosign.
@@ -162,10 +174,19 @@ Weeks 11–12 are launch (Show HN, etc.) — mostly HUMAN. Remaining eng polish:
 - 2026-12-14: validate checks drift (any target value the file declares must equal the cluster's current value) and compares every non-cpu/memory key in the target resources block (GPUs, ephemeral-storage).
 - 2026-12-14: PR/MR dedupe requires head branch == ours **in the same repo/project**, not just the marker: anyone can paste the marker into a PR from a fork.
 - 2026-12-14: The `gitops` clone includes gitignored files in Diff/Commit/Reset (`--force`, `clean -x`). The clone is fresh, so only gitsize wrote them; without this, a new patch under an ignored path was left out of the commit while its kustomization entry went in.
+- 2026-12-14: Lab desired state lives in a separate local repo `~/gitsize-lab-gitops` (`boutique/manifests.yaml`, built from `.lab-build/`, hidden so gitsize's search skips the duplicate upstream copy). The manifest is **upstream Online Boutique v0.10.7 except image names**: the upstream images are amd64-only and ran under qemu on Apple Silicon (macOS 12: no Rosetta), which inflated CPU/memory several-fold (currency/payment "OOMs" at 128Mi; natively they use ~25Mi) and stopped .NET from starting. Every service now runs a native arm64 build of the same source (`gitsize-lab/<svc>:v0.10.7-arm64`, `kind load`ed); rebuild steps in that repo's README. Lab numbers are now representative.
+- 2026-12-14: Go 1.27.4 → 1.27.5 and golang.org/x/net v0.57.0 → v0.64.0 (pulls x/sys, x/term, x/text patch bumps; kyaml/apimachinery/client-go unchanged) to fix 9 reachable vulnerabilities from govulncheck. No new modules. CI reads the version from go.mod.
+- 2026-12-14: Money math wraps each product in an explicit `float64(...)` (recommender `monthlyCost`, `IdleMonthlyBreakdown`, `pricing.blend`). The Go spec lets the compiler fuse `x*y+z` into FMA (arm64 does), so identical costs could differ in the last bit and numbers could differ between amd64 and arm64; an explicit conversion forces separate rounding.
+- 2026-12-14: When the memory request is raised, the memory limit is not reduced in the same PR (kept, or raised to the request). Usage that outgrew its request is the likeliest to keep growing; cutting the cushion at the same time invites an OOM kill. Found on the lab: emailservice (max 64.2Mi, request 64Mi, limit 128Mi) got request 80Mi **and** limit 128Mi → 80Mi.
+- 2026-12-14: Flux HelmRelease inline values: **match by values, no chart download** (user's choice over rendering the remote chart). Remote chart (OCI/Helm repo/`chartRef`/`chart.spec.url`) or inline override → find the HelmRelease's file under its Flux Kustomization's path (by name; namespace must match if set); use the `spec.values` block keyed by the container name whose cpu/memory equal what the cluster runs; exactly one, else refuse. Location reuses `HelmValues` + a `spec.values.…` path (no domain change). Patcher and validator pick the document by path: the first document if it has it (plain values files, unchanged), else the single later document that does.
 - 2026-12-14: Corpus harness lives in `test/corpus` behind the `corpus` build tag (never part of `make test`). It models API-server defaulting (missing request = limit) and adds a full Helm render check the product doesn't have yet.
 
 ## Log
 
+- 2026-12-14: OOM wording fixed ("N restart(s) in window, at least one OOMKilled"; PR column "OOM restarts"). Flux HelmRelease inline values added (locator/flux `inline.go`, multi-document values in helm patcher + validate, golden `helm/helmrelease-inline`, corpus HelmRelease mode: 227/151/0). Fuzz found a self-check bug: keys of different YAML types that print alike (`000` vs `.00`) collapsed, and the path to a block under a non-string key never resolved; both refused valid edits (fail-safe), fixed with type-tagged keys. Rename checklist added under the GitHub item. Fuzz also found a **hang**: `resource.ParseQuantity` spins on huge decimal exponents (`10E0001000000007000`), so a garbage value in a repo file could hang `gitsize pr`; every quantity read from a file now goes through `internal/quantity.Parse` (≤ 64 chars, exponent within ±100). Final: `make check` green, fuzz 5m clean, corpus 227/151/0, `make e2e` 8/8, govulncheck clean.
+- 2026-12-14: First clean native 1h window: `recommend` 12 recs, $13.62/mo; `pr` dry run 1 file, 12 workloads, 0 failed, lab repo untouched. Fixed: memory limit was cut while the request was raised (emailservice; see Decisions). `make check` green, `make e2e` 8/8.
+- 2026-12-14: Regression + e2e: `make check`, `make vuln` (fixed, see Decisions), fuzz (1.7M execs), corpus (201/137/0, unchanged), live PromQL, new `make e2e` 8/8 on the native lab. Fixed: savings could be -2e-17 instead of 0 on arm64 (FMA), shown as "-0.00".
+- 2026-12-14: Lab recreated on this Mac (Docker Desktop + kind). Boutique made to run on arm64 via local lab repo `~/gitsize-lab-gitops` (qemu-tuned probes/limits, native arm64 cartservice). All 12 Boutique (native arm64, upstream probes/limits, 0 restarts, no qemu) + 6 monitoring pods Running. PromQL verified live; `gitsize scan`/`recommend` run end to end against the lab (all skipped for coverage until ~1h of data). Fixed: scan's unpriced-types note listed `""` once per workload (now de-duplicated, empty type named).
 - 2026-12-14: Hardening A–D done. 37 fixes (recommender 4, prom 1, yamledit 11, kustomize patcher 7, validate 3, locators 4, prflow 2, providers 1 (GitHub + GitLab), gitops 3, explain 1), plus a test that read the real ~/.kube/config, coverage ≥ 80% everywhere, `make corpus` 0 broken, yamledit fuzzed. Toolchain: go 1.27.4 via `GOTOOLCHAIN=go1.27.4` (Homebrew go is 1.23.2), golangci-lint 2.15.0 in `~/go/bin`. `make check` is green.
 
 - 2026-12-01: Pending code filled: idle CPU/mem breakdown, per-workload node pricing, `kube.allowedContexts`. `make test` and `make lint` are green.

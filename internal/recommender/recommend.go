@@ -205,7 +205,7 @@ func (o *containerOutcome) recommendMemory(u domain.UsageStats, p Policy) {
 	var target int64
 	if o.oom {
 		target = max(cur.MemRequestBytes, roundUp(ceilMul(u.MemMaxBytes, oomMemFactor), p.RoundMemBytes))
-		o.addReason("memory: %d OOM kill(s) in window — max %s × %.1f → %s, never reduced (was %s)",
+		o.addReason("memory: %d restart(s) in window, at least one OOMKilled — max %s × %.1f → %s, never reduced (was %s)",
 			u.OOMKills, fmtMem(u.MemMaxBytes), oomMemFactor, fmtMem(target), fmtMem(cur.MemRequestBytes))
 	} else {
 		peak := max(u.MemP99Bytes, u.MemMaxBytes) // never below the max observed working set
@@ -217,11 +217,17 @@ func (o *containerOutcome) recommendMemory(u domain.UsageStats, p Policy) {
 
 	// Memory limit = request (guaranteed memory), but only where a limit already exists,
 	// and never cut by more than the step cap. After an OOM kill the limit is never reduced:
-	// the sampled max can miss the spike that hit it.
+	// the sampled max can miss the spike that hit it. Nor when the request is raised: usage
+	// outgrew the request, so the headroom above it is kept for this PR.
 	switch {
 	case cur.MemLimitBytes == 0:
 	case o.oom:
 		prop.MemLimitBytes = max(cur.MemLimitBytes, prop.MemRequestBytes)
+	case prop.MemRequestBytes > cur.MemRequestBytes:
+		prop.MemLimitBytes = max(cur.MemLimitBytes, prop.MemRequestBytes)
+		if prop.MemLimitBytes == cur.MemLimitBytes {
+			o.addReason("memory limit: request raised, limit kept at %s", fmtMem(cur.MemLimitBytes))
+		}
 	default:
 		prop.MemLimitBytes = max(prop.MemRequestBytes, o.limitStep("memory limit", cur.MemLimitBytes, prop.MemRequestBytes, p, p.RoundMemBytes, fmtMem))
 	}
@@ -275,6 +281,11 @@ func hpaReplicas(w domain.Workload, outs []containerOutcome, p Policy) (oldR, ne
 }
 
 // monthlyCost is the request cost of all containers (current or proposed) × replicas × 730h.
+//
+// The float64(...) conversions are deliberate: Go may fuse x*y+z into one FMA instruction (arm64
+// does), which rounds differently, so two "identical" costs could differ in the last bit (a
+// saving of -2e-17 instead of 0) and results could differ between amd64 and arm64. An explicit
+// conversion forces each product to be rounded on its own, so the numbers are reproducible.
 func monthlyCost(outs []containerOutcome, replicas int32, r Rates, proposed bool) float64 {
 	var perPod float64
 	for _, o := range outs {
@@ -282,9 +293,11 @@ func monthlyCost(outs []containerOutcome, replicas int32, r Rates, proposed bool
 		if proposed {
 			res = o.rec.Proposed
 		}
-		perPod += float64(res.CPURequestMilli)/1000*r.CPUCoreHour + float64(res.MemRequestBytes)/bytesPerGiB*r.MemGiBHour
+		cpu := float64(float64(res.CPURequestMilli) / 1000 * r.CPUCoreHour)
+		mem := float64(float64(res.MemRequestBytes) / bytesPerGiB * r.MemGiBHour)
+		perPod = float64(perPod + cpu + mem)
 	}
-	return perPod * float64(replicas) * hoursPerMonth
+	return float64(perPod * float64(replicas) * hoursPerMonth)
 }
 
 // confidence: High = no caveats; Medium = one; Low = two or more (§8.8).

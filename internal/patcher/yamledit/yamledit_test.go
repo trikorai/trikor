@@ -172,6 +172,48 @@ func TestSetResources(t *testing.T) {
 	}
 }
 
+// The self-check compares decoded documents. Keys of different YAML types that print alike
+// (int 0 from `000`, float 0 from `.00`) are different keys and must stay apart; and the path to
+// the block may pass through a non-string key.
+func TestSetResourcesNonStringKeys(t *testing.T) {
+	tests := []struct{ name, src, want string }{
+		{
+			name: "colliding keys elsewhere",
+			src:  "r:\n  requests:\n    cpu: 1\n000: \n.00: 0.\n",
+			want: "r:\n  requests:\n    cpu: 500m\n000: \n.00: 0.\n",
+		},
+		{
+			name: "block under an int key",
+			src:  "007:\n  r:\n    requests:\n      cpu: 1\n8: x\n",
+			want: "007:\n  r:\n    requests:\n      cpu: 500m\n8: x\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for range 50 { // map order is random: a collision shows up as a flaky refusal
+				docs, err := ParseDocs([]byte(tt.src))
+				if err != nil {
+					t.Fatal(err)
+				}
+				res := LookupPath(docs[0], "r")
+				if res == nil {
+					res = LookupPath(docs[0], "007.r")
+				}
+				out, err := SetResources([]byte(tt.src), res, domain.Resources{CPURequestMilli: 1000}, domain.Resources{CPURequestMilli: 500})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(out) != tt.want {
+					t.Fatalf("got %q, want %q", out, tt.want)
+				}
+			}
+		})
+	}
+	if m := stringKeys(map[any]any{0: nil, 0.0: 0}).(map[string]any); len(m) != 2 {
+		t.Errorf("int 0 and float 0 keys collapsed: %v", m)
+	}
+}
+
 func TestWorkloadContainerResources(t *testing.T) {
 	src := `apiVersion: v1
 kind: Service

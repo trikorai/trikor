@@ -20,6 +20,7 @@ once you have what you need. Don't read everything up front, because it wastes t
 | `internal/collector/kube` | read-only workloads/HPAs/nodes; `CheckContext` allowlist (only `kind-gitsize`) |
 | `internal/collector/prom` | stdlib Prometheus client + CPU/mem queries + optional DCGM GPU (`AttachGPU`) |
 | `internal/pricing` | embedded gcp/aws/azure tables, Catalog blend, spot discount, `GPUIdleMonthly` (report-only) |
+| `internal/quantity` | `Parse`: bounded `resource.ParseQuantity` for values read from repo files (huge exponents hang the original) |
 | `internal/recommender` | **all numbers**: `Recommend` (§8 rules), `IdleMonthlyCost` |
 | `internal/locator/{search,argocd,flux,helmlabels,helmprobe}` | workload → Git file; `locator.Chain` |
 | `internal/patcher/{yamledit,manifest,helm,kustomize}` | minimal text edits (yamledit is the core) |
@@ -35,7 +36,7 @@ once you have what you need. Don't read everything up front, because it wastes t
 | `test/fixtures/prom` | recorded Prometheus responses |
 | `test/corpus` | `make corpus`: real-world GitOps repos (list in `repos.txt`, clones gitignored), `corpus` build tag |
 | `test/golden/` | expected patcher outputs, PR body, report HTML |
-| `Makefile` | `build test lint fmt vuln check chart` (`e2e` is a stub; `corpus` runs the real-world repo suite) |
+| `Makefile` | `build test lint fmt vuln check chart` (`e2e` runs every command against the kind lab, `test/e2e/run.sh`; `corpus` runs the real-world repo suite) |
 | `.goreleaser.yaml` | multi-OS binaries + Homebrew stub |
 | `.github/workflows/ci.yml` | test, build, govulncheck, golangci-lint |
 

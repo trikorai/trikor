@@ -8,10 +8,10 @@ import (
 	"reflect"
 	"testing"
 
-	"k8s.io/apimachinery/pkg/api/resource"
 	"sigs.k8s.io/kustomize/kyaml/yaml"
 
 	"github.com/gitsize/gitsize/internal/domain"
+	"github.com/gitsize/gitsize/internal/quantity"
 )
 
 // FuzzSetResources checks the editor's core promise on arbitrary YAML: the document's `r` mapping
@@ -110,7 +110,7 @@ func currentOf(res *yaml.Node) (domain.Resources, bool) {
 		if v.Kind != yaml.ScalarNode {
 			return r, false
 		}
-		q, err := resource.ParseQuantity(v.Value)
+		q, err := quantity.Parse(v.Value)
 		if err != nil || q.Sign() <= 0 {
 			return r, false
 		}
@@ -190,7 +190,7 @@ func takeTarget(doc any) domain.Resources {
 			continue
 		}
 		delete(g, f.key)
-		if q, err := resource.ParseQuantity(fmt.Sprint(v)); err == nil {
+		if q, err := quantity.Parse(fmt.Sprint(v)); err == nil {
 			if f.milli {
 				*f.dst = q.MilliValue()
 			} else {

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gitsize/gitsize/internal/domain"
 )
@@ -150,6 +151,39 @@ func TestCheckOtherResourceKeys(t *testing.T) {
 	}
 }
 
+// A Flux HelmRelease file: the values path lives in a later document (same rule as the patcher).
+func TestCheckValuesLaterDocument(t *testing.T) {
+	loc := domain.SourceLocation{Format: domain.HelmValues, YAMLPaths: map[string]string{"api": "spec.values.api.resources"}}
+	const repo = "kind: OCIRepository\nmetadata: {name: shop}\n---\n"
+	b := repo + "kind: HelmRelease\nspec:\n  values:\n    api:\n      resources:\n        requests: {cpu: 1, memory: 1Gi}\n"
+	good := strings.Replace(b, "{cpu: 1, memory: 1Gi}", "{cpu: 500m, memory: 512Mi}", 1)
+	tests := []struct{ name, before, after, wantErr string }{
+		{"patched in the HelmRelease document", b, good, ""},
+		{"unpatched is caught", b, b, "resources are"},
+		{"drift is caught", strings.Replace(b, "cpu: 1,", "cpu: 2,", 1), good, "drift"},
+		{"other document changed", b, strings.Replace(good, "name: shop", "name: other", 1), "other than the target"},
+		{"document count changed", b, good + "---\nkind: X\n", "document count"},
+		{"path in several later documents", repo + "x: 1\n---\n" + b[len(repo):] + "---\n" + b[len(repo):], repo + "x: 1\n---\n" + good[len(repo):] + "---\n" + b[len(repo):], "several documents"},
+		{"path in no document", b, good, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			l := loc
+			if tt.name == "path in no document" {
+				l.YAMLPaths = map[string]string{"api": "spec.values.web.resources"}
+				tt.wantErr = "not present"
+			}
+			err := Validator{}.Check([]byte(tt.before), []byte(tt.after), l, rec)
+			if tt.wantErr == "" && err != nil {
+				t.Fatalf("unexpected: %v", err)
+			}
+			if tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
+				t.Fatalf("err = %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
 func TestCheckValuesEmpty(t *testing.T) {
 	loc := domain.SourceLocation{Format: domain.HelmValues, YAMLPaths: map[string]string{"api": "api.resources"}}
 	tests := []struct{ name, before, after, wantErr string }{
@@ -199,5 +233,23 @@ func TestCheckDrift(t *testing.T) {
 	a := "api:\n  resources:\n    requests: {cpu: 500m, memory: 512Mi}\n"
 	if err := (Validator{}).Check([]byte(b), []byte(a), loc, rec); err == nil || !strings.Contains(err.Error(), "drift") {
 		t.Errorf("values: err = %v, want drift", err)
+	}
+}
+
+// A hostile or garbage quantity in a repo file must fail fast, not hang (found by fuzzing:
+// resource.ParseQuantity spins on huge decimal exponents).
+func TestCheckHugeExponentFailsFast(t *testing.T) {
+	loc := domain.SourceLocation{Format: domain.HelmValues, YAMLPaths: map[string]string{"api": "api.resources"}}
+	b := "api:\n  resources:\n    requests: {cpu: 10E0001000000007000, memory: 1Gi}\n"
+	a := "api:\n  resources:\n    requests: {cpu: 500m, memory: 512Mi}\n"
+	done := make(chan error, 1)
+	go func() { done <- (Validator{}).Check([]byte(b), []byte(a), loc, rec) }()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "exponent out of range") {
+			t.Fatalf("err = %v, want exponent out of range", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Check hangs on a huge exponent")
 	}
 }

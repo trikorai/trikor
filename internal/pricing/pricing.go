@@ -209,9 +209,11 @@ func blend(price func(Node) (Rates, bool), empty Rates, nodes []Node) (Rates, []
 		}
 		cores := float64(n.CPUMilli) / 1000
 		gib := float64(n.MemBytes) / (1 << 30)
-		cpuCost += r.CPUCoreHour * cores
+		// float64(...) stops the compiler fusing the multiply into the add (FMA on arm64), so
+		// blended rates are bit-identical on every architecture.
+		cpuCost += float64(r.CPUCoreHour * cores)
 		cpuCores += cores
-		memCost += r.MemGiBHour * gib
+		memCost += float64(r.MemGiBHour * gib)
 		memGiB += gib
 	}
 	out := empty

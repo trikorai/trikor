@@ -18,3 +18,6 @@ formatters:
     goimports:
       local-prefixes:
         - github.com/gitsize/gitsize
+  exclusions:
+    paths:
+      - test/corpus/repos # third-party clones (make corpus): never reformat them

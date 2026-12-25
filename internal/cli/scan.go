@@ -224,7 +224,7 @@ func printUsage(out io.Writer, rows []usageRow, window time.Duration, cpuRate, m
 	_, _ = fmt.Fprintf(&buf, "\nTotal idle: $%.2f/month over %d containers (window %s; $%.6f/core-h, $%.6f/GiB-h)\n",
 		total, len(rows), config.Duration(window), cpuRate, memRate)
 	if len(unknown) > 0 {
-		_, _ = fmt.Fprintf(&buf, "Note: unpriced instance types %q were priced at the default family.\n", unknown)
+		_, _ = fmt.Fprintf(&buf, "Note: unpriced instance types %q were priced at the default family.\n", uniqueTypes(unknown))
 	}
 	if _, err := out.Write(buf.Bytes()); err != nil {
 		return fmt.Errorf("write table: %w", err)
@@ -269,4 +269,20 @@ func mib(v int64) string {
 		return "-"
 	}
 	return fmt.Sprintf("%dMi", v/(1<<20))
+}
+
+// uniqueTypes de-duplicates and sorts instance types for display (the cluster blend and every
+// per-workload blend report the same unknown types). Nodes without the label (e.g. kind) are named.
+func uniqueTypes(types []string) []string {
+	out := make([]string, 0, len(types))
+	for _, t := range types {
+		if t == "" {
+			t = "(no instance-type label)"
+		}
+		if !slices.Contains(out, t) {
+			out = append(out, t)
+		}
+	}
+	slices.Sort(out)
+	return out
 }

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
@@ -153,3 +154,16 @@ func TestPrintWorkloadsError(t *testing.T) {
 type failWriter struct{}
 
 func (failWriter) Write([]byte) (int, error) { return 0, errors.New("boom") }
+
+// Unknown instance types come once from the cluster blend and again per workload; the note must
+// list each once, and say what an empty type means (nodes without the label, e.g. kind).
+func TestPrintUsageUnknownTypesNote(t *testing.T) {
+	var out bytes.Buffer
+	if err := printUsage(&out, nil, time.Hour, 0.02, 0.003, []string{"", "x1.big", "", "x1.big", ""}); err != nil {
+		t.Fatal(err)
+	}
+	want := `Note: unpriced instance types ["(no instance-type label)" "x1.big"] were priced at the default family.`
+	if !strings.Contains(out.String(), want) {
+		t.Errorf("output:\n%s\nwant line:\n%s", out.String(), want)
+	}
+}

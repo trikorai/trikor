@@ -28,6 +28,57 @@ func TestEditGolden(t *testing.T) {
 	testutil.Golden(t, "helm/values.out.yaml", out)
 }
 
+// A Flux HelmRelease file: the values live under spec.values of the second document.
+func TestEditHelmReleaseInlineGolden(t *testing.T) {
+	in := testutil.ReadGolden(t, "helm/helmrelease-inline.in.yaml")
+	rec := domain.Recommendation{
+		Workload: domain.WorkloadRef{Namespace: "default", Kind: domain.Deployment, Name: "echo"},
+		Containers: []domain.ContainerRec{{
+			Container: "app",
+			Current:   domain.Resources{CPURequestMilli: 10, MemRequestBytes: 64 << 20, MemLimitBytes: 128 << 20},
+			Proposed:  domain.Resources{CPURequestMilli: 5, MemRequestBytes: 40 << 20, MemLimitBytes: 80 << 20},
+		}},
+	}
+	out, err := Edit(in, map[string]string{"app": "spec.values.controllers.echo.containers.app.resources"}, rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testutil.Golden(t, "helm/helmrelease-inline.out.yaml", out)
+}
+
+func TestEditPicksDocument(t *testing.T) {
+	const res = "  resources:\n    requests:\n      cpu: 1\n      memory: 2Gi\n    limits:\n      memory: 2Gi\n"
+	tests := []struct {
+		name, src, want string // want: "" = error expected; else the doc (0-based) that must change
+		wantErr         string
+	}{
+		{name: "first document wins (plain values file)", src: "api:\n" + res + "---\napi:\n" + res, want: "0"},
+		{name: "only a later document has the path", src: "kind: OCIRepository\n---\napi:\n" + res, want: "1"},
+		{name: "several later documents: ambiguous", src: "kind: X\n---\napi:\n" + res + "---\napi:\n" + res, wantErr: "documents"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := Edit([]byte(tt.src), map[string]string{"api": "api.resources"}, apiRec)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			docs := strings.Split(string(out), "---\n")
+			for i, d := range docs {
+				changed := strings.Contains(d, "cpu: 350m")
+				if changed != (tt.want == string(rune('0'+i))) {
+					t.Errorf("doc %d changed = %v:\n%s", i, changed, out)
+				}
+			}
+		})
+	}
+}
+
 func TestEditErrors(t *testing.T) {
 	in := testutil.ReadGolden(t, "helm/values.in.yaml")
 	tests := []struct {

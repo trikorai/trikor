@@ -27,10 +27,10 @@ vuln:
 
 check: test lint
 
-# kind + Online Boutique + Prometheus — run only when the lab is up (HUMAN).
-e2e:
-	@echo "e2e: lab-dependent; see docs/tasks.md (install kube-prometheus-stack + Online Boutique, then extend this target)"
-	@exit 1
+# Every command against the kind lab (kube-prometheus-stack + Online Boutique, lab repo
+# ~/gitsize-lab-gitops, Prometheus port-forwarded). Read-only; `pr` is a dry run. See test/e2e/run.sh.
+e2e: build
+	sh test/e2e/run.sh
 
 # Real-world GitOps corpus (docs/architecture.md §15): shallow-clones the public repos in
 # test/corpus/repos.txt into test/corpus/repos/ (gitignored), then runs locator → patcher →

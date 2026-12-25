@@ -55,9 +55,9 @@ func Edit(src []byte, paths map[string]string, rec domain.Recommendation) ([]byt
 		if len(docs) == 0 {
 			return nil, fmt.Errorf("values file is empty")
 		}
-		res := yamledit.LookupPath(docs[0], p)
-		if res == nil {
-			return nil, fmt.Errorf("values path %q not present in file", p)
+		res, err := yamledit.PathNode(docs, p)
+		if err != nil {
+			return nil, err
 		}
 		if src, err = yamledit.SetResources(src, res, c.Current, c.Proposed); err != nil {
 			return nil, fmt.Errorf("container %s at %s: %w", c.Container, p, err)

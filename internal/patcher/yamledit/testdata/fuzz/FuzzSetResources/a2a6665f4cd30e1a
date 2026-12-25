@@ -1,0 +1,7 @@
+go test fuzz v1
+string("r:\n requests:\n  cpu: 10E0001000000007000")
+uint16(18)
+uint16(176)
+uint16(43)
+uint16(160)
+byte('?')

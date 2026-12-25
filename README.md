@@ -96,7 +96,7 @@ PR creation through MCP is disabled unless you start the server with `--allow-pr
 | Kustomize (bases and overlays) | planned for v0.1 |
 | ArgoCD Applications | planned for v0.1 |
 | Helm values (verified by test render) | planned for v0.1 |
-| Flux Kustomization / HelmRelease | planned for v0.1 |
+| Flux Kustomization / HelmRelease (chart in Git, or inline `spec.values` per container) | planned for v0.1 |
 | ArgoCD ApplicationSets, Helmfile, umbrella charts | later |
 
 ## Roadmap

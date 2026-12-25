@@ -35,7 +35,7 @@ func Body(g Group, id string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "## Summary\n\ngitsize proposes new resource values for **%d workload(s)** in `%s`, an estimated **$%.2f/month** change in requested-resource cost (positive = saving).\n\n",
 		len(g.Recs), g.Loc.FilePath, totalSavings(g))
-	b.WriteString("| Workload | Container | CPU request | CPU limit | Memory request | Memory limit | p95 CPU | max memory | OOMs | Confidence |\n")
+	b.WriteString("| Workload | Container | CPU request | CPU limit | Memory request | Memory limit | p95 CPU | max memory | OOM restarts | Confidence |\n")
 	b.WriteString("|---|---|---|---|---|---|---|---|---|---|\n")
 	for _, r := range g.Recs {
 		for _, c := range r.Containers {

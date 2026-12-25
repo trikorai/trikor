@@ -26,9 +26,9 @@ func IdleMonthlyBreakdown(req domain.Resources, u domain.UsageStats, replicas in
 	reps := float64(max(0, replicas)) * hoursPerMonth
 	idleCores := float64(max(0, req.CPURequestMilli-u.CPUP95Milli)) / 1000
 	idleGiB := float64(max(0, req.MemRequestBytes-u.MemMaxBytes)) / bytesPerGiB
-	return IdleBreakdown{
-		CPU:    idleCores * cpuCoreHour * reps,
-		Memory: idleGiB * memGiBHour * reps,
+	return IdleBreakdown{ // float64(...): no FMA fusion into Total(); see monthlyCost
+		CPU:    float64(idleCores * cpuCoreHour * reps),
+		Memory: float64(idleGiB * memGiBHour * reps),
 	}
 }
 

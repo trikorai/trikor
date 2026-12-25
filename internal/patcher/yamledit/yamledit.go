@@ -13,10 +13,10 @@ import (
 	"strconv"
 	"strings"
 
-	"k8s.io/apimachinery/pkg/api/resource"
 	"sigs.k8s.io/kustomize/kyaml/yaml"
 
 	"github.com/gitsize/gitsize/internal/domain"
+	"github.com/gitsize/gitsize/internal/quantity"
 )
 
 // ErrUnsupported marks YAML shapes this editor deliberately does not handle (e.g. flow style).
@@ -59,6 +59,31 @@ func LookupPath(root *yaml.Node, path string) *yaml.Node {
 		n = Lookup(n, k)
 	}
 	return n
+}
+
+// PathNode finds path in a multi-document file: in the first document when it is there (a plain
+// values file), otherwise in the one later document that has it (a Flux HelmRelease file whose
+// first document is, say, its OCIRepository). Several later documents are ambiguous.
+func PathNode(docs []*yaml.Node, path string) (*yaml.Node, error) {
+	if len(docs) == 0 {
+		return nil, errors.New("file is empty")
+	}
+	if n := LookupPath(docs[0], path); n != nil {
+		return n, nil
+	}
+	var found *yaml.Node
+	for _, d := range docs[1:] {
+		if n := LookupPath(d, path); n != nil {
+			if found != nil {
+				return nil, fmt.Errorf("path %q is set in several documents: %w", path, ErrUnsupported)
+			}
+			found = n
+		}
+	}
+	if found == nil {
+		return nil, fmt.Errorf("values path %q not present in file", path)
+	}
+	return found, nil
 }
 
 // docRoot unwraps a DocumentNode.
@@ -622,7 +647,7 @@ func pathTo(src []byte, res *yaml.Node) (int, []any) {
 			}
 		case yaml.MappingNode:
 			for i := 0; i+1 < len(n.Content); i += 2 {
-				if p, ok := walk(n.Content[i+1], append(slices.Clone(path), n.Content[i].Value)); ok {
+				if p, ok := walk(n.Content[i+1], append(slices.Clone(path), nodeKey(n.Content[i]))); ok {
 					return p, true
 				}
 			}
@@ -661,12 +686,30 @@ func decodeDocs(src []byte) ([]any, error) {
 
 // stringKeys turns map[any]any (maps with keys like `0:`) into map[string]any, recursively,
 // so pathTo's string keys index them.
+// keyString names a decoded map key. Non-string keys carry their type, so keys that print
+// alike (int 0 from `000`, float 0 from `.00`) stay distinct.
+func keyString(k any) string {
+	if s, ok := k.(string); ok {
+		return s
+	}
+	return fmt.Sprintf("\x00%T:%v", k, k)
+}
+
+// nodeKey names a mapping key node the way stringKeys names its decoded value.
+func nodeKey(n *yaml.Node) string {
+	var k any
+	if n.Decode(&k) != nil {
+		return n.Value
+	}
+	return keyString(k)
+}
+
 func stringKeys(v any) any {
 	switch x := v.(type) {
 	case map[any]any:
 		m := make(map[string]any, len(x))
 		for k, val := range x {
-			m[fmt.Sprint(k)] = stringKeys(val)
+			m[keyString(k)] = stringKeys(val)
 		}
 		return m
 	case map[string]any:
@@ -721,7 +764,7 @@ func takeTargets(doc any, path []any) domain.Resources {
 			continue
 		}
 		delete(g, f.key)
-		if q, err := resource.ParseQuantity(fmt.Sprint(v)); err == nil {
+		if q, err := quantity.Parse(fmt.Sprint(v)); err == nil {
 			if f.milli {
 				*f.dst = q.MilliValue()
 			} else {

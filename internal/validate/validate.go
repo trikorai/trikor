@@ -14,10 +14,10 @@ import (
 	"reflect"
 	"strings"
 
-	"k8s.io/apimachinery/pkg/api/resource"
 	"sigs.k8s.io/kustomize/kyaml/yaml"
 
 	"github.com/gitsize/gitsize/internal/domain"
+	qty "github.com/gitsize/gitsize/internal/quantity"
 )
 
 // Validator snapshots the rendered state of a location before and after patching.
@@ -114,13 +114,20 @@ func checkValues(before, after []byte, paths map[string]string, rec domain.Recom
 	if err != nil {
 		return fmt.Errorf("after values: %w", err)
 	}
+	if len(a) != len(b) {
+		return fmt.Errorf("document count changed: %d → %d", len(b), len(a))
+	}
 	for _, c := range rec.Containers {
 		p, ok := paths[c.Container]
 		if !ok {
 			return fmt.Errorf("no values path for container %s", c.Container)
 		}
-		ra := popPath(a[0], p)
-		if err := notDrifted(popPath(b[0], p), c.Current); err != nil {
+		i, err := valuesDoc(b, p)
+		if err != nil {
+			return fmt.Errorf("container %s: %w", c.Container, err)
+		}
+		ra := popPath(a[i], p)
+		if err := notDrifted(popPath(b[i], p), c.Current); err != nil {
 			return fmt.Errorf("container %s at %s: %w", c.Container, p, err)
 		}
 		if err := matches(ra, c.Proposed); err != nil {
@@ -195,7 +202,7 @@ func quantity(m map[string]any, group, key string, milli bool) (int64, error) {
 	if !ok || v == nil {
 		return 0, nil
 	}
-	q, err := resource.ParseQuantity(fmt.Sprint(v))
+	q, err := qty.Parse(fmt.Sprint(v))
 	if err != nil {
 		return 0, fmt.Errorf("%s.%s: %w", group, key, err)
 	}
@@ -253,6 +260,41 @@ func popContainerResources(obj map[string]any, container string) any {
 }
 
 // popPath takes the target values out of the resources block at a dot path.
+// valuesDoc mirrors yamledit.PathNode: the first document when it has path (a plain values
+// file), otherwise the one later document that has it (a Flux HelmRelease file).
+func valuesDoc(docs []map[string]any, path string) (int, error) {
+	if hasPath(docs[0], path) {
+		return 0, nil
+	}
+	found := -1
+	for i := 1; i < len(docs); i++ {
+		if hasPath(docs[i], path) {
+			if found >= 0 {
+				return 0, fmt.Errorf("path %q is set in several documents", path)
+			}
+			found = i
+		}
+	}
+	if found < 0 {
+		return 0, fmt.Errorf("values path %q not present in file", path)
+	}
+	return found, nil
+}
+
+func hasPath(obj map[string]any, path string) bool {
+	keys := strings.Split(path, ".")
+	m := obj
+	for _, k := range keys[:len(keys)-1] {
+		next, ok := m[k].(map[string]any)
+		if !ok {
+			return false
+		}
+		m = next
+	}
+	_, ok := m[keys[len(keys)-1]]
+	return ok
+}
+
 func popPath(obj map[string]any, path string) any {
 	keys := strings.Split(path, ".")
 	m := obj

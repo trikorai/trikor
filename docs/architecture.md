@@ -392,7 +392,14 @@ Chain, in order:
    `status.resources`. Gives `spec.source.repoURL`, `path`, `targetRevision`, `helm.valueFiles`,
    or `kustomize` — an exact mapping. Support `spec.sources` (multi-source apps).
 2. **Flux** (`locator/flux`): `Kustomization` / `HelmRelease` + `GitRepository` CRs, matched by
-   `kustomize.toolkit.fluxcd.io/name` / `helm.toolkit.fluxcd.io/name` labels.
+   `kustomize.toolkit.fluxcd.io/name` / `helm.toolkit.fluxcd.io/name` labels. A HelmRelease whose
+   chart is in this repo is resolved by probe-render (as Helm labels). When the chart is remote
+   (OCI, Helm repository, `chartRef`, `chart.spec.url`) or inline `spec.values` override the key,
+   the resources live in the HelmRelease's own file, found under the path of the Flux
+   Kustomization that applied it. Without a render, a `<container>.resources` block under
+   `spec.values` is used only if its key is the container's name, its values equal what the
+   cluster runs, and exactly one block qualifies; otherwise the workload is refused. Top-level
+   `spec.values.resources` (keyed by no container) is refused. No chart is downloaded.
 3. **Helm labels** (`locator/helmlabels`): `meta.helm.sh/release-name`,
    `app.kubernetes.io/instance`, `helm.sh/chart` → search the configured repo for a values file
    referencing that release.
@@ -445,7 +452,7 @@ Charts name resource keys differently (`resources`, `api.resources`, `deployment
 - PR title: `gitsize: rightsize checkout (prod) — save ~$412/mo`.
 - PR body (template, LLM optional):
   - Summary line + total monthly saving.
-  - Table: container | CPU req before→after | Mem req before→after | p95 CPU | p99/max mem | OOMs | confidence.
+  - Table: container | CPU req before→after | Mem req before→after | p95 CPU | p99/max mem | OOM restarts | confidence.
   - "Why" section from deterministic `Reasons`.
   - Risk & rollback: "Revert this PR; ArgoCD will resync."
   - How the file was found (`Strategy`).

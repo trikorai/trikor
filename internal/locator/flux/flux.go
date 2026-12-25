@@ -243,15 +243,25 @@ func (l *Locator) locateKustomization(ctx context.Context, k *unstructured.Unstr
 func (l *Locator) locateHelmRelease(ctx context.Context, hr *unstructured.Unstructured, w domain.Workload) (*domain.SourceLocation, error) {
 	chart, _, _ := unstructured.NestedMap(hr.Object, "spec", "chart", "spec")
 	if chart == nil {
-		return nil, fmt.Errorf("%s: no spec.chart.spec (chartRef charts are not in Git): %w", describe(hr), yamledit.ErrUnsupported)
+		return l.locateInline(ctx, hr, w, "the chart comes from spec.chartRef, not this repo")
 	}
 	src, _, _ := unstructured.NestedMap(chart, "sourceRef")
+	if kind, _ := src["kind"].(string); kind != gitRepositoryKind {
+		from := fmt.Sprintf("%s %v", kind, src["name"])
+		if src == nil { // chart.spec.url (OCI by URL), no sourceRef
+			from, _ = chart["url"].(string)
+		}
+		return l.locateInline(ctx, hr, w, fmt.Sprintf("the chart comes from %s, not this repo", from))
+	}
 	gr, ours, err := l.gitSource(ctx, hr, src)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe(hr), err)
 	}
 	if !ours {
-		return nil, nil
+		if hr.GetLabels()[KustomizeNameLabel] == "" {
+			return nil, nil // chart and release both managed elsewhere: let other locators try
+		}
+		return l.locateInline(ctx, hr, w, "the chart comes from another repository")
 	}
 	chartRel, _ := chart["chart"].(string)
 	chartPath := repoPath(chartRel)
@@ -273,7 +283,7 @@ func (l *Locator) locateHelmRelease(ctx context.Context, hr *unstructured.Unstru
 			return nil, fmt.Errorf("%s: %w", describe(hr), err)
 		}
 		if _, set, _ := unstructured.NestedFieldNoCopy(inline, strings.Split(res.Path, ".")...); set {
-			return nil, fmt.Errorf("%s: inline spec.values already sets %s and overrides any values file: %w", describe(hr), res.Path, yamledit.ErrUnsupported)
+			return l.locateInline(ctx, hr, w, fmt.Sprintf("inline spec.values sets %s, overriding the values files", res.Path))
 		}
 		file := filepath.ToSlash(filepath.Join(chartPath, res.ValuesFile))
 		if loc.FilePath != "" && loc.FilePath != file {

@@ -2,7 +2,7 @@
 
 gitsize proposes new resource values for **1 workload(s)** in `apps/shop.yaml`, an estimated **$24.82/month** change in requested-resource cost (positive = saving).
 
-| Workload | Container | CPU request | CPU limit | Memory request | Memory limit | p95 CPU | max memory | OOMs | Confidence |
+| Workload | Container | CPU request | CPU limit | Memory request | Memory limit | p95 CPU | max memory | OOM restarts | Confidence |
 |---|---|---|---|---|---|---|---|---|---|
 | shop/checkout | api | 1000m → **500m** | - | 2048Mi → **1232Mi** | 2048Mi → **1232Mi** | 200m | 1024Mi | 0 | high |
 

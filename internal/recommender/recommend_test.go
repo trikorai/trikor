@@ -91,7 +91,7 @@ func TestRecommend(t *testing.T) {
 			// 1Gi × 1.3 = 1331.2Mi → rounded up to 8Mi = 1336Mi; CPU still reduced.
 			want:       domain.Resources{CPURequestMilli: 500, CPULimitMilli: 1000, MemRequestBytes: 1336 * mi, MemLimitBytes: 1336 * mi},
 			wantConf:   domain.Medium,
-			wantReason: "1 OOM kill(s)",
+			wantReason: "1 restart(s) in window, at least one OOMKilled",
 		},
 		{
 			name: "CPU throttling: request kept, limit raised",
@@ -209,6 +209,30 @@ func TestRecommend(t *testing.T) {
 			wantConf: domain.Medium,
 		},
 		{
+			name: "memory request raised: limit not reduced in the same PR",
+			// Lab emailservice shape: request 64Mi, limit 128Mi, max 66Mi → request ceil(66×1.2)=79.2→80Mi.
+			// The request grows, so the 128Mi limit is kept, not cut to 80Mi (= request).
+			mutate: func(w *domain.Workload, u map[string]domain.UsageStats, _ *Policy) {
+				w.Containers[0].Current.MemRequestBytes = 64 * mi
+				w.Containers[0].Current.MemLimitBytes = 128 * mi
+				setUsage(u, func(s *domain.UsageStats) { s.MemP99Bytes = 64 * mi; s.MemMaxBytes = 66 * mi })
+			},
+			want:       domain.Resources{CPURequestMilli: 500, CPULimitMilli: 1000, MemRequestBytes: 80 * mi, MemLimitBytes: 128 * mi},
+			wantConf:   domain.High,
+			wantReason: "memory limit: request raised, limit kept at 128Mi",
+		},
+		{
+			name: "memory request raised past the limit: limit follows the request",
+			// request 64Mi, limit 64Mi, max 66Mi → request 80Mi; limit must rise to 80Mi (limit ≥ request).
+			mutate: func(w *domain.Workload, u map[string]domain.UsageStats, _ *Policy) {
+				w.Containers[0].Current.MemRequestBytes = 64 * mi
+				w.Containers[0].Current.MemLimitBytes = 64 * mi
+				setUsage(u, func(s *domain.UsageStats) { s.MemP99Bytes = 64 * mi; s.MemMaxBytes = 66 * mi })
+			},
+			want:     domain.Resources{CPURequestMilli: 500, CPULimitMilli: 1000, MemRequestBytes: 80 * mi, MemLimitBytes: 80 * mi},
+			wantConf: domain.High,
+		},
+		{
 			name: "match-request adding a CPU limit is not an increase",
 			// Same small reduction as "saving below minimum"; adding a limit (0 → 230m) must not
 			// bypass the $5 minimum.
@@ -321,4 +345,40 @@ func ptr[T any](v T) *T { return &v }
 
 func show(r domain.Resources) string {
 	return fmtCPU(r.CPURequestMilli) + "/" + fmtCPU(r.CPULimitMilli) + " " + fmtMem(r.MemRequestBytes) + "/" + fmtMem(r.MemLimitBytes)
+}
+
+// When no request changes, the saving must be exactly 0 (not -2e-17): limits do not cost money,
+// and the result must not depend on whether the compiler fuses multiply-adds (arm64 does).
+// Shape taken from the lab: frontend, throttled CPU limit raised, memory limit cut to the request.
+func TestSavingExactlyZeroWhenRequestsUnchanged(t *testing.T) {
+	w := domain.Workload{
+		Ref:      domain.WorkloadRef{Namespace: "boutique", Kind: domain.Deployment, Name: "frontend"},
+		Replicas: 1,
+		Containers: []domain.Container{{Name: "server", Current: domain.Resources{
+			CPURequestMilli: 100, CPULimitMilli: 200, MemRequestBytes: 64 * mi, MemLimitBytes: 128 * mi,
+		}}},
+	}
+	u := map[string]domain.UsageStats{"server": {
+		DataCoverage: 1, CPUP95Milli: 4, CPUMaxMilli: 5, CPUThrottlePct: 0.12,
+		MemP99Bytes: 50 * mi, MemMaxBytes: 50 * mi, // ×1.2 = 60Mi → rounds to 64Mi = unchanged
+	}}
+	p := DefaultPolicy()
+	p.MinMonthlySaving = 0
+	for _, rates := range []Rates{
+		testRates,
+		{CPUCoreHour: 0.021811, MemGiBHour: 0.002923}, // the lab's blended rates
+		{CPUCoreHour: 0.1 / 3, MemGiBHour: 0.7 / 9},
+	} {
+		got := Recommend(w, u, p, rates)
+		if got.Skipped {
+			t.Fatalf("skipped: %s", got.SkipReason)
+		}
+		c := got.Containers[0]
+		if c.Proposed.CPURequestMilli != c.Current.CPURequestMilli || c.Proposed.MemRequestBytes != c.Current.MemRequestBytes {
+			t.Fatalf("test needs unchanged requests, got %s", show(c.Proposed))
+		}
+		if got.MonthlySavings != 0 || math.Signbit(got.MonthlySavings) {
+			t.Errorf("rates %+v: saving = %v, want exactly 0", rates, got.MonthlySavings)
+		}
+	}
 }

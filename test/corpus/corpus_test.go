@@ -21,7 +21,6 @@ import (
 	"testing"
 	"time"
 
-	"k8s.io/apimachinery/pkg/api/resource"
 	"sigs.k8s.io/kustomize/kyaml/yaml"
 
 	"github.com/gitsize/gitsize/internal/domain"
@@ -32,6 +31,7 @@ import (
 	"github.com/gitsize/gitsize/internal/patcher/manifest"
 	"github.com/gitsize/gitsize/internal/patcher/yamledit"
 	"github.com/gitsize/gitsize/internal/prflow"
+	"github.com/gitsize/gitsize/internal/quantity"
 	"github.com/gitsize/gitsize/internal/testutil"
 	"github.com/gitsize/gitsize/internal/validate"
 )
@@ -75,6 +75,7 @@ func TestCorpus(t *testing.T) {
 		c.manifests()
 		c.kustomizations()
 		c.charts()
+		c.helmReleases()
 		c.reset()
 		all = append(all, c.results...)
 		tallies[e.Name()] = c.tally
@@ -199,7 +200,7 @@ func resources(res *yaml.Node) (domain.Resources, bool) {
 		if v == nil || v.Kind != yaml.ScalarNode || v.Tag == "!!null" {
 			continue
 		}
-		q, err := resource.ParseQuantity(v.Value)
+		q, err := quantity.Parse(v.Value)
 		if err != nil {
 			return r, false // templated or invalid: not a real value
 		}
@@ -493,6 +494,8 @@ func normalize(msg string) string {
 		"is defined in a kustomize base", "cannot tell which one owns it", "no values key controls",
 		"no values file sets it yet", "has no resources block", "shared through a YAML anchor",
 		"flow mapping", "different values files", "exists but does not cover",
+		"match what the cluster runs", "matches what the cluster runs", "not applied by a Flux Kustomization",
+		"is also set in another document", "HelmRelease documents named",
 	} {
 		if strings.Contains(msg, marker) {
 			return marker
