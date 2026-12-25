@@ -6,8 +6,8 @@ image:
 # CronJob schedule (UTC). Default: Mondays 09:00.
 schedule: "0 9 * * 1"
 
-# Required: kube context is not used in-cluster; the CronJob talks to the local API.
-# Pass the GitOps repo and Prometheus URL via args / env.
+# Preview: trikor v0.1 has no in-cluster mode yet, so this CronJob does not run as-is (see
+# kube below). Pass the GitOps repo and Prometheus URL via args / env.
 args:
   - pr
   - --create-pr
@@ -26,8 +26,9 @@ config:
     namespaces:
       exclude: [kube-system, kube-public, kube-node-lease]
     kube:
-      # Widen beyond kind-gitsize for in-cluster CronJob use.
-      allowedContexts: [in-cluster]
+      # List the contexts trikor may use (it refuses any other). NOTE: trikor v0.1 has no
+      # in-cluster mode yet, so this CronJob is a preview and does not run as-is.
+      allowedContexts: [my-cluster]
     git:
       provider: github
       repo: github.com/example/gitops

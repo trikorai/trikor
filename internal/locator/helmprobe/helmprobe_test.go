@@ -142,3 +142,36 @@ func TestHasSentinelFallbackMustBeUnique(t *testing.T) {
 		})
 	}
 }
+
+// The release name comes from the cluster (an ArgoCD Application, Helm labels): a value such as
+// "--post-renderer=…" would make helm run a program. Nothing that could be a flag reaches helm.
+func TestRenderRefusesFlagLikeArgs(t *testing.T) {
+	// Bin is a program that must never run: any exec would fail differently.
+	r := ExecRenderer{Bin: filepath.Join(t.TempDir(), "must-not-run")}
+	tests := []struct {
+		name, release, chartDir string
+		files                   []string
+		want                    string
+	}{
+		{"flag as release", "--post-renderer=/bin/sh", "/c", nil, "invalid helm release name"},
+		{"short flag", "-h", "/c", nil, "invalid helm release name"},
+		{"uppercase", "Shop", "/c", nil, "invalid helm release name"},
+		{"too long", strings.Repeat("a", 54), "/c", nil, "invalid helm release name"},
+		{"empty", "", "/c", nil, "invalid helm release name"},
+		{"flag as chart dir", "shop", "--kube-context=prod", nil, "must not start with"},
+		{"flag as values file", "shop", "-x", []string{"v.yaml"}, "must not start with"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := r.Render(context.Background(), tt.release, tt.chartDir, tt.files, nil)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("err = %v, want %q", err, tt.want)
+			}
+		})
+	}
+	for _, ok := range []string{"shop", "my-app.v2", "a"} {
+		if err := validRelease(ok); err != nil {
+			t.Errorf("validRelease(%q) = %v", ok, err)
+		}
+	}
+}

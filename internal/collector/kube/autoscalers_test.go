@@ -187,3 +187,19 @@ func TestAutoscalerDetectionGaps(t *testing.T) {
 		})
 	}
 }
+
+// Two VPAs on one workload: an Off one must never hide an active one, whatever the list order.
+func TestActiveVPAWins(t *testing.T) {
+	for _, names := range [][2]string{{"a-off", "b-auto"}, {"b-off", "a-auto"}} {
+		dyn := dynClient(vpa("shop", names[0], "Deployment", "frontend", "Off"), vpa("shop", names[1], "Deployment", "frontend", ""))
+		ws, err := NewInventory(fake.NewClientset(fixtures()...), dyn, "c").ListWorkloads(context.Background(), Filter{Namespaces: []string{"shop"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, w := range ws {
+			if w.Ref.Name == "frontend" && (w.VPA == nil || w.VPA.UpdateMode != "Auto" || w.VPA.Name != names[1]) {
+				t.Errorf("order %v: VPA = %+v, want the active one", names, w.VPA)
+			}
+		}
+	}
+}

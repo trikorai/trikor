@@ -32,6 +32,17 @@ type ExecRenderer struct{ Bin string }
 
 // Render implements Renderer.
 func (r ExecRenderer) Render(ctx context.Context, release, chartDir string, valueFiles []string, extra []byte) ([]byte, error) {
+	if err := validRelease(release); err != nil {
+		return nil, err
+	}
+	if strings.HasPrefix(chartDir, "-") {
+		return nil, fmt.Errorf("helm chart dir %q must not start with '-'", chartDir)
+	}
+	for _, f := range valueFiles {
+		if strings.HasPrefix(f, "-") || strings.HasPrefix(filepath.Join(chartDir, f), "-") {
+			return nil, fmt.Errorf("helm values file %q must not start with '-'", f)
+		}
+	}
 	tmp, err := os.CreateTemp("", "trikor-probe-*.yaml")
 	if err != nil {
 		return nil, fmt.Errorf("probe values file: %w", err)
@@ -60,6 +71,19 @@ func (r ExecRenderer) Render(ctx context.Context, release, chartDir string, valu
 		return nil, fmt.Errorf("helm template %s: %w: %s", chartDir, err, strings.TrimSpace(stderr.String()))
 	}
 	return out, nil
+}
+
+// releaseName is Helm's own rule for release names (lowercase DNS-1123 labels, ≤ 53 chars).
+var releaseName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
+
+// validRelease refuses anything Helm would not accept as a release name. The name comes from
+// cluster objects, and a value starting with "-" would be parsed by helm as a flag (for example
+// --post-renderer, which runs a program).
+func validRelease(name string) error {
+	if len(name) > 53 || !releaseName.MatchString(name) {
+		return fmt.Errorf("invalid helm release name %q (lowercase letters, digits, '-' and '.', at most 53 characters)", name)
+	}
+	return nil
 }
 
 var valuesRef = regexp.MustCompile(`\.Values\.([A-Za-z0-9_.]+?)\.resources\b`)

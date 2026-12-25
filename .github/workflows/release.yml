@@ -23,5 +23,5 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Optional: set HOMEBREW_TAP_GITHUB_TOKEN to publish the brew formula.
+          # Used only once `brews:` is re-enabled in .goreleaser.yaml (needs trikorai/homebrew-tap).
           HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}

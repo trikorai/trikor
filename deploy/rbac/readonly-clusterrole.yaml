@@ -1,4 +1,5 @@
-# Read-only ClusterRole for trikor (docs/architecture.md §14).
+# Read-only ClusterRole for trikor (docs/architecture.md §14). Keep in sync with
+# charts/trikor/templates/rbac.yaml.
 # No secrets. No create/update/patch/delete verbs.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -13,8 +14,19 @@ rules:
   - apiGroups: [apps]
     resources: [deployments, statefulsets, daemonsets]
     verbs: [get, list, watch]
+  - apiGroups: [batch]
+    resources: [cronjobs, jobs]
+    verbs: [get, list, watch]
   - apiGroups: [autoscaling]
     resources: [horizontalpodautoscalers]
+    verbs: [get, list, watch]
+  # Autoscaler CRDs: trikor never proposes changes a VPA would overwrite, and labels KEDA.
+  # Without these, workloads are refused ("cannot tell whether an autoscaler manages this workload").
+  - apiGroups: [autoscaling.k8s.io]
+    resources: [verticalpodautoscalers]
+    verbs: [get, list, watch]
+  - apiGroups: [keda.sh]
+    resources: [scaledobjects]
     verbs: [get, list, watch]
   # ArgoCD Applications
   - apiGroups: [argoproj.io]

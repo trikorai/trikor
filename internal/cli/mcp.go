@@ -13,7 +13,6 @@ import (
 	"github.com/trikorai/trikor/internal/config"
 	"github.com/trikorai/trikor/internal/domain"
 	"github.com/trikorai/trikor/internal/mcpserver"
-	"github.com/trikorai/trikor/internal/recommender"
 	"github.com/trikorai/trikor/internal/schema"
 )
 
@@ -35,7 +34,7 @@ Every tool call re-reads the cluster and Prometheus. check_manifests reads only 
 --check-dir; verify_pr reads only the --context cluster; both are read-only and never open PRs.
 create_rightsizing_pr is refused unless --allow-pr is set, and it patches only the repo given by
 --repo (the model cannot choose another one).
-Example: claude mcp add trikor -- trikor mcp --context kind-gitsize --prometheus http://localhost:9090`,
+Example: claude mcp add trikor -- trikor mcp --context my-cluster --prometheus http://localhost:9090`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runMCP(cmd, info, deps, fl)
@@ -140,7 +139,7 @@ func (b *mcpBackend) Scan(ctx context.Context, namespaces []string) ([]mcpserver
 		rows = append(rows, mcpserver.ScanRow{
 			Workload: r.workload.Ref, Replicas: r.workload.Replicas, Container: r.container.Name,
 			CPURequestMilli: r.container.Current.CPURequestMilli, MemRequestBytes: r.container.Current.MemRequestBytes,
-			IdleMonthlyCost: recommender.IdleMonthlyCost(r.container.Current, r.usage, r.workload.Replicas, d.cpuRate, d.memRate),
+			IdleMonthlyCost: d.idleCost(r),
 		})
 	}
 	return rows, nil

@@ -91,6 +91,30 @@ pricing ─────────────┘   (deterministic)  (ArgoCD/Fl
   values the algorithm computed, using your own API key.
 - **No telemetry.** Your data stays on your machine.
 
+## Install
+
+From a GitHub Release (after `v0.1.0` is tagged): download the archive for your platform,
+`trikor_<version>_<os>_<arch>.tar.gz` (`.zip` on Windows), check it against `checksums.txt`, and put
+`trikor` on your `PATH`:
+
+```bash
+VERSION=0.1.0 OS=darwin ARCH=arm64   # or linux / amd64
+curl -fsSLO https://github.com/trikorai/trikor/releases/download/v${VERSION}/trikor_${VERSION}_${OS}_${ARCH}.tar.gz
+curl -fsSLO https://github.com/trikorai/trikor/releases/download/v${VERSION}/checksums.txt
+shasum -a 256 --check --ignore-missing checksums.txt
+tar -xzf trikor_${VERSION}_${OS}_${ARCH}.tar.gz trikor && sudo mv trikor /usr/local/bin/
+```
+
+With Go (1.27+):
+
+```bash
+go install github.com/trikorai/trikor/cmd/trikor@v0.1.0
+```
+
+Homebrew comes later.
+
+From source: `make build` → `./bin/trikor`.
+
 ## Quickstart
 
 trikor only talks to kube contexts you list. The built-in allowlist holds just the development lab
@@ -124,8 +148,6 @@ make build
 ./bin/trikor pr --context my-cluster --prometheus http://localhost:9090 \
   --repo github.com/acme/gitops --create-pr
 ```
-
-Homebrew / release binaries: `.goreleaser.yaml` is ready; publishing needs the GitHub org and tap.
 
 ## Guard cost in CI: `trikor check`
 
@@ -188,13 +210,19 @@ claude mcp add trikor -- ./bin/trikor mcp --context my-cluster --prometheus http
 ```
 
 Then ask: *"Find my five most over-provisioned deployments and open PRs for the high-confidence ones."*
-PR creation through MCP is disabled unless you start the server with `--allow-pr --repo ...`.
 
-Two more read-only tools return the same versioned JSON as the CLI:
-- `check_manifests` runs `trikor check` on files inside `--check-dir` (default: the current directory). Nothing outside it is read, symlinks included.
-- `verify_pr` runs `trikor verify` on a PR body against the server's cluster. It suggests rollback values and never applies them.
+| Tool | What it does | Writes? |
+|---|---|---|
+| `scan_cluster` | Inventory with idle cost per container and per namespace | No |
+| `list_recommendations` | Deterministic recommendations, biggest saving first | No |
+| `explain_workload` | Usage, current vs proposed values, and the reasons for one workload | No |
+| `savings_summary` | Estimated savings and counts, overall and per namespace | No |
+| `check_manifests` | `trikor check` on files inside `--check-dir` (default: the current directory; nothing outside it is read, symlinks included) → `trikor.check/v1` | No |
+| `verify_pr` | `trikor verify` of a PR body against the server's cluster → `trikor.verification/v1`; suggests rollback values, never applies them | No |
+| `create_rightsizing_pr` | Opens PRs for selected recommendations | Only with `--allow-pr --repo ...` |
 
-The agent reads the numbers; it never computes them.
+The model can't choose the cluster (only the server's `--context`) or the repo. It reads the numbers;
+it never computes them.
 
 ## Supported setups
 
@@ -231,6 +259,8 @@ Later:
 Create a `.trikor.yaml` file. See [docs/architecture.md](docs/architecture.md) §13 for the full schema.
 
 ```yaml
+kube:
+  allowedContexts: [my-cluster]   # trikor refuses every other context
 prometheus:
   url: http://localhost:9090
 window: 14d

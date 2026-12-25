@@ -39,19 +39,22 @@ changelog:
       - "^docs:"
       - "^test:"
 
-brews:
-  - repository:
-      owner: trikorai
-      name: homebrew-tap
-      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
-    directory: Formula
-    homepage: https://github.com/trikorai/trikor
-    description: GitOps-native Kubernetes rightsizing CLI
-    license: Apache-2.0
-    install: |
-      bin.install "trikor"
-    test: |
-      assert_match "trikor", shell_output("#{bin}/trikor version")
+# Homebrew: disabled for v0.1.0. Re-enable once the trikorai/homebrew-tap repo exists and
+# HOMEBREW_TAP_GITHUB_TOKEN is set in the release workflow; until then a tag publishes the
+# GitHub Release (archives + checksums.txt) only.
+# brews:
+#   - repository:
+#       owner: trikorai
+#       name: homebrew-tap
+#       token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+#     directory: Formula
+#     homepage: https://github.com/trikorai/trikor
+#     description: GitOps-native Kubernetes rightsizing CLI
+#     license: Apache-2.0
+#     install: |
+#       bin.install "trikor"
+#     test: |
+#       assert_match "trikor", shell_output("#{bin}/trikor version")
 
 # Enable when a container registry and cosign keys are configured:
 # dockers: ...

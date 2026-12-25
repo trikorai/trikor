@@ -172,12 +172,17 @@ func runScan(cmd *cobra.Command, deps Deps, fl *scanFlags) error {
 	}
 	rows := d.rows
 	for i := range rows {
-		r := &rows[i]
-		cpu, mem := d.ratesFor(r.workload.Ref)
-		r.idle = recommender.IdleMonthlyCost(r.container.Current, r.usage, r.workload.Replicas, cpu, mem)
+		rows[i].idle = d.idleCost(rows[i])
 	}
 	slices.SortStableFunc(rows, func(a, b usageRow) int { return cmp.Compare(b.idle, a.idle) })
 	return printUsage(out, rows, d.window, d.cpuRate, d.memRate, d.unknownTypes)
+}
+
+// idleCost is a row's idle cost at its workload's own node prices (§7). `scan` and the MCP
+// scan_cluster tool both use it, so they always agree.
+func (d *clusterData) idleCost(r usageRow) float64 {
+	cpu, mem := d.ratesFor(r.workload.Ref)
+	return recommender.IdleMonthlyCost(r.container.Current, r.usage, r.workload.Replicas, cpu, mem)
 }
 
 type usageRow struct {

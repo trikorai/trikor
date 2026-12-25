@@ -1,5 +1,8 @@
 trikor CronJob {{ include "trikor.fullname" . }} is scheduled ({{ .Values.schedule }}).
 
+PREVIEW: trikor v0.1 has no in-cluster mode yet (it always needs --context from a kubeconfig),
+so this CronJob does not run as-is. Run trikor from a workstation or CI for now.
+
 1. Create the secrets Secret (never commit tokens):
 
    kubectl -n {{ .Release.Namespace }} create secret generic {{ .Values.envFromSecret }} \
@@ -12,4 +15,4 @@ trikor CronJob {{ include "trikor.fullname" . }} is scheduled ({{ .Values.schedu
 
 Dry-run locally first:
 
-   trikor pr --context kind-gitsize --repo <gitops-url>
+   trikor pr --context my-cluster --repo <gitops-url>

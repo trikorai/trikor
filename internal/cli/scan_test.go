@@ -10,6 +10,7 @@ import (
 
 	"github.com/trikorai/trikor/internal/collector/kube"
 	"github.com/trikorai/trikor/internal/domain"
+	"github.com/trikorai/trikor/internal/recommender"
 )
 
 // stubInventory records the filter it was called with and returns canned workloads.
@@ -165,5 +166,23 @@ func TestPrintUsageUnknownTypesNote(t *testing.T) {
 	want := `Note: unpriced instance types ["(no instance-type label)" "x1.big"] were priced at the default family.`
 	if !strings.Contains(out.String(), want) {
 		t.Errorf("output:\n%s\nwant line:\n%s", out.String(), want)
+	}
+}
+
+// Idle cost uses the workload's own node blend when known, else the cluster blend; `scan` and
+// MCP scan_cluster share this, so they cannot disagree.
+func TestIdleCostUsesWorkloadRates(t *testing.T) {
+	ref := domain.WorkloadRef{Namespace: "shop", Kind: domain.Deployment, Name: "api"}
+	row := usageRow{
+		workload:  domain.Workload{Ref: ref, Replicas: 1},
+		container: domain.Container{Name: "app", Current: domain.Resources{CPURequestMilli: 1000}},
+		usage:     domain.UsageStats{CPUP95Milli: 0},
+	}
+	d := &clusterData{cpuRate: 0.01, memRate: 0.001}
+	cluster := d.idleCost(row)
+	d.ratesByRef = map[domain.WorkloadRef]recommender.Rates{ref: {CPUCoreHour: 0.04, MemGiBHour: 0.001}}
+	own := d.idleCost(row)
+	if cluster <= 0 || own != 4*cluster {
+		t.Errorf("idle cost: cluster blend %v, workload blend %v (want 4×)", cluster, own)
 	}
 }

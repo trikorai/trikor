@@ -85,28 +85,28 @@ trikor/
 │   │   ├── argocd/                 # Application CR → repo/path/valueFiles
 │   │   ├── flux/                   # Kustomization / HelmRelease → repo/path
 │   │   ├── helmlabels/             # meta.helm.sh/release-name etc.
+│   │   ├── helmprobe/              # find a container's values key by probe-rendering (`helm template`)
 │   │   └── search/                 # fallback: scan repo YAML for kind/name/namespace
 │   ├── patcher/
 │   │   ├── helm/                   # find values path via probe-render; edit values file
 │   │   ├── kustomize/              # edit base or add patch in overlay
 │   │   └── manifest/               # edit raw YAML in place
-│   ├── validate/                   # helm template / kustomize build; diff must touch only resources
-│   ├── gitops/                     # go-git clone/branch/commit
+│   ├── validate/                   # `kubectl kustomize` render / values compare; diff must touch only resources
+│   ├── gitops/                     # `git` CLI: temp clone, branch, commit, push; read-only ChangedSince
 │   ├── provider/
-│   │   ├── github/                 # go-github: open/update PRs, dedupe
-│   │   └── gitlab/
-│   ├── explain/                    # LLM explainer (Anthropic Go SDK), templates, redaction
+│   │   ├── github/                 # net/http REST client: open/update PRs, dedupe by marker
+│   │   └── gitlab/                 # net/http REST client: merge requests
+│   ├── explain/                    # optional LLM explainer (Anthropic Messages API over net/http), redaction
 │   ├── report/                     # table, markdown, HTML, JSON outputs
-│   └── mcpserver/                  # MCP tools exposing scan/recommend/pr
-├── pkg/
-│   └── api/                        # stable public types (for SaaS/agent later)
-├── deploy/
-│   ├── rbac/readonly-clusterrole.yaml
-│   └── helm/trikor/               # chart for running as CronJob (Phase 1.5)
+│   ├── quantity/                   # bounded Kubernetes quantity parsing for untrusted files
+│   └── mcpserver/                  # stdlib JSON-RPC MCP server (stdio), 7 tools
+├── charts/trikor/                  # Helm chart (CronJob preview; read-only RBAC)
+├── deploy/rbac/readonly-clusterrole.yaml   # standalone RBAC, same rules as the chart
 ├── test/
 │   ├── fixtures/                   # recorded Prometheus responses, sample repos
-│   ├── golden/                     # expected patched files
-│   └── e2e/                        # kind + Online Boutique + ArgoCD
+│   ├── golden/                     # expected patched files and versioned JSON documents
+│   ├── corpus/                     # locator/patcher run on public GitOps repos (`make corpus`)
+│   └── e2e/                        # kind + kube-prometheus-stack + Online Boutique (`make e2e`)
 ├── docs/
 ├── .goreleaser.yaml
 ├── .golangci.yaml
@@ -592,17 +592,19 @@ Charts name resource keys differently (`resources`, `api.resources`, `deployment
 - **Manifest:** edit the container's `resources` in place.
 
 ### 9.3 Validation (`validate`) — mandatory before any PR
-1. Render before & after (`helm template` in-process / kustomize `krusty`).
-2. Diff the rendered objects; **fail if anything other than the target containers' `resources`
-   changed.**
-3. Schema-check rendered output (kubeconform library).
-4. Golden-file tests in CI for each patcher.
+1. Snapshot before & after: Kustomize via `kubectl kustomize` (local only, no cluster), plain
+   manifests as parsed YAML, Helm as the values files (a full chart render is not yet part of the
+   product check; the corpus harness does one).
+2. Diff the snapshots; **fail if anything other than the target containers' `resources`
+   changed**, and refuse if the file's current values don't match the cluster (drift).
+3. Golden-file tests in CI for each patcher. (No schema check of rendered output yet.)
 
 ---
 
 ## 10. PR flow (`gitops` + `provider`)
 
-- Clone with `go-git` (shallow), branch `trikor/<namespace>-<app>-<short-hash>`.
+- Clone with the `git` CLI (shallow, temp dir; the user's checkout is never touched), branch
+  `trikor/<namespace>-<app>-<short-hash>`.
 - **Batching:** one PR per Git file / ArgoCD app (configurable: per workload, per namespace).
 - **Dedupe:** PR body contains a hidden marker `<!-- trikor:id=<hash of workload+file> -->`.
   If an open PR with that marker exists → update it instead of opening a new one.
@@ -689,7 +691,7 @@ e.g. `gh pr view 42 --json body -q .body`).
 ## 11. Explainer (`explain`) — optional, off by default
 - Input: JSON of `[]Recommendation` (numbers + reasons). Output: PR summary paragraph and a
   plain-English risk note.
-- Uses the Anthropic Go SDK (`github.com/anthropics/anthropic-sdk-go`), model configurable,
+- Calls the Anthropic Messages API with `net/http` (no SDK), model configurable,
   user brings their own API key (`ANTHROPIC_API_KEY`).
 - Prompt rule: "Do not introduce any number not present in the input." Post-check: every number
   in the output must exist in the input JSON, otherwise fall back to the deterministic template.
@@ -698,7 +700,8 @@ e.g. `gh pr view 42 --json body -q .body`).
 ---
 
 ## 12. MCP server (`mcpserver`)
-Official MCP Go SDK, stdio transport, started with `trikor mcp`.
+A stdlib JSON-RPC 2.0 server (no MCP SDK; newline-delimited messages on stdio), started with
+`trikor mcp`. The tools sit behind interfaces, so the official SDK can replace the transport later.
 
 | Tool | Description | Writes? |
 |---|---|---|
@@ -804,12 +807,14 @@ check:                       # trikor check (§8.2); no cluster needed
 ---
 
 ## 14. Security posture (a selling point — document it)
-- `charts/trikor/templates/rbac.yaml`: `get/list/watch` on workloads (incl. CronJobs/Jobs), pods,
+- `charts/trikor/templates/rbac.yaml` and `deploy/rbac/readonly-clusterrole.yaml` (same rules): `get/list/watch` on workloads (incl. CronJobs/Jobs), pods,
   HPAs, VPAs (`autoscaling.k8s.io`), KEDA ScaledObjects (`keda.sh`), nodes, ArgoCD/Flux CRs.
   **No secrets, no write verbs.** Missing VPA/KEDA permission refuses workloads (fail closed).
 - No telemetry by default; no data leaves the machine except PRs to the user's Git host and
   (opt-in) LLM calls.
-- Signed releases (cosign), SBOM (syft) via GoReleaser, `govulncheck` in CI.
+- `govulncheck` in CI (`make vuln`). Signed releases (cosign) and SBOMs (syft) are planned:
+  their GoReleaser sections are commented out until keys and a registry exist, and Homebrew
+  publishing is off until the tap repo exists.
 
 ---
 

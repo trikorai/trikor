@@ -32,7 +32,7 @@ func newReportCommand(deps Deps) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "report",
 		Short: "Render a shareable waste audit (html|md|json; needs Prometheus)",
-		Long:  "Runs the same pipeline as `recommend` and renders the result, with idle cost and totals per namespace, as a report.\nExample: trikor report --context kind-gitsize --prometheus http://localhost:9090 > report.html",
+		Long:  "Runs the same pipeline as `recommend` and renders the result, with idle cost and totals per namespace, as a report.\nExample: trikor report --context my-cluster --prometheus http://localhost:9090 > report.html",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runReport(cmd, deps, fl)

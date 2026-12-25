@@ -51,7 +51,9 @@ func (i *Inventory) attachAutoscalers(ctx context.Context, ns string, ws []domai
 		if mode == "" {
 			mode = "Auto" // the VPA default
 		}
-		if w := find(ws, v.GetNamespace(), kind, name); w != nil {
+		// Several VPAs on one workload: an active one always wins, so an Off VPA can never
+		// hide a VPA that rewrites requests (the recommender skips any mode but Off).
+		if w := find(ws, v.GetNamespace(), kind, name); w != nil && (w.VPA == nil || w.VPA.UpdateMode == "Off") {
 			w.VPA = &domain.VPAInfo{Name: v.GetName(), UpdateMode: mode}
 		}
 	}

@@ -104,6 +104,28 @@ func TestRecommend(t *testing.T) {
 			wantReason: "request not reduced",
 		},
 		{
+			name: "NaN throttling fails closed: treated as throttled",
+			mutate: func(_ *domain.Workload, u map[string]domain.UsageStats, _ *Policy) {
+				setUsage(u, func(s *domain.UsageStats) { s.CPUThrottlePct = math.NaN(); s.CPUMaxMilli = 1900 })
+			},
+			want:       domain.Resources{CPURequestMilli: 1000, CPULimitMilli: 2500, MemRequestBytes: 512 * mi, MemLimitBytes: 512 * mi},
+			wantConf:   domain.Medium,
+			wantReason: "request not reduced",
+		},
+		{
+			// No CPU limit in Git, yet throttled (e.g. a LimitRange injects one into the pods): a new
+			// limit at the request would throttle it harder, so match-request adds none.
+			name: "throttled without a CPU limit: match-request adds no limit",
+			mutate: func(w *domain.Workload, u map[string]domain.UsageStats, p *Policy) {
+				w.Containers[0].Current = domain.Resources{CPURequestMilli: 1000, MemRequestBytes: 1024 * mi, MemLimitBytes: 1024 * mi}
+				p.CPULimits, p.MinMonthlySaving = "match-request", 0
+				setUsage(u, func(s *domain.UsageStats) { s.CPUThrottlePct = 0.2 })
+			},
+			want:       domain.Resources{CPURequestMilli: 1000, CPULimitMilli: 0, MemRequestBytes: 512 * mi, MemLimitBytes: 512 * mi},
+			wantConf:   domain.Medium,
+			wantReason: "cpu limit: not added",
+		},
+		{
 			name: "under-provisioned container gets an increase despite negative savings",
 			mutate: func(w *domain.Workload, u map[string]domain.UsageStats, _ *Policy) {
 				w.Containers[0].Current = domain.Resources{CPURequestMilli: 100, MemRequestBytes: 128 * mi}

@@ -194,8 +194,9 @@ func requestChange(outs []containerOutcome, oldR, newR int32) (cpuMilli, memByte
 func recommendContainer(c domain.Container, u domain.UsageStats, p Policy, w domain.Workload) containerOutcome {
 	cur := c.Current
 	o := containerOutcome{
-		rec:       domain.ContainerRec{Container: c.Name, Current: cur, Proposed: cur, Usage: u},
-		throttled: u.CPUThrottlePct > p.ThrottleThreshold,
+		rec: domain.ContainerRec{Container: c.Name, Current: cur, Proposed: cur, Usage: u},
+		// Written as !(x <= t) so a NaN throttle fraction counts as throttled (fail closed).
+		throttled: !(u.CPUThrottlePct <= p.ThrottleThreshold),
 		oom:       u.OOMKills > 0,
 	}
 	o.recommendCPU(u, p)
@@ -234,6 +235,12 @@ func (o *containerOutcome) recommendCPU(u domain.UsageStats, p Policy) {
 	prop.CPURequestMilli = o.limitStep("cpu request", cur.CPURequestMilli, target, p, p.RoundCPUMilli, fmtCPU)
 
 	if cur.CPULimitMilli == 0 && p.CPULimits != "match-request" {
+		return
+	}
+	if cur.CPULimitMilli == 0 && o.throttled {
+		// Throttled with no limit in Git (a LimitRange may set one on the pods): a new limit at
+		// the request would throttle it harder.
+		o.addReason("cpu limit: not added (throttled; policy cpuLimits=match-request would add one at the request)")
 		return
 	}
 	switch p.CPULimits {

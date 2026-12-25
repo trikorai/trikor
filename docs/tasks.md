@@ -12,7 +12,7 @@ The living checklist. Agents should update it when they finish a task. § number
 - [x] `internal/cli`: root, `version`, `config validate`
 - [x] Makefile, `.golangci.yaml` (v2), GitHub Actions CI, `.gitignore`
 - [x] `git init` (branch `main`); all files staged
-- [ ] (HUMAN ONLY) Set git identity, first commit, GitHub repo, module path. Identity + commits done; module path set to `github.com/trikorai/trikor` (2026-12-25). Still open: create the GitHub org/repo `trikorai/trikor`, push.
+- [x] (HUMAN ONLY) Set git identity, first commit, GitHub repo, module path. Done 2026-12-25: module `github.com/trikorai/trikor`, history as `Trikor <trikorhq@gmail.com>`, pushed to the private repo `github.com/trikorai/trikor`.
 - [x] Rename gitsize → **Trikor** (2026-12-25, own commit): module `github.com/trikorai/trikor`, binary/CLI and MCP server `trikor`, config `.trikor.yaml`, skip annotation `trikor.io/skip` (`trikor.io` is the planned domain; `trikor.ai` was dropped on 2026-12-25), PR marker `<!-- trikor:id=… -->` and branch prefix `trikor/`, chart `charts/trikor` + secret `trikor-secrets`, GoReleaser `project_name`/binary, Homebrew `owner: trikorai`, image `ghcr.io/trikorai/trikor`, `TRIKOR_LAB_*` / `TRIKOR_KUBECONFIG` env vars, docs. **Kept on purpose:** the lab's real infrastructure names (kind cluster `gitsize`, context `kind-gitsize`, `~/.kube/gitsize-kind.yaml`, `~/gitsize-lab-gitops`, images `gitsize-lab/*`) and therefore the default `kube.allowedContexts: [kind-gitsize]`; renaming them means recreating the lab.
 - [x] Add `LICENSE` (Apache-2.0)
 - [x] Lab: kind cluster `gitsize` (kubeconfig `~/.kube/gitsize-kind.yaml`, context `kind-gitsize`). On this Mac it runs on Docker Desktop (4 CPU / 8 GB), not Colima; recreated 2026-12-14.
@@ -96,7 +96,8 @@ The living checklist. Agents should update it when they finish a task. § number
 - [x] `charts/trikor` Helm chart: CronJob + read-only ClusterRole + ConfigMap (`make chart`).
 - [x] `deploy/rbac/readonly-clusterrole.yaml`.
 - [ ] Signed releases (cosign) + SBOM in CI — enable when registry/keys exist.
-- [ ] Homebrew tap repo + container image publish — needs GitHub org.
+- [ ] Homebrew tap repo + container image publish. The org exists; needs the `trikorai/homebrew-tap` repo + `HOMEBREW_TAP_GITHUB_TOKEN`, then re-enable `brews:` in `.goreleaser.yaml`.
+- [ ] In-cluster mode for the chart's CronJob (in-cluster config + an explicit opt-in that keeps the context allowlist meaningful). Design first; the chart is a preview until then.
 - [ ] Demo video / install docs polish — HUMAN.
 
 ## Handoff (for the next agent)
@@ -130,7 +131,7 @@ Weeks 11–12 are launch (Show HN, etc.) — mostly HUMAN. Remaining eng polish:
 
 ## v0.1 launch (Trikor)
 
-- [x] Commit 1: rename gitsize → Trikor (`4db61e1`).
+- [x] Commit 1: rename gitsize → Trikor (`4f95340`).
 - [x] Commit 2: explainable recommendations + honest PR output (memory p50, confidence reasons, all rejections, unit totals, `-o json-v1`, PR title/body split, pricing assumptions; `recommend -o json` `[]` fix).
 - [x] Commit 3: workload-aware safety: VPA (skip Auto/Recreate), KEDA ScaledObject detection, memory-target HPA, chart RBAC (`keda.sh`, `autoscaling.k8s.io`, read-only), CronJob/Job report-only, per-kind policy profiles + all tunables in `.trikor.yaml`.
 - [x] Commit 4: `trikor check` (CI guardrail, no cluster): `--base` (merge base, read-only git) / `--before` / snapshot; static rates from `check.pricing`, an instance type, or the embedded default; rules with configurable severities + net and per-workload budgets; `-o table|json|md|github`; exit 0/1/2; GitHub Actions / GitLab CI docs (§8.2).
@@ -138,6 +139,9 @@ Weeks 11–12 are launch (Show HN, etc.) — mostly HUMAN. Remaining eng polish:
 - [x] Commit 6: read-only MCP tools `check_manifests` (`trikor.check/v1`, files confined to `--check-dir` via `os.Root`) and `verify_pr` (`trikor.verification/v1`, server's `--context` only, no rollback/PR), sharing `checkDoc`/`verifyDoc` with the CLI.
 
 ## Decisions
+
+- 2026-12-25: Pre-launch audit (external review, each item checked against the code before fixing): Homebrew publishing commented out until the tap exists; standalone RBAC synced with the chart (it lacked batch/VPA/KEDA, so `scan` failed or refused workloads); recommender: a NaN throttle fraction counts as throttled, and `match-request` adds no CPU limit to a throttled container that has none; several VPAs on one workload: an active one always wins over `Off`; `helm template` args: release names must match Helm's rule (a cluster-supplied `--post-renderer=…` would have run a program), chart/values paths may not start with `-`; MCP `scan_cluster` idle cost now uses per-workload rates, like `scan` (shared `clusterData.idleCost`).
+- 2026-12-25: The Helm chart's CronJob is a **preview**: trikor v0.1 has no in-cluster mode (it always needs `--context` from a kubeconfig), so it does not run as-is. NOTES.txt and values.yaml say so. In-cluster support is an open design item.
 
 - 2026-12-25: The annotation domain is `trikor.io` (the user is not buying `trikor.ai`). It only needs to be a domain the project controls, so names don't collide with other tools' annotations.
 
@@ -213,6 +217,7 @@ Weeks 11–12 are launch (Show HN, etc.) — mostly HUMAN. Remaining eng polish:
 
 ## Log
 
+- 2026-12-25: Pre-launch fixes from an external audit (all claims verified first; see Decisions). New tests: recommender NaN-throttle and throttled match-request cases, `TestActiveVPAWins`, `TestRenderRefusesFlagLikeArgs`, `TestIdleCostUsesWorkloadRates`. README: install (Release + `go install`), all 7 MCP tools, `kube.allowedContexts`. Help/chart examples use `my-cluster`. Architecture layout and tool descriptions match the code. `make check` green, `make chart` ok.
 - 2026-12-25: Pre-push: skip annotation `trikor.ai/skip` → `trikor.io/skip` (pinned by `TestSkipAnnotationName`). Git history rewritten so every commit's author and committer is `Trikor <trikorhq@gmail.com>`, with the original dates kept; this repo's local git config is set to that identity. No tracked file or commit message in any commit contains a personal name or email.
 - 2026-12-25: Commit 6, read-only MCP tools: `check_manifests` and `verify_pr` (mcpserver `Checker`/`Verifier` interfaces; mcpserver now also imports the leaf `internal/schema`). CLI `checkDoc` (with a `checkFiles` reader: `osFiles` for the CLI, `rootFiles` over `os.Root` for MCP) and `verifyDoc` are shared by the command and the tool. `mcp --check-dir` (opened once, fails fast). `gitops.ChangedSince` refuses refs/paths starting with `-`. `make check` green; `make e2e` 11/11 (10m window; the MCP step calls both tools on the lab and checks that `../` is refused).
 - 2026-12-25: Commit 5, `trikor verify`: `schema.Baseline` + marker (HTML-escaped JSON in a hidden comment, appended after any LLM rewrite, also in dry runs; `prflow.Result.Body`, `Runner.Now`), `pr --body-dir`, pure `internal/verify` (statuses, rules, honest requested-resource verification, rollback suggestion), `verify` CLI (baseline from file/stdin, cluster must match `--context`, window cut to time since recording, profile thresholds per workload, `--rollback` reusing `executePR` with `prflow.PurposeRollback`: own id/branch/title/labels), `trikor.verification/v1` golden. `make check` green; `make e2e` 11/11 (10m window); live: lab PR body → verify: 12 not-deployed (exit 3); same baseline with live values as expected → 12 verified, live change = expected (exit 0); lab repo untouched.
