@@ -65,7 +65,10 @@ homebrew_casks:
             run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/trikor"]
           end
 
-# Enable when a container registry and cosign keys are configured:
-# dockers: ...
-# signs: ...
-# sboms: ...
+# Keyless signature of checksums.txt (covers every archive) with the release workflow's GitHub
+# OIDC identity; no keys to manage. Verify: see README "Verify a release".
+signs:
+  - cmd: cosign
+    artifacts: checksum
+    signature: "${artifact}.sigstore.json"
+    args: ["sign-blob", "--bundle=${signature}", "${artifact}", "--yes"]

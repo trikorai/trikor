@@ -132,6 +132,24 @@ brew install trikorai/tap/trikor
 
 From source: `make build` → `./bin/trikor`.
 
+### Verify a release
+
+Releases from v0.1.3 are signed keylessly with [cosign](https://github.com/sigstore/cosign): the
+signature proves the artifact was built by this repo's release workflow for that tag.
+
+```bash
+ID='https://github.com/trikorai/trikor/.github/workflows/release.yml@refs/tags/v0.1.3'
+ISSUER=https://token.actions.githubusercontent.com
+
+# Archives: verify checksums.txt, then check your archive against it
+cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
+  --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER"
+
+# Image and chart
+cosign verify ghcr.io/trikorai/trikor:0.1.3 --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER"
+cosign verify ghcr.io/trikorai/charts/trikor:0.1.3 --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER"
+```
+
 ## Quickstart
 
 trikor only talks to kube contexts you list. The built-in allowlist holds just the development lab

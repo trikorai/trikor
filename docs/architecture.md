@@ -819,9 +819,10 @@ check:                       # trikor check (§8.2); no cluster needed
   must be listed in `kube.allowedContexts` and passed explicitly; `--kubeconfig` with it is refused.
   The chart always generates `allowedContexts: [in-cluster]` and runs non-root with a read-only
   root filesystem and no capabilities.
-- `govulncheck` in CI (`make vuln`). Signed releases (cosign) and SBOMs (syft) are planned:
-  their GoReleaser sections are commented out until keys and a registry exist, and Homebrew
-  publishing is off until the tap repo exists.
+- `govulncheck` in CI (`make vuln`). Releases are signed keylessly with cosign (GitHub OIDC,
+  Sigstore): `checksums.txt` (covering every archive), the image and the chart, each by digest.
+  The image also carries BuildKit provenance and an SBOM attestation. Homebrew cask in
+  `trikorai/homebrew-tap`, written by GoReleaser with a tap-only token.
 
 ---
 

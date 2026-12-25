@@ -10,6 +10,9 @@ permissions:
 jobs:
   goreleaser:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write # keyless cosign signature of checksums.txt
     steps:
       - uses: actions/checkout@v4
         with:
@@ -17,13 +20,14 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - uses: sigstore/cosign-installer@v3
       - uses: goreleaser/goreleaser-action@v6
         with:
           version: "~> v2"
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Used only once `brews:` is re-enabled in .goreleaser.yaml (needs trikorai/homebrew-tap).
+          # Token limited to Contents read/write on trikorai/homebrew-tap (homebrew_casks).
           HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
 
   # Multi-arch image: ghcr.io/trikorai/trikor:<version> and :<major>.<minor> (no "v" prefix,
@@ -34,6 +38,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write # keyless cosign signature of the image
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-qemu-action@v3
@@ -55,7 +60,8 @@ jobs:
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-      - uses: docker/build-push-action@v6
+      - id: push
+        uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/amd64,linux/arm64
@@ -68,6 +74,9 @@ jobs:
             VERSION=${{ steps.build.outputs.version }}
             COMMIT=${{ github.sha }}
             DATE=${{ steps.build.outputs.date }}
+      - uses: sigstore/cosign-installer@v3
+      - name: Sign the image (keyless)
+        run: cosign sign --yes "ghcr.io/${{ github.repository }}@${{ steps.push.outputs.digest }}"
 
   # Helm chart as an OCI artifact: helm install trikor oci://ghcr.io/trikorai/charts/trikor
   chart:
@@ -76,9 +85,16 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write # keyless cosign signature of the chart
     steps:
       - uses: actions/checkout@v4
       - uses: azure/setup-helm@v4
+      - uses: sigstore/cosign-installer@v3
+      - uses: docker/login-action@v3 # cosign reads registry credentials from the Docker config
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - name: Package and push
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -87,4 +103,7 @@ jobs:
           echo "$GH_TOKEN" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
           helm lint charts/trikor
           helm package charts/trikor --version "$ver" --app-version "$ver" -d dist
-          helm push "dist/trikor-$ver.tgz" oci://ghcr.io/${{ github.repository_owner }}/charts
+          helm push "dist/trikor-$ver.tgz" oci://ghcr.io/${{ github.repository_owner }}/charts 2>&1 | tee push.log
+          digest=$(grep -o 'sha256:[0-9a-f]\{64\}' push.log | head -1)
+          test -n "$digest"
+          cosign sign --yes "ghcr.io/${{ github.repository_owner }}/charts/trikor@$digest"

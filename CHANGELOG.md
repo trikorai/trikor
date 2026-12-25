@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.3 (2026-12-26)
+
+- Signed releases: keyless cosign signatures for `checksums.txt`, the container image and the Helm chart (see README "Verify a release").
+
 ## v0.1.2 (2026-12-26)
 
 - Homebrew: `brew install trikorai/tap/trikor` (macOS and Linux, arm64 and amd64).
