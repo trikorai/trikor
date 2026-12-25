@@ -630,3 +630,10 @@ func TestMonthlyRequestCost(t *testing.T) {
 		})
 	}
 }
+
+// The opt-out annotation is public API: users put it on workloads. Changing it breaks them.
+func TestSkipAnnotationName(t *testing.T) {
+	if SkipAnnotation != "trikor.io/skip" {
+		t.Errorf("SkipAnnotation = %q, want trikor.io/skip", SkipAnnotation)
+	}
+}

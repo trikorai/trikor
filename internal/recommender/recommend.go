@@ -10,7 +10,7 @@ import (
 )
 
 // SkipAnnotation opts a workload out of recommendations when set to "true".
-const SkipAnnotation = "trikor.ai/skip"
+const SkipAnnotation = "trikor.io/skip"
 
 // Policy holds every tunable of the algorithm (docs/architecture.md §8).
 type Policy struct {

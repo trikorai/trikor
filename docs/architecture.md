@@ -390,7 +390,7 @@ minCPU: 10m          minMem: 32Mi             roundCPU: 5m   roundMem: 8Mi
 1. **Guards → skip** (with a reason):
    - `DataCoverage < minCoverage` → "not enough data".
    - Workload younger than window.
-   - Explicit opt-out annotation `trikor.ai/skip: "true"`.
+   - Explicit opt-out annotation `trikor.io/skip: "true"`.
 2. **CPU request** = `max(minCPU, round(P95 × (1 + cpuHeadroom)))`.
    - If `CPUThrottlePct > 5%` → never reduce; propose raising the limit instead.
 3. **Memory request** = `max(minMem, round(max(P99, MaxObserved) × (1 + memHeadroom)))`.
