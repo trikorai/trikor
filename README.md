@@ -94,12 +94,12 @@ pricing ─────────────┘   (deterministic)  (ArgoCD/Fl
 
 ## Install
 
-From a GitHub Release (after `v0.1.0` is tagged): download the archive for your platform,
+From a [GitHub Release](https://github.com/trikorai/trikor/releases): download the archive for your platform,
 `trikor_<version>_<os>_<arch>.tar.gz` (`.zip` on Windows), check it against `checksums.txt`, and put
 `trikor` on your `PATH`:
 
 ```bash
-VERSION=0.1.0 OS=darwin ARCH=arm64   # or linux / amd64
+VERSION=0.1.2 OS=darwin ARCH=arm64   # or linux / amd64
 curl -fsSLO https://github.com/trikorai/trikor/releases/download/v${VERSION}/trikor_${VERSION}_${OS}_${ARCH}.tar.gz
 curl -fsSLO https://github.com/trikorai/trikor/releases/download/v${VERSION}/checksums.txt
 shasum -a 256 --check --ignore-missing checksums.txt
@@ -109,19 +109,19 @@ tar -xzf trikor_${VERSION}_${OS}_${ARCH}.tar.gz trikor && sudo mv trikor /usr/lo
 With Go (1.27+):
 
 ```bash
-go install github.com/trikorai/trikor/cmd/trikor@v0.1.0
+go install github.com/trikorai/trikor/cmd/trikor@v0.1.2
 ```
 
 As a container (linux/amd64 and linux/arm64; includes `git`, `helm` and `kubectl`):
 
 ```bash
-docker run --rm ghcr.io/trikorai/trikor:0.1.0 version
+docker run --rm ghcr.io/trikorai/trikor:0.1.2 version
 ```
 
 In the cluster with Helm (see [Run it in the cluster](#run-it-in-the-cluster-prometheus-metrics-and-grafana)):
 
 ```bash
-helm install trikor oci://ghcr.io/trikorai/charts/trikor --version 0.1.0 -n trikor --create-namespace
+helm install trikor oci://ghcr.io/trikorai/charts/trikor --version 0.1.2 -n trikor --create-namespace
 ```
 
 With Homebrew (macOS and Linux):
@@ -230,7 +230,7 @@ through the reserved context `in-cluster`.
 
 ```bash
 # With kube-prometheus-stack in "monitoring": scrape trikor and add its Grafana dashboard
-helm install trikor oci://ghcr.io/trikorai/charts/trikor --version 0.1.0 -n trikor --create-namespace \
+helm install trikor oci://ghcr.io/trikorai/charts/trikor --version 0.1.2 -n trikor --create-namespace \
   --set prometheus.url=http://kube-prometheus-stack-prometheus.monitoring.svc:9090 \
   --set serve.serviceMonitor.enabled=true \
   --set serve.serviceMonitor.labels.release=kube-prometheus-stack \
@@ -297,8 +297,8 @@ it never computes them.
 | Raw manifests | Supported. Tested end to end on the lab cluster (dry run) and on a corpus of public GitOps repos |
 | Kustomize (bases and overlays) | Supported. Golden-file tests and the public-repo corpus |
 | Helm values (verified by a test render) | Supported. Only keys a values file already sets; multi-source `$values` not yet |
-| ArgoCD Applications | Supported. Unit- and corpus-tested; not yet run against a live ArgoCD; remote Helm-repo charts not yet |
-| Flux Kustomization / HelmRelease (chart in Git, or inline `spec.values` per container) | Supported. Unit- and corpus-tested; not yet run against a live Flux |
+| ArgoCD Applications | Supported. Tested against a live ArgoCD 3.6 (located via the Application, before any sync) and the corpus; remote Helm-repo charts not yet |
+| Flux Kustomization / HelmRelease (chart in Git, or inline `spec.values` per container) | Supported. Kustomization tested against a live Flux 2.10; HelmRelease unit- and corpus-tested |
 | ArgoCD ApplicationSets, Helmfile, umbrella charts | Later |
 
 ## Roadmap
@@ -307,7 +307,7 @@ Shipped in v0.1:
 
 - [x] `scan`: waste report from Prometheus usage and node pricing
 - [x] `recommend`: deterministic rightsizing with safety rules (`-o json-v1` for machines)
-- [x] `pr`: PRs for manifests, Kustomize, ArgoCD, Helm and Flux (dry run tested end to end; the first real PR on GitHub.com is pending)
+- [x] `pr`: PRs for manifests, Kustomize, ArgoCD, Helm and Flux (tested end to end, including real PRs on GitHub.com, e.g. [this one](https://github.com/trikorai/trikor-lab-gitops/pull/1))
 - [x] GitLab merge requests (not yet tested against a real GitLab)
 - [x] `report`: HTML / Markdown / JSON waste audit
 - [x] Idle and underused GPU report (NVIDIA DCGM; report-only)
@@ -316,7 +316,7 @@ Shipped in v0.1:
 - [x] MCP server for Claude Code and Cursor (tested in a real Claude Code session; Cursor not yet tried)
 
 - [x] `serve` + Helm chart: `/metrics` for Prometheus, Grafana dashboard, alerts, optional scheduled PR CronJob
-  (serve tested in the container against the lab; the chart is lint- and render-tested, not yet installed on a live cluster)
+  (installed from GHCR on a kind cluster with kube-prometheus-stack: scraped by Prometheus, dashboard loaded by Grafana)
 - [x] Container image for linux/amd64 and linux/arm64
 
 Later:
