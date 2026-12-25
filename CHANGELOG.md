@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.2 (2026-12-26)
+
+- Homebrew: `brew install trikorai/tap/trikor` (macOS and Linux, arm64 and amd64).
+
 ## v0.1.1 (2026-12-25)
 
 - `trikor version` after `go install …@vX.Y.Z` reports the module version instead of `dev`.

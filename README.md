@@ -124,7 +124,13 @@ In the cluster with Helm (see [Run it in the cluster](#run-it-in-the-cluster-pro
 helm install trikor oci://ghcr.io/trikorai/charts/trikor --version 0.1.0 -n trikor --create-namespace
 ```
 
-Homebrew comes later. From source: `make build` → `./bin/trikor`.
+With Homebrew (macOS and Linux):
+
+```bash
+brew install trikorai/tap/trikor
+```
+
+From source: `make build` → `./bin/trikor`.
 
 ## Quickstart
 
