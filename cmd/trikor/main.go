@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime/debug"
 
 	"github.com/trikorai/trikor/internal/cli"
 	"github.com/trikorai/trikor/internal/collector/kube"
@@ -52,7 +53,8 @@ func main() {
 			Validator:  validate.Validator{},
 		},
 	}
-	root := cli.NewRootCommand(cli.BuildInfo{Version: version, Commit: commit, Date: date}, deps, os.Stdout)
+	info := cli.WithModuleInfo(cli.BuildInfo{Version: version, Commit: commit, Date: date}, debug.ReadBuildInfo)
+	root := cli.NewRootCommand(info, deps, os.Stdout)
 	if err := root.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		if e, ok := errors.AsType[*cli.ExitError](err); ok {
