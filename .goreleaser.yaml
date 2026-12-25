@@ -39,22 +39,31 @@ changelog:
       - "^docs:"
       - "^test:"
 
-# Homebrew: disabled for v0.1.0. Re-enable once the trikorai/homebrew-tap repo exists and
-# HOMEBREW_TAP_GITHUB_TOKEN is set in the release workflow; until then a tag publishes the
-# GitHub Release (archives + checksums.txt) only.
-# brews:
-#   - repository:
-#       owner: trikorai
-#       name: homebrew-tap
-#       token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
-#     directory: Formula
-#     homepage: https://github.com/trikorai/trikor
-#     description: GitOps-native Kubernetes rightsizing CLI
-#     license: Apache-2.0
-#     install: |
-#       bin.install "trikor"
-#     test: |
-#       assert_match "trikor", shell_output("#{bin}/trikor version")
+# Homebrew cask in trikorai/homebrew-tap: brew install trikorai/tap/trikor (macOS and Linux).
+# The release workflow passes HOMEBREW_TAP_GITHUB_TOKEN, a token limited to Contents
+# read/write on the tap repo.
+homebrew_casks:
+  - name: trikor
+    repository:
+      owner: trikorai
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+    directory: Casks
+    commit_author:
+      name: Trikor
+      email: trikorhq@gmail.com
+    commit_msg_template: "trikor {{ .Tag }}"
+    homepage: https://github.com/trikorai/trikor
+    description: GitOps-native Kubernetes rightsizing CLI
+    license: Apache-2.0
+    binaries: [trikor]
+    hooks:
+      post:
+        # The binary is not notarized: drop the quarantine flag so macOS lets it run.
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/trikor"]
+          end
 
 # Enable when a container registry and cosign keys are configured:
 # dockers: ...
