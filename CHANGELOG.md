@@ -1,6 +1,10 @@
 # Changelog
 
-## v0.1.0 (unreleased)
+## Unreleased
+
+- `trikor version` after `go install …@vX.Y.Z` reports the module version instead of `dev`.
+
+## v0.1.0 (2026-12-25)
 
 First public release.
 
