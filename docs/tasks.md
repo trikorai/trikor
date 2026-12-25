@@ -96,7 +96,7 @@ The living checklist. Agents should update it when they finish a task. § number
 - [x] `.goreleaser.yaml` (multi-OS binaries, checksums, Homebrew tap stub — needs real org/token to publish).
 - [x] `charts/trikor` Helm chart: `serve` Deployment + Service, ServiceMonitor, PrometheusRule, Grafana dashboard, opt-in PR CronJob, read-only ClusterRole, generated ConfigMap (`make chart` renders with all options and validates the config).
 - [x] `deploy/rbac/readonly-clusterrole.yaml`.
-- [ ] Signed releases (cosign) + SBOM in CI — enable when registry/keys exist.
+- [x] Signed releases (v0.1.3): keyless cosign (GitHub OIDC) for `checksums.txt` (bundle), image and chart by digest; image has BuildKit provenance + SBOM. Verified with `cosign verify`/`verify-blob`; wrong identity and a tampered file are rejected.
 - [x] Container image: `Dockerfile` (trikor + git + helm v3 + kubectl, pinned and SHA-256-checked, non-root, read-only rootfs OK); release pushes `ghcr.io/trikorai/trikor:<ver>` for amd64/arm64 and the chart to `oci://ghcr.io/trikorai/charts`. CI builds + smoke-tests the image. Tested locally: `serve` in the container against the lab.
 - [x] GHCR packages `trikor` and `charts/trikor` are public (org setting "Package creation: Public" had to be enabled first). Repo public since 2026-12-25; private vulnerability reporting on.
 - [x] Homebrew: `homebrew_casks` → `trikorai/homebrew-tap` (secret `HOMEBREW_TAP_GITHUB_TOKEN`, tap-only token). v0.1.2: `brew install trikorai/tap/trikor` installed and ran 0.1.2 on macOS.
