@@ -112,6 +112,10 @@ func TestPodRegex(t *testing.T) {
 			[]string{"redis-0", "redis-12"}, []string{"redis-abc", "redis-cart-0"}},
 		{domain.WorkloadRef{Kind: domain.DaemonSet, Name: "node.agent"},
 			[]string{"node.agent-x2kqp"}, []string{"nodexagent-x2kqp"}},
+		{domain.WorkloadRef{Kind: domain.CronJob, Name: "backup"},
+			[]string{"backup-29000000-x2kqp"}, []string{"backup-x2kqp", "backup-db-29000000-x2kqp"}},
+		{domain.WorkloadRef{Kind: domain.Job, Name: "migrate"},
+			[]string{"migrate-x2kqp", "migrate-3-x2kqp"}, []string{"migrate", "migrate-db-x2kqp-x"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.ref.Name, func(t *testing.T) {

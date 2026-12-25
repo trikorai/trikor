@@ -3,6 +3,8 @@ package recommender
 import (
 	"fmt"
 	"math"
+	"slices"
+	"strings"
 
 	"github.com/trikorai/trikor/internal/domain"
 )
@@ -25,6 +27,8 @@ type Policy struct {
 	RoundCPUMilli     int64
 	MinMemBytes       int64
 	RoundMemBytes     int64
+	ReportOnly        bool   // compute and report, never open a PR (e.g. the gpu profile)
+	Profile           string // applied profile names, set by Profiles.PolicyFor ("stateful+jvm")
 }
 
 // DefaultPolicy returns the documented defaults.
@@ -67,6 +71,23 @@ type containerOutcome struct {
 	jvmMem    bool // JVM container whose memory changes
 }
 
+// transientKinds run pods for part of the window only: report-only in v0.1, no cost estimate.
+func transient(k domain.WorkloadKind) bool { return k == domain.CronJob || k == domain.Job }
+
+// memoryScaled reports whether an autoscaler adds replicas on memory utilization; lowering
+// memory requests would then raise utilization and scale the workload out.
+func memoryScaled(w domain.Workload) bool {
+	return (w.HPA.Enabled && w.HPA.MemTargetPct != nil) || (w.KEDA != nil && slices.Contains(w.KEDA.Triggers, "memory"))
+}
+
+// externalTriggers returns KEDA trigger types that are not cpu/memory (not modeled).
+func externalTriggers(k *domain.KEDAInfo) []string {
+	if k == nil {
+		return nil
+	}
+	return slices.DeleteFunc(slices.Clone(k.Triggers), func(t string) bool { return t == "cpu" || t == "memory" })
+}
+
 // Recommend computes the recommendation for one workload. It is pure and deterministic.
 // usage is keyed by container name.
 func Recommend(w domain.Workload, usage map[string]domain.UsageStats, p Policy, r Rates) domain.Recommendation {
@@ -79,6 +100,15 @@ func Recommend(w domain.Workload, usage map[string]domain.UsageStats, p Policy, 
 
 	if w.Annotations[SkipAnnotation] == "true" {
 		reject("opted out via annotation %s", SkipAnnotation)
+		return skip()
+	}
+	for _, gap := range w.DetectionGaps {
+		reject("cannot tell whether an autoscaler manages this workload: %s", gap)
+	}
+	if v := w.VPA; v != nil && v.UpdateMode != "Off" {
+		reject("VerticalPodAutoscaler %s (updateMode %s) manages this workload's requests; trikor never fights it (set updateMode: Off to get recommendations)", v.Name, v.UpdateMode)
+	}
+	if len(rejections) > 0 {
 		return skip()
 	}
 	if len(w.Containers) == 0 {
@@ -95,7 +125,7 @@ func Recommend(w domain.Workload, usage map[string]domain.UsageStats, p Policy, 
 		case !(u.DataCoverage >= p.MinCoverage): // also catches NaN
 			reject("not enough data: container %q has %.0f%% coverage, need %.0f%%", c.Name, u.DataCoverage*100, p.MinCoverage*100)
 		default:
-			outs = append(outs, recommendContainer(c, u, p))
+			outs = append(outs, recommendContainer(c, u, p, w))
 		}
 	}
 	if len(rejections) > 0 {
@@ -113,14 +143,30 @@ func Recommend(w domain.Workload, usage map[string]domain.UsageStats, p Policy, 
 		return skip()
 	}
 
+	first := &rec.Containers[0]
+	if p.Profile != "" {
+		first.Reasons = append(first.Reasons, "policy profile: "+p.Profile)
+	}
+	if v := w.VPA; v != nil {
+		first.Reasons = append(first.Reasons, fmt.Sprintf("vpa: %s in Off mode (recommendations only) — no conflict", v.Name))
+	}
+	rec.Confidence, rec.ConfidenceReasons = confidence(w, outs)
+
+	if transient(w.Ref.Kind) {
+		// Pods run only part of the window: requests × replicas × 730 h would overstate the cost.
+		first.Reasons = append(first.Reasons, "cost: not estimated for CronJobs/Jobs (pods are short-lived)")
+		rec.ReportOnly = "CronJobs and Jobs are report-only in v0.1"
+		return rec
+	}
+
 	oldReplicas, newReplicas, hpaReason := hpaReplicas(w, outs, p)
 	if hpaReason != "" {
-		rec.Containers[0].Reasons = append(rec.Containers[0].Reasons, hpaReason)
+		first.Reasons = append(first.Reasons, hpaReason)
 	}
 	rec.MonthlySavings = monthlyCost(outs, oldReplicas, r, false) - monthlyCost(outs, newReplicas, r, true)
 	rec.CPURequestChangeMilli, rec.MemRequestChangeBytes = requestChange(outs, oldReplicas, newReplicas)
 
-	if w.HPA.Enabled && !increase && rec.MonthlySavings <= 0 {
+	if (w.HPA.Enabled || w.KEDA != nil) && !increase && rec.MonthlySavings <= 0 {
 		reject("HPA would scale out — no net saving")
 	}
 	if !increase && rec.MonthlySavings < p.MinMonthlySaving {
@@ -129,7 +175,9 @@ func Recommend(w domain.Workload, usage map[string]domain.UsageStats, p Policy, 
 	if len(rejections) > 0 {
 		return skip()
 	}
-	rec.Confidence, rec.ConfidenceReasons = confidence(w, outs)
+	if p.ReportOnly {
+		rec.ReportOnly = fmt.Sprintf("policy profile %s is report-only", p.Profile)
+	}
 	return rec
 }
 
@@ -143,7 +191,7 @@ func requestChange(outs []containerOutcome, oldR, newR int32) (cpuMilli, memByte
 	return cpuMilli, memBytes
 }
 
-func recommendContainer(c domain.Container, u domain.UsageStats, p Policy) containerOutcome {
+func recommendContainer(c domain.Container, u domain.UsageStats, p Policy, w domain.Workload) containerOutcome {
 	cur := c.Current
 	o := containerOutcome{
 		rec:       domain.ContainerRec{Container: c.Name, Current: cur, Proposed: cur, Usage: u},
@@ -151,7 +199,7 @@ func recommendContainer(c domain.Container, u domain.UsageStats, p Policy) conta
 		oom:       u.OOMKills > 0,
 	}
 	o.recommendCPU(u, p)
-	o.recommendMemory(u, p)
+	o.recommendMemory(u, p, w)
 	prop := o.rec.Proposed
 	// Adding a CPU limit where none existed (match-request) is a constraint, not an increase.
 	o.increase = prop.CPURequestMilli > cur.CPURequestMilli || prop.MemRequestBytes > cur.MemRequestBytes ||
@@ -213,7 +261,7 @@ func (o *containerOutcome) recommendCPU(u domain.UsageStats, p Policy) {
 	}
 }
 
-func (o *containerOutcome) recommendMemory(u domain.UsageStats, p Policy) {
+func (o *containerOutcome) recommendMemory(u domain.UsageStats, p Policy, w domain.Workload) {
 	cur := o.rec.Current
 	prop := &o.rec.Proposed
 	if cur.MemRequestBytes == 0 {
@@ -232,6 +280,11 @@ func (o *containerOutcome) recommendMemory(u domain.UsageStats, p Policy) {
 		o.addReason("memory: p99 %s, max %s, +%.0f%% headroom → %s (was %s)",
 			fmtMem(u.MemP99Bytes), fmtMem(u.MemMaxBytes), p.MemHeadroom*100, fmtMem(target), fmtMem(cur.MemRequestBytes))
 	}
+	scaled := memoryScaled(w)
+	if scaled && target < cur.MemRequestBytes {
+		target = cur.MemRequestBytes
+		o.addReason("memory: HPA scales on memory utilization (target %s) — request not reduced", memTarget(w))
+	}
 	prop.MemRequestBytes = o.limitStep("memory request", cur.MemRequestBytes, target, p, p.RoundMemBytes, fmtMem)
 
 	// Memory limit = request (guaranteed memory), but only where a limit already exists,
@@ -240,7 +293,7 @@ func (o *containerOutcome) recommendMemory(u domain.UsageStats, p Policy) {
 	// outgrew the request, so the headroom above it is kept for this PR.
 	switch {
 	case cur.MemLimitBytes == 0:
-	case o.oom:
+	case o.oom, scaled:
 		prop.MemLimitBytes = max(cur.MemLimitBytes, prop.MemRequestBytes)
 	case prop.MemRequestBytes > cur.MemRequestBytes:
 		prop.MemLimitBytes = max(cur.MemLimitBytes, prop.MemRequestBytes)
@@ -272,31 +325,73 @@ func (o *containerOutcome) limitStep(what string, cur, target int64, p Policy, r
 	return target
 }
 
-// hpaReplicas models how a CPU-utilization HPA reacts to new requests.
-// Without such an HPA both values are the current replica count.
+// hpaReplicas models how an HPA reacts to new requests: for each utilization target (CPU,
+// memory) the steady state is ceil(total usage / (request × target)), the HPA runs at the
+// largest, clamped to [min, max]. KEDA external triggers (and HPAs on custom metrics only) are
+// not modeled: both counts stay at the current replicas, with a reason.
 func hpaReplicas(w domain.Workload, outs []containerOutcome, p Policy) (oldR, newR int32, reason string) {
 	oldR, newR = w.Replicas, w.Replicas
-	if !w.HPA.Enabled || w.HPA.CPUTargetPct == nil || *w.HPA.CPUTargetPct <= 0 {
+	if ext := externalTriggers(w.KEDA); len(ext) > 0 {
+		return oldR, newR, fmt.Sprintf("keda: ScaledObject %s scales on external triggers (%s); replica changes are not modeled", w.KEDA.Name, strings.Join(ext, ", "))
+	}
+	if !w.HPA.Enabled {
 		return oldR, newR, ""
 	}
-	var podUsage, oldReq, newReq int64
+	cpuT, memT := targetFrac(w.HPA.CPUTargetPct), targetFrac(w.HPA.MemTargetPct)
+	if cpuT == 0 && memT == 0 {
+		return oldR, newR, "hpa: scales on custom or external metrics; replica changes are not modeled"
+	}
+	var cpuUse, memUse, oldCPU, newCPU, oldMem, newMem int64
 	for _, o := range outs {
 		stat, _ := cpuStat(o.rec.Usage, p.CPUPercentile)
-		podUsage += stat
-		oldReq += o.rec.Current.CPURequestMilli
-		newReq += o.rec.Proposed.CPURequestMilli
+		cpuUse += stat
+		memUse += o.rec.Usage.MemP95Bytes
+		oldCPU, newCPU = oldCPU+o.rec.Current.CPURequestMilli, newCPU+o.rec.Proposed.CPURequestMilli
+		oldMem, newMem = oldMem+o.rec.Current.MemRequestBytes, newMem+o.rec.Proposed.MemRequestBytes
 	}
-	if oldReq == 0 || newReq == 0 || oldReq == newReq {
-		return oldR, newR, ""
+	if cpuT == 0 || oldCPU == 0 || newCPU == 0 {
+		cpuT = 0 // no CPU target, or no CPU request: utilization is undefined
 	}
-	target := float64(*w.HPA.CPUTargetPct) / 100
-	totalUsage := float64(podUsage) * float64(max(1, w.Replicas))
-	steady := func(req int64) int32 {
-		n := int32(math.Ceil(totalUsage / (float64(req) * target)))
-		return min(max(n, w.HPA.MinReplicas, 1), max(w.HPA.MaxReplicas, w.HPA.MinReplicas, 1))
+	if memT == 0 || oldMem == 0 || newMem == 0 {
+		memT = 0
 	}
-	oldR, newR = steady(oldReq), steady(newReq)
-	return oldR, newR, fmt.Sprintf("hpa: CPU target %d%% → expected replicas %d → %d", *w.HPA.CPUTargetPct, oldR, newR)
+	if (cpuT == 0 || oldCPU == newCPU) && (memT == 0 || oldMem == newMem) {
+		return oldR, newR, "" // nothing the HPA scales on changes
+	}
+	pods := float64(max(1, w.Replicas))
+	steady := func(cpuReq, memReq int64) int32 {
+		var n int32 = 1
+		if cpuT > 0 {
+			n = max(n, int32(math.Ceil(float64(cpuUse)*pods/(float64(cpuReq)*cpuT))))
+		}
+		if memT > 0 {
+			n = max(n, int32(math.Ceil(float64(memUse)*pods/(float64(memReq)*memT))))
+		}
+		return min(max(n, w.HPA.MinReplicas), max(w.HPA.MaxReplicas, w.HPA.MinReplicas, 1))
+	}
+	oldR, newR = steady(oldCPU, oldMem), steady(newCPU, newMem)
+	var targets []string
+	if cpuT > 0 {
+		targets = append(targets, fmt.Sprintf("CPU target %d%%", *w.HPA.CPUTargetPct))
+	}
+	if memT > 0 {
+		targets = append(targets, fmt.Sprintf("memory target %d%%", *w.HPA.MemTargetPct))
+	}
+	return oldR, newR, fmt.Sprintf("hpa: %s → expected replicas %d → %d", strings.Join(targets, ", "), oldR, newR)
+}
+
+func targetFrac(pct *int32) float64 {
+	if pct == nil || *pct <= 0 {
+		return 0
+	}
+	return float64(*pct) / 100
+}
+
+func memTarget(w domain.Workload) string {
+	if w.HPA.MemTargetPct != nil {
+		return fmt.Sprintf("%d%%", *w.HPA.MemTargetPct)
+	}
+	return "KEDA memory trigger"
 }
 
 // monthlyCost is the request cost of all containers (current or proposed) × replicas × 730h.
@@ -323,7 +418,10 @@ func monthlyCost(outs []containerOutcome, replicas int32, r Rates, proposed bool
 // once and is named in the returned reasons (first container that has it).
 func confidence(w domain.Workload, outs []containerOutcome) (domain.Confidence, []string) {
 	var reasons []string
-	if w.HPA.Enabled {
+	switch {
+	case w.KEDA != nil:
+		reasons = append(reasons, fmt.Sprintf("KEDA ScaledObject %s (triggers: %s) scales this workload: the replica count may change after the PR", w.KEDA.Name, strings.Join(w.KEDA.Triggers, ", ")))
+	case w.HPA.Enabled:
 		reasons = append(reasons, "HPA scales this workload: the replica count may change after the PR")
 	}
 	first := func(has func(o containerOutcome) bool, reason func(o containerOutcome) string) {

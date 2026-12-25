@@ -91,7 +91,7 @@ func TestListWorkloadsFilters(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			inv := NewInventory(fake.NewClientset(fixtures()...), "kind-gitsize")
+			inv := NewInventory(fake.NewClientset(fixtures()...), dynClient(), "kind-gitsize")
 			ws, err := inv.ListWorkloads(context.Background(), tt.filter)
 			if err != nil {
 				t.Fatal(err)
@@ -104,7 +104,7 @@ func TestListWorkloadsFilters(t *testing.T) {
 }
 
 func TestListWorkloadsDetails(t *testing.T) {
-	inv := NewInventory(fake.NewClientset(fixtures()...), "kind-gitsize")
+	inv := NewInventory(fake.NewClientset(fixtures()...), dynClient(), "kind-gitsize")
 	ws, err := inv.ListWorkloads(context.Background(), Filter{})
 	if err != nil {
 		t.Fatal(err)

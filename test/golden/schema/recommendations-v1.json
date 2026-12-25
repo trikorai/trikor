@@ -57,6 +57,8 @@
       "confidence_reasons": [
         "data coverage 90% (< 95%) for container \"api\""
       ],
+      "report_only": false,
+      "report_only_reason": "",
       "estimated_monthly_saving_usd": 40.5,
       "cpu_request_change_millicores": -1500,
       "memory_request_change_bytes": -2566914048,
@@ -110,6 +112,8 @@
       ],
       "confidence": "",
       "confidence_reasons": [],
+      "report_only": false,
+      "report_only_reason": "",
       "estimated_monthly_saving_usd": 0,
       "cpu_request_change_millicores": 0,
       "memory_request_change_bytes": 0,

@@ -108,18 +108,19 @@ func runPR(cmd *cobra.Command, deps Deps, fl *prFlags) error {
 	if d.rows == nil {
 		return fmt.Errorf("pr needs usage data: pass --prometheus or set prometheus.url in config")
 	}
-	policy := policyFromConfig(d.cfg.Policy)
-	if fl.minSaving >= 0 {
-		policy.MinMonthlySaving = fl.minSaving
-	}
+	policies := policiesFromConfig(d.cfg.Policy).withMinSaving(fl.minSaving)
 	var recs []domain.Recommendation
-	for _, r := range recommendAll(d, policy) {
+	for _, r := range recommendAll(d, policies) {
 		if !r.Skipped && confidenceRank[r.Confidence] >= minConf {
 			recs = append(recs, r)
 		}
 	}
+	recs, reportOnly := splitReportOnly(recs)
 	out := cmd.OutOrStdout()
 	if len(recs) == 0 {
+		if err := printPRResults(out, nil, reportOnly, fl.createPR); err != nil {
+			return err
+		}
 		_, err := fmt.Fprintln(out, "No recommendations meet the confidence and saving thresholds; nothing to patch.")
 		return err
 	}
@@ -132,12 +133,12 @@ func runPR(cmd *cobra.Command, deps Deps, fl *prFlags) error {
 		repo: fl.repo, repoURL: fl.repoURL, base: fl.base,
 		kubeconfig: fl.kubeconfig, kubeContext: fl.kubeContext,
 		createPR: fl.createPR, provider: provider, token: token, redact: redact,
-		assumptions: assumptions(d, deps.PricingSource, policy),
+		assumptions: assumptions(d, deps.PricingSource, policies.base),
 	})
 	if err != nil {
 		return err
 	}
-	return printPRResults(out, results, skips, fl.createPR)
+	return printPRResults(out, results, append(reportOnly, skips...), fl.createPR)
 }
 
 // prRun is everything executePR needs besides the cluster data and recommendations.
@@ -195,6 +196,19 @@ func executePR(ctx context.Context, pd PRDeps, d *clusterData, recs []domain.Rec
 		}
 	}
 	return runner.Run(ctx, groups), skips, nil
+}
+
+// splitReportOnly separates recommendations that must not get a PR (CronJob/Job, report-only
+// profiles) and reports them as skips with the reason.
+func splitReportOnly(recs []domain.Recommendation) (pr []domain.Recommendation, skips []prflow.Skip) {
+	for _, r := range recs {
+		if r.ReportOnly != "" {
+			skips = append(skips, prflow.Skip{Workload: r.Workload, Reason: "report-only: " + r.ReportOnly})
+			continue
+		}
+		pr = append(pr, r)
+	}
+	return pr, skips
 }
 
 func printPRResults(out interface{ Write([]byte) (int, error) }, results []prflow.Result, skips []prflow.Skip, created bool) error {

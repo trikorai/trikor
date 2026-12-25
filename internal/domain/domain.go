@@ -14,6 +14,8 @@ const (
 	Deployment  WorkloadKind = "Deployment"
 	StatefulSet WorkloadKind = "StatefulSet"
 	DaemonSet   WorkloadKind = "DaemonSet"
+	CronJob     WorkloadKind = "CronJob" // report-only in v0.1
+	Job         WorkloadKind = "Job"     // report-only in v0.1 (Jobs owned by a CronJob are not listed)
 )
 
 // WorkloadRef uniquely identifies a workload across clusters.
@@ -42,7 +44,24 @@ type Container struct {
 	Name    string
 	Image   string
 	Current Resources
-	IsJVM   bool // detected from image/env (-Xmx, JAVA_TOOL_OPTIONS) → special handling
+	IsJVM   bool  // detected from image/env (-Xmx, JAVA_TOOL_OPTIONS) → special handling
+	GPUs    int64 // requested accelerators (nvidia.com/gpu, amd.com/gpu, …); selects the gpu profile
+}
+
+// VPAInfo is a VerticalPodAutoscaler targeting a workload. Any updateMode other than "Off"
+// lets the VPA rewrite requests, so trikor never proposes changes for such a workload.
+type VPAInfo struct {
+	Name       string
+	UpdateMode string // Off | Initial | Recreate | Auto | InPlaceOrRecreate (unset = Auto)
+}
+
+// KEDAInfo is a KEDA ScaledObject targeting a workload. KEDA drives an HPA; triggers other
+// than cpu/memory scale on external metrics, which trikor does not model.
+type KEDAInfo struct {
+	Name        string
+	Triggers    []string // trigger types, e.g. ["cpu", "prometheus"]
+	MinReplicas int32
+	MaxReplicas int32
 }
 
 // HPAInfo describes the HorizontalPodAutoscaler targeting a workload, if any.
@@ -56,12 +75,17 @@ type HPAInfo struct {
 
 // Workload is a cluster workload as seen by the collector.
 type Workload struct {
-	Ref         WorkloadRef
-	Replicas    int32
-	Containers  []Container
-	HPA         HPAInfo
-	Labels      map[string]string
-	Annotations map[string]string
+	Ref        WorkloadRef
+	Replicas   int32
+	Containers []Container
+	HPA        HPAInfo
+	VPA        *VPAInfo  // nil if none
+	KEDA       *KEDAInfo // nil if none
+	// DetectionGaps lists autoscaler lookups that could not be done (e.g. no permission to list
+	// VPAs). Unknown is not "absent": the recommender fails closed on any gap.
+	DetectionGaps []string
+	Labels        map[string]string
+	Annotations   map[string]string
 }
 
 // UsageStats summarises one container's usage over a window.
@@ -128,6 +152,9 @@ type Recommendation struct {
 	// current × current replicas, the same model as MonthlySavings); negative = less requested.
 	CPURequestChangeMilli int64
 	MemRequestChangeBytes int64
+	// ReportOnly, when set, says why no PR is opened for this recommendation (CronJob/Job in
+	// v0.1, or a report-only policy profile such as gpu). It is still shown in reports.
+	ReportOnly string
 }
 
 // SourceFormat is the kind of file that owns a workload's resources.

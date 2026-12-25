@@ -45,6 +45,11 @@ pricing ─────────────┘   (deterministic)  (ArgoCD/Fl
 - **Conservative rules:**
   - Memory is never set below its observed peak.
   - No reductions for workloads that were OOMKilled or CPU-throttled.
+  - Never fights an autoscaler: workloads under an active VPA (any mode but `Off`) are skipped,
+    memory is never lowered when an HPA scales on memory, KEDA external triggers are not modeled,
+    and if trikor can't check for VPA/KEDA it refuses instead of guessing.
+  - CronJobs, Jobs and GPU workloads are report-only in v0.1. Per-kind policy profiles
+    (`stateless`, `stateful`, `cronjob`, `jvm`, `gpu`) live in `.trikor.yaml`.
   - Each change is capped at 50% per PR.
   - HPA-aware: changes that would only trigger scale-out are skipped.
 - **The AI never decides numbers.** The optional LLM explainer only writes the PR description from

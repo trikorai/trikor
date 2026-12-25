@@ -34,7 +34,7 @@ func TestNodesForWorkloads(t *testing.T) {
 			{Kind: "ReplicaSet", Name: "other-xyz", Controller: &ctrl},
 		}}, Spec: corev1.PodSpec{NodeName: "n1"}},
 	)
-	inv := NewInventory(cs, "kind-gitsize")
+	inv := NewInventory(cs, nil, "kind-gitsize")
 	w := domain.Workload{Ref: domain.WorkloadRef{Namespace: "shop", Kind: domain.Deployment, Name: "checkout"}}
 	got, err := inv.NodesForWorkloads(context.Background(), []domain.Workload{w})
 	if err != nil {

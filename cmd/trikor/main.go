@@ -64,7 +64,11 @@ func newInventory(kubeconfigPath, kubeContext string, allowed []string) (cli.Inv
 	if err != nil {
 		return nil, err
 	}
-	return kube.NewInventory(client, kubeContext), nil
+	dyn, err := kube.NewDynamicClient(kubeconfigPath, kubeContext, allowed)
+	if err != nil {
+		return nil, err
+	}
+	return kube.NewInventory(client, dyn, kubeContext), nil
 }
 
 func newMetrics(promURL string) cli.MetricsSource {

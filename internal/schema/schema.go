@@ -92,6 +92,8 @@ type Recommendation struct {
 	Rejections                 []string    `json:"rejections"`
 	Confidence                 string      `json:"confidence"` // "" when skipped
 	ConfidenceReasons          []string    `json:"confidence_reasons"`
+	ReportOnly                 bool        `json:"report_only"`        // no PR is opened (still reported)
+	ReportOnlyReason           string      `json:"report_only_reason"` // "" unless report_only
 	EstimatedMonthlySavingUSD  float64     `json:"estimated_monthly_saving_usd"`
 	CPURequestChangeMillicores int64       `json:"cpu_request_change_millicores"`
 	MemoryRequestChangeBytes   int64       `json:"memory_request_change_bytes"`
@@ -189,6 +191,8 @@ func recommendation(r domain.Recommendation) Recommendation {
 		Rejections:                 list(r.Rejections),
 		Confidence:                 string(r.Confidence),
 		ConfidenceReasons:          list(r.ConfidenceReasons),
+		ReportOnly:                 r.ReportOnly != "",
+		ReportOnlyReason:           r.ReportOnly,
 		EstimatedMonthlySavingUSD:  r.MonthlySavings,
 		CPURequestChangeMillicores: r.CPURequestChangeMilli,
 		MemoryRequestChangeBytes:   r.MemRequestChangeBytes,

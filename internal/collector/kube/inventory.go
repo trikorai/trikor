@@ -11,6 +11,7 @@ import (
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/trikorai/trikor/internal/domain"
@@ -26,15 +27,18 @@ type Filter struct {
 // Inventory lists workloads using only get/list calls.
 type Inventory struct {
 	client  kubernetes.Interface
+	dyn     dynamic.Interface // VPA / KEDA CRDs; nil = not checked (a detection gap)
 	cluster string
 }
 
-// NewInventory returns an Inventory; cluster is recorded on every WorkloadRef.
-func NewInventory(client kubernetes.Interface, cluster string) *Inventory {
-	return &Inventory{client: client, cluster: cluster}
+// NewInventory returns an Inventory; cluster is recorded on every WorkloadRef. dyn reads the
+// VPA and KEDA CRDs; nil leaves every workload with a detection gap (fail closed).
+func NewInventory(client kubernetes.Interface, dyn dynamic.Interface, cluster string) *Inventory {
+	return &Inventory{client: client, dyn: dyn, cluster: cluster}
 }
 
-// ListWorkloads returns Deployments, StatefulSets, and DaemonSets with HPA info, sorted by ref.
+// ListWorkloads returns Deployments, StatefulSets, DaemonSets, CronJobs and standalone Jobs
+// with HPA, VPA and KEDA info, sorted by ref.
 func (i *Inventory) ListWorkloads(ctx context.Context, f Filter) ([]domain.Workload, error) {
 	namespaces := f.Namespaces
 	if len(namespaces) == 0 {
@@ -91,13 +95,52 @@ func (i *Inventory) listNamespace(ctx context.Context, ns string, opts metav1.Li
 		out = append(out, i.workload(d.ObjectMeta, domain.DaemonSet, d.Status.DesiredNumberScheduled, d.Spec.Template.Spec))
 	}
 
+	batch := i.client.BatchV1()
+	cjs, err := batch.CronJobs(ns).List(ctx, opts)
+	if err != nil {
+		return nil, fmt.Errorf("list cronjobs in %q: %w", ns, err)
+	}
+	for _, c := range cjs.Items {
+		out = append(out, i.workload(c.ObjectMeta, domain.CronJob, 1, c.Spec.JobTemplate.Spec.Template.Spec))
+	}
+	jobs, err := batch.Jobs(ns).List(ctx, opts)
+	if err != nil {
+		return nil, fmt.Errorf("list jobs in %q: %w", ns, err)
+	}
+	for _, j := range jobs.Items {
+		if ownedByCronJob(j.ObjectMeta) {
+			continue // a run of a CronJob: the CronJob is the workload
+		}
+		out = append(out, i.workload(j.ObjectMeta, domain.Job, replicas(j.Spec.Parallelism), j.Spec.Template.Spec))
+	}
+
 	// HPAs are listed without the label selector: they rarely carry the workload's labels.
 	hpas, err := i.client.AutoscalingV2().HorizontalPodAutoscalers(ns).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("list hpas in %q: %w", ns, err)
 	}
 	attachHPAs(out, hpas.Items)
+	if err := i.attachAutoscalers(ctx, ns, out); err != nil {
+		return nil, err
+	}
 	return out, nil
+}
+
+func ownedByCronJob(m metav1.ObjectMeta) bool {
+	return slices.ContainsFunc(m.OwnerReferences, func(o metav1.OwnerReference) bool { return o.Kind == "CronJob" })
+}
+
+// gpus counts requested accelerators: any extended resource named "<vendor>/gpu".
+func gpus(r corev1.ResourceRequirements) int64 {
+	var n int64
+	for _, l := range []corev1.ResourceList{r.Limits, r.Requests} {
+		for name, q := range l {
+			if strings.HasSuffix(string(name), "/gpu") && q.Value() > n {
+				n = q.Value()
+			}
+		}
+	}
+	return n
 }
 
 func (i *Inventory) workload(meta metav1.ObjectMeta, kind domain.WorkloadKind, reps int32, pod corev1.PodSpec) domain.Workload {
@@ -108,6 +151,7 @@ func (i *Inventory) workload(meta metav1.ObjectMeta, kind domain.WorkloadKind, r
 			Image:   c.Image,
 			Current: resources(c.Resources),
 			IsJVM:   isJVM(c),
+			GPUs:    gpus(c.Resources),
 		})
 	}
 	return domain.Workload{

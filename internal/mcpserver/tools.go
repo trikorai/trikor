@@ -353,6 +353,9 @@ func explain(r domain.Recommendation) map[string]any {
 	if r.Skipped {
 		out["skip_reason"] = string(r.SkipReason)
 	}
+	if r.ReportOnly != "" {
+		out["report_only"] = r.ReportOnly // shown, but no PR is opened
+	}
 	return out
 }
 

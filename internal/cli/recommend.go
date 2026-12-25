@@ -62,14 +62,11 @@ func runRecommend(cmd *cobra.Command, deps Deps, fl *recommendFlags) error {
 		return fmt.Errorf("recommend needs usage data: pass --prometheus or set prometheus.url in config")
 	}
 
-	policy := policyFromConfig(d.cfg.Policy)
-	if fl.minSaving >= 0 {
-		policy.MinMonthlySaving = fl.minSaving
-	}
-	shown, skipped := selectRecs(recommendAll(d, policy), minConf, fl.showSkipped)
+	policies := policiesFromConfig(d.cfg.Policy).withMinSaving(fl.minSaving)
+	shown, skipped := selectRecs(recommendAll(d, policies), minConf, fl.showSkipped)
 	if fl.output == jsonV1 {
 		all := append(append([]domain.Recommendation{}, shown...), skipped...)
-		return schema.Encode(cmd.OutOrStdout(), schema.NewRecommendations(all, d.window, assumptions(d, deps.PricingSource, policy)))
+		return schema.Encode(cmd.OutOrStdout(), schema.NewRecommendations(all, d.window, assumptions(d, deps.PricingSource, policies.base)))
 	}
 	return render(cmd.OutOrStdout(), shown, skipped)
 }
@@ -105,8 +102,16 @@ func selectRecs(recs []domain.Recommendation, minConf int, keepSkipped bool) (sh
 
 var confidenceRank = map[domain.Confidence]int{domain.Low: 0, domain.Medium: 1, domain.High: 2}
 
-// policyFromConfig maps user config onto the recommender's defaults.
-func policyFromConfig(c config.Policy) recommender.Policy {
+// policySet is the base policy plus per-kind profiles from config, and an optional
+// --min-saving override that wins over every profile.
+type policySet struct {
+	base      recommender.Policy
+	profiles  recommender.Profiles
+	minSaving *float64
+}
+
+// policiesFromConfig maps .trikor.yaml onto the recommender's defaults and shipped profiles.
+func policiesFromConfig(c config.Policy) policySet {
 	p := recommender.DefaultPolicy()
 	p.CPUPercentile = c.CPUPercentile
 	p.CPUHeadroom = c.CPUHeadroom
@@ -115,11 +120,64 @@ func policyFromConfig(c config.Policy) recommender.Policy {
 	p.MinCoverage = c.MinCoverage
 	p.CPULimits = c.CPULimits
 	p.MinMonthlySaving = c.MinMonthlySaving
+	p.MinChangePct = c.MinChangePct
+	p.ThrottleThreshold = c.ThrottleThreshold
+	p.MinCPUMilli = c.MinCPU.Milli()
+	p.RoundCPUMilli = c.RoundCPU.Milli()
+	p.MinMemBytes = c.MinMemory.Bytes()
+	p.RoundMemBytes = c.RoundMemory.Bytes()
+	ps := c.Profiles
+	user := recommender.Profiles{
+		Stateless: overrides(ps.Stateless), Stateful: overrides(ps.Stateful), CronJob: overrides(ps.CronJob),
+		JVM: overrides(ps.JVM), GPU: overrides(ps.GPU),
+	}
+	return policySet{base: p, profiles: recommender.DefaultProfiles().Merge(user)}
+}
+
+func overrides(p config.Profile) recommender.Overrides {
+	milli := func(q *config.Quantity) *int64 {
+		if q == nil {
+			return nil
+		}
+		v := q.Milli()
+		return &v
+	}
+	bytes := func(q *config.Quantity) *int64 {
+		if q == nil {
+			return nil
+		}
+		v := q.Bytes()
+		return &v
+	}
+	return recommender.Overrides{
+		CPUPercentile: p.CPUPercentile, CPUHeadroom: p.CPUHeadroom, MemHeadroom: p.MemHeadroom,
+		MaxReductionPerPR: p.MaxReductionPerPR, MinCoverage: p.MinCoverage, CPULimits: p.CPULimits,
+		MinMonthlySaving: p.MinMonthlySaving, MinChangePct: p.MinChangePct, ThrottleThreshold: p.ThrottleThreshold,
+		MinCPUMilli: milli(p.MinCPU), RoundCPUMilli: milli(p.RoundCPU), MinMemBytes: bytes(p.MinMemory), RoundMemBytes: bytes(p.RoundMemory),
+		ReportOnly: p.ReportOnly,
+	}
+}
+
+// withMinSaving returns s with a --min-saving override; negative means "use the policy".
+func (s policySet) withMinSaving(v float64) policySet {
+	if v >= 0 {
+		s.minSaving = &v
+		s.base.MinMonthlySaving = v
+	}
+	return s
+}
+
+// forWorkload resolves the policy for w: base, then its profiles, then the override.
+func (s policySet) forWorkload(w domain.Workload) recommender.Policy {
+	p := s.profiles.PolicyFor(s.base, w)
+	if s.minSaving != nil {
+		p.MinMonthlySaving = *s.minSaving
+	}
 	return p
 }
 
-// recommendAll groups usage rows by workload and runs the recommender on each.
-func recommendAll(d *clusterData, p recommender.Policy) []domain.Recommendation {
+// recommendAll groups usage rows by workload and runs the recommender on each with its policy.
+func recommendAll(d *clusterData, s policySet) []domain.Recommendation {
 	usage := map[domain.WorkloadRef]map[string]domain.UsageStats{}
 	for _, r := range d.rows {
 		if usage[r.workload.Ref] == nil {
@@ -130,7 +188,7 @@ func recommendAll(d *clusterData, p recommender.Policy) []domain.Recommendation 
 	out := make([]domain.Recommendation, 0, len(d.workloads))
 	for _, w := range d.workloads {
 		cpu, mem := d.ratesFor(w.Ref)
-		out = append(out, recommender.Recommend(w, usage[w.Ref], p, recommender.Rates{CPUCoreHour: cpu, MemGiBHour: mem}))
+		out = append(out, recommender.Recommend(w, usage[w.Ref], s.forWorkload(w), recommender.Rates{CPUCoreHour: cpu, MemGiBHour: mem}))
 	}
 	return out
 }
@@ -160,6 +218,7 @@ func renderTable(out io.Writer, shown, skipped []domain.Recommendation) error {
 	}
 	_ = tw.Flush()
 	_, _ = fmt.Fprintf(&buf, "\n%d recommendation(s), estimated requested-resource saving $%.2f/month (not a billing figure)\n", len(shown), totalSavings(shown))
+	writeReportOnly(&buf, shown, "\nReport-only (no PR):\n", "  %s: %s\n")
 	writeSkipped(&buf, skipped)
 	return writeOut(out, buf.Bytes())
 }
@@ -191,6 +250,7 @@ func renderMarkdown(out io.Writer, shown, skipped []domain.Recommendation) error
 			}
 		}
 	}
+	writeReportOnly(&buf, shown, "\n## Report-only (no PR)\n\n", "- %s: %s\n")
 	if len(skipped) > 0 {
 		_, _ = fmt.Fprintln(&buf, "\n## Skipped")
 		for _, r := range skipped {
@@ -207,6 +267,21 @@ func renderJSON(out io.Writer, shown, skipped []domain.Recommendation) error {
 		return fmt.Errorf("encode json: %w", err)
 	}
 	return writeOut(out, append(b, '\n'))
+}
+
+// writeReportOnly lists shown recommendations that will not get a PR, with the reason.
+func writeReportOnly(buf *bytes.Buffer, shown []domain.Recommendation, header, line string) {
+	wrote := false
+	for _, r := range shown {
+		if r.ReportOnly == "" {
+			continue
+		}
+		if !wrote {
+			buf.WriteString(header)
+			wrote = true
+		}
+		_, _ = fmt.Fprintf(buf, line, r.Workload.Namespace+"/"+string(r.Workload.Kind)+"/"+r.Workload.Name, r.ReportOnly)
+	}
 }
 
 func writeSkipped(buf *bytes.Buffer, skipped []domain.Recommendation) {

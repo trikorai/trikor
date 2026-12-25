@@ -64,11 +64,8 @@ func runReport(cmd *cobra.Command, deps Deps, fl *reportFlags) error {
 		return fmt.Errorf("report needs usage data: pass --prometheus or set prometheus.url in config")
 	}
 
-	policy := policyFromConfig(d.cfg.Policy)
-	if fl.minSaving >= 0 {
-		policy.MinMonthlySaving = fl.minSaving
-	}
-	shown, skipped := selectRecs(recommendAll(d, policy), minConf, fl.showSkipped)
+	policies := policiesFromConfig(d.cfg.Policy).withMinSaving(fl.minSaving)
+	shown, skipped := selectRecs(recommendAll(d, policies), minConf, fl.showSkipped)
 	return render(cmd.OutOrStdout(), report.Data{
 		GeneratedAt:     reportNow(),
 		Window:          config.Duration(d.window).String(),

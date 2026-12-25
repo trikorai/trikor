@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"sigs.k8s.io/kustomize/kyaml/yaml"
+
+	"github.com/trikorai/trikor/internal/quantity"
 )
 
 // DefaultFile is the config file name looked up in the working directory.
@@ -48,13 +50,69 @@ type Namespaces struct {
 
 // Policy holds the recommender's tunables (docs/architecture.md §8).
 type Policy struct {
-	CPUPercentile     int     `yaml:"cpuPercentile"`
-	CPUHeadroom       float64 `yaml:"cpuHeadroom"`
-	MemHeadroom       float64 `yaml:"memHeadroom"`
-	MaxReductionPerPR float64 `yaml:"maxReductionPerPR"`
-	MinCoverage       float64 `yaml:"minCoverage"`
-	CPULimits         string  `yaml:"cpuLimits"`
-	MinMonthlySaving  float64 `yaml:"minMonthlySaving"`
+	CPUPercentile     int      `yaml:"cpuPercentile"`
+	CPUHeadroom       float64  `yaml:"cpuHeadroom"`
+	MemHeadroom       float64  `yaml:"memHeadroom"`
+	MaxReductionPerPR float64  `yaml:"maxReductionPerPR"`
+	MinCoverage       float64  `yaml:"minCoverage"`
+	CPULimits         string   `yaml:"cpuLimits"`
+	MinMonthlySaving  float64  `yaml:"minMonthlySaving"`
+	MinChangePct      float64  `yaml:"minChangePct"`      // reductions smaller than this are noise
+	ThrottleThreshold float64  `yaml:"throttleThreshold"` // above this throttle fraction CPU is not reduced
+	MinCPU            Quantity `yaml:"minCPU"`            // floor for CPU requests, e.g. 10m
+	RoundCPU          Quantity `yaml:"roundCPU"`          // CPU rounding step, e.g. 5m
+	MinMemory         Quantity `yaml:"minMemory"`         // floor for memory requests, e.g. 32Mi
+	RoundMemory       Quantity `yaml:"roundMemory"`       // memory rounding step, e.g. 8Mi
+	// Profiles overlay the policy per workload kind (docs/architecture.md §8.1).
+	Profiles Profiles `yaml:"profiles"`
+}
+
+// Profiles are per-kind overlays; only the fields a profile sets change.
+type Profiles struct {
+	Stateless Profile `yaml:"stateless"` // Deployments, DaemonSets
+	Stateful  Profile `yaml:"stateful"`  // StatefulSets
+	CronJob   Profile `yaml:"cronjob"`   // CronJobs and Jobs (always report-only in v0.1)
+	JVM       Profile `yaml:"jvm"`       // any container with JVM heap flags
+	GPU       Profile `yaml:"gpu"`       // any container requesting a GPU
+}
+
+// Profile is a partial Policy; nil fields are not set.
+type Profile struct {
+	CPUPercentile     *int      `yaml:"cpuPercentile"`
+	CPUHeadroom       *float64  `yaml:"cpuHeadroom"`
+	MemHeadroom       *float64  `yaml:"memHeadroom"`
+	MaxReductionPerPR *float64  `yaml:"maxReductionPerPR"`
+	MinCoverage       *float64  `yaml:"minCoverage"`
+	CPULimits         *string   `yaml:"cpuLimits"`
+	MinMonthlySaving  *float64  `yaml:"minMonthlySaving"`
+	MinChangePct      *float64  `yaml:"minChangePct"`
+	ThrottleThreshold *float64  `yaml:"throttleThreshold"`
+	MinCPU            *Quantity `yaml:"minCPU"`
+	RoundCPU          *Quantity `yaml:"roundCPU"`
+	MinMemory         *Quantity `yaml:"minMemory"`
+	RoundMemory       *Quantity `yaml:"roundMemory"`
+	ReportOnly        *bool     `yaml:"reportOnly"` // compute and report, never open a PR
+}
+
+// Quantity is a Kubernetes quantity string ("10m", "32Mi"), checked by Validate.
+type Quantity string
+
+// Milli returns the quantity in thousandths (CPU millicores); 0 if invalid.
+func (q Quantity) Milli() int64 {
+	v, err := quantity.Parse(string(q))
+	if err != nil {
+		return 0
+	}
+	return v.MilliValue()
+}
+
+// Bytes returns the quantity as a whole number (memory bytes); 0 if invalid.
+func (q Quantity) Bytes() int64 {
+	v, err := quantity.Parse(string(q))
+	if err != nil {
+		return 0
+	}
+	return v.Value()
 }
 
 // Git configures where PRs are opened.
@@ -84,6 +142,12 @@ func Default() Config {
 			MinCoverage:       0.8,
 			CPULimits:         "keep-ratio",
 			MinMonthlySaving:  5,
+			MinChangePct:      0.10,
+			ThrottleThreshold: 0.05,
+			MinCPU:            "10m",
+			RoundCPU:          "5m",
+			MinMemory:         "32Mi",
+			RoundMemory:       "8Mi",
 		},
 		Kube:    Kube{AllowedContexts: []string{"kind-gitsize"}},
 		Git:     Git{Provider: "github", Batch: "per-file"},
@@ -131,15 +195,16 @@ func (c Config) Validate() error {
 			errs = append(errs, fmt.Errorf(format, args...))
 		}
 	}
-	p := c.Policy
 	check(c.Window > 0, "window must be > 0")
-	check(p.CPUPercentile == 50 || p.CPUPercentile == 95 || p.CPUPercentile == 99, "policy.cpuPercentile must be 50, 95, or 99, got %d", p.CPUPercentile)
-	check(p.CPUHeadroom >= 0 && p.CPUHeadroom <= 1, "policy.cpuHeadroom must be 0..1, got %v", p.CPUHeadroom)
-	check(p.MemHeadroom >= 0 && p.MemHeadroom <= 1, "policy.memHeadroom must be 0..1, got %v", p.MemHeadroom)
-	check(p.MaxReductionPerPR > 0 && p.MaxReductionPerPR <= 1, "policy.maxReductionPerPR must be in (0,1], got %v", p.MaxReductionPerPR)
-	check(p.MinCoverage >= 0 && p.MinCoverage <= 1, "policy.minCoverage must be 0..1, got %v", p.MinCoverage)
-	check(p.MinMonthlySaving >= 0, "policy.minMonthlySaving must be >= 0, got %v", p.MinMonthlySaving)
-	check(oneOf(p.CPULimits, "keep-ratio", "remove", "match-request"), "policy.cpuLimits must be keep-ratio|remove|match-request, got %q", p.CPULimits)
+	validatePolicy("policy", c.Policy.asProfile(), check)
+	ps := c.Policy.Profiles
+	for _, pr := range []struct {
+		name string
+		p    Profile
+	}{{"stateless", ps.Stateless}, {"stateful", ps.Stateful}, {"cronjob", ps.CronJob}, {"jvm", ps.JVM}, {"gpu", ps.GPU}} {
+		validatePolicy("policy.profiles."+pr.name, pr.p, check)
+	}
+	check(ps.CronJob.ReportOnly == nil || *ps.CronJob.ReportOnly, "policy.profiles.cronjob.reportOnly: CronJobs and Jobs are always report-only in v0.1")
 	check(oneOf(c.Git.Provider, "github", "gitlab"), "git.provider must be github|gitlab, got %q", c.Git.Provider)
 	check(oneOf(c.Git.Batch, "per-file", "per-workload", "per-namespace"), "git.batch must be per-file|per-workload|per-namespace, got %q", c.Git.Batch)
 	check(len(c.Kube.AllowedContexts) > 0, "kube.allowedContexts must list at least one context")
@@ -151,6 +216,60 @@ func (c Config) Validate() error {
 		check(err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "", "prometheus.url must be an http(s) URL, got %q", c.Prometheus.URL)
 	}
 	return errors.Join(errs...)
+}
+
+// asProfile views the base policy as a fully set Profile, so one validator covers both.
+func (p Policy) asProfile() Profile {
+	return Profile{
+		CPUPercentile: &p.CPUPercentile, CPUHeadroom: &p.CPUHeadroom, MemHeadroom: &p.MemHeadroom,
+		MaxReductionPerPR: &p.MaxReductionPerPR, MinCoverage: &p.MinCoverage, CPULimits: &p.CPULimits,
+		MinMonthlySaving: &p.MinMonthlySaving, MinChangePct: &p.MinChangePct, ThrottleThreshold: &p.ThrottleThreshold,
+		MinCPU: &p.MinCPU, RoundCPU: &p.RoundCPU, MinMemory: &p.MinMemory, RoundMemory: &p.RoundMemory,
+	}
+}
+
+// validatePolicy checks every field p sets; prefix names it in errors ("policy.profiles.jvm").
+func validatePolicy(prefix string, p Profile, check func(bool, string, ...any)) {
+	frac := func(name string, v *float64) {
+		if v != nil {
+			check(*v >= 0 && *v <= 1, "%s.%s must be 0..1, got %v", prefix, name, *v)
+		}
+	}
+	if v := p.CPUPercentile; v != nil {
+		check(*v == 50 || *v == 95 || *v == 99, "%s.cpuPercentile must be 50, 95, or 99, got %d", prefix, *v)
+	}
+	frac("cpuHeadroom", p.CPUHeadroom)
+	frac("memHeadroom", p.MemHeadroom)
+	if v := p.MaxReductionPerPR; v != nil {
+		check(*v > 0 && *v <= 1, "%s.maxReductionPerPR must be in (0,1], got %v", prefix, *v)
+	}
+	frac("minCoverage", p.MinCoverage)
+	if v := p.MinMonthlySaving; v != nil {
+		check(*v >= 0, "%s.minMonthlySaving must be >= 0, got %v", prefix, *v)
+	}
+	if v := p.CPULimits; v != nil {
+		check(oneOf(*v, "keep-ratio", "remove", "match-request"), "%s.cpuLimits must be keep-ratio|remove|match-request, got %q", prefix, *v)
+	}
+	frac("minChangePct", p.MinChangePct)
+	frac("throttleThreshold", p.ThrottleThreshold)
+	qty := func(name string, v *Quantity, positive bool) {
+		if v == nil {
+			return
+		}
+		q, err := quantity.Parse(string(*v))
+		switch {
+		case err != nil:
+			check(false, "%s.%s: %v", prefix, name, err)
+		case positive:
+			check(q.Sign() > 0, "%s.%s must be > 0, got %q", prefix, name, *v)
+		default:
+			check(q.Sign() >= 0, "%s.%s must be >= 0, got %q", prefix, name, *v)
+		}
+	}
+	qty("minCPU", p.MinCPU, false)
+	qty("roundCPU", p.RoundCPU, true)
+	qty("minMemory", p.MinMemory, false)
+	qty("roundMemory", p.RoundMemory, true)
 }
 
 func oneOf(v string, allowed ...string) bool {

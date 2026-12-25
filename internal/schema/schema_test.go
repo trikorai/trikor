@@ -63,7 +63,12 @@ func TestRecommendationsGolden(t *testing.T) {
 }
 
 func TestRecommendationsContract(t *testing.T) {
-	doc := NewRecommendations(sample(), 14*24*time.Hour, assumptions)
+	recs := sample()
+	recs[0].ReportOnly = "policy profile stateless+gpu is report-only"
+	doc := NewRecommendations(recs, 14*24*time.Hour, assumptions)
+	if r := doc.Recommendations[0]; !r.ReportOnly || r.ReportOnlyReason != recs[0].ReportOnly || doc.Recommendations[1].ReportOnly {
+		t.Errorf("report-only = %+v", r)
+	}
 	if doc.Schema != RecommendationsV1 || RecommendationsV1 != "trikor.recommendations/v1" {
 		t.Errorf("schema = %q", doc.Schema)
 	}

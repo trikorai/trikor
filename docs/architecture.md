@@ -129,6 +129,8 @@ const (
     Deployment  WorkloadKind = "Deployment"
     StatefulSet WorkloadKind = "StatefulSet"
     DaemonSet   WorkloadKind = "DaemonSet"
+    CronJob     WorkloadKind = "CronJob" // report-only in v0.1
+    Job         WorkloadKind = "Job"     // report-only in v0.1; Jobs owned by a CronJob are not listed
 )
 
 type WorkloadRef struct {
@@ -149,7 +151,20 @@ type Container struct {
     Name      string
     Image     string
     Current   Resources
-    IsJVM     bool // detected from image/env (-Xmx, JAVA_TOOL_OPTIONS) → special handling
+    IsJVM     bool  // detected from image/env (-Xmx, JAVA_TOOL_OPTIONS) → special handling
+    GPUs      int64 // requested accelerators (any "<vendor>/gpu"); selects the gpu profile
+}
+
+type VPAInfo struct {   // VerticalPodAutoscaler targeting the workload
+    Name       string
+    UpdateMode string    // Off | Initial | Recreate | Auto | InPlaceOrRecreate (unset = Auto)
+}
+
+type KEDAInfo struct {  // KEDA ScaledObject targeting the workload
+    Name        string
+    Triggers    []string // e.g. ["cpu", "prometheus"]
+    MinReplicas int32    // KEDA defaults 0 / 100
+    MaxReplicas int32
 }
 
 type HPAInfo struct {
@@ -165,6 +180,9 @@ type Workload struct {
     Replicas    int32
     Containers  []Container
     HPA         HPAInfo
+    VPA         *VPAInfo  // nil if none
+    KEDA        *KEDAInfo // nil if none
+    DetectionGaps []string // autoscaler lookups that could not be done; unknown ≠ absent
     Labels      map[string]string
     Annotations map[string]string
 }
@@ -226,6 +244,7 @@ type Recommendation struct {
     // (proposed × expected replicas − current × current replicas); negative = less requested.
     CPURequestChangeMilli int64
     MemRequestChangeBytes int64
+    ReportOnly      string     // non-empty: why no PR is opened (CronJob/Job, report-only profile)
 }
 
 // Where in Git a workload's resources are defined.
@@ -310,9 +329,16 @@ Locators run as a **chain** in priority order; the first non-nil result wins and
 ## 6. Collector
 
 ### 6.1 Kubernetes inventory (`collector/kube`)
-- `client-go` with the user's kubeconfig context; list Deployments, StatefulSets, DaemonSets, HPAs
-  (`autoscaling/v2`), and Pods (for owner refs + JVM detection via env/args).
+- `client-go` with the user's kubeconfig context; list Deployments, StatefulSets, DaemonSets,
+  CronJobs, standalone Jobs (Jobs owned by a CronJob are its runs, not workloads), HPAs
+  (`autoscaling/v2`), and Pods (for owner refs + JVM detection via env/args). GPU requests are
+  counted from any `<vendor>/gpu` resource.
 - Map HPA → target workload via `scaleTargetRef`.
+- Autoscaler CRDs through the dynamic client (read-only): `verticalpodautoscalers.autoscaling.k8s.io`
+  (`targetRef`, `updatePolicy.updateMode`, unset = `Auto`) and `scaledobjects.keda.sh`
+  (`scaleTargetRef`, kind defaults to Deployment; trigger types; `min/maxReplicaCount`, defaults
+  0/100). A CRD that is not installed means none. **No permission to list it (or no dynamic
+  client) is a detection gap**: the workload is refused, never assumed unmanaged.
 - Filter by namespace include/exclude, label selectors, and skip `kube-system`-style namespaces by default.
 
 ### 6.2 Prometheus (`collector/prom`)
@@ -374,10 +400,21 @@ minCPU: 10m          minMem: 32Mi             roundCPU: 5m   roundMem: 8Mi
      follow the "no CPU limits" practice.
 5. **Step cap:** a single PR may reduce any value by at most `maxReductionPerPR`; larger cuts happen
    over successive PRs. This is the single most important trust feature.
-6. **HPA interaction:** if the HPA targets CPU utilization, lowering requests raises utilization %
-   and makes it scale out sooner. Compute the expected replica change
-   `newReplicas ≈ currentAvgReplicas × (oldRequest / newRequest) × (actualUtil / target)`;
-   if savings net out to ≤ 0, skip with reason "HPA would scale out — no net saving".
+6. **HPA interaction:** lowering requests raises utilization % and makes an HPA scale out
+   sooner. For each utilization target (CPU with the policy percentile, memory with p95) the
+   steady state is `ceil(total usage / (request × target))`; the HPA runs at the largest,
+   clamped to `[min, max]`. Savings and unit totals use `current × oldReplicas` vs
+   `proposed × newReplicas`; if savings net out to ≤ 0, skip with "HPA would scale out — no net
+   saving". **Memory-target HPA** (or KEDA `memory` trigger): memory requests and limits are never
+   reduced. HPAs on custom/external metrics only, and **KEDA ScaledObjects with external
+   triggers** (anything but cpu/memory), are not modeled: replicas stay at the current count and
+   the reason says so. KEDA is a confidence caveat naming the ScaledObject and its triggers.
+6a. **VPA:** any `updateMode` other than `Off` (`Auto`, `Recreate`, `Initial`,
+   `InPlaceOrRecreate`) rewrites requests, so the workload is skipped: trikor never fights a VPA.
+   `Off` only recommends: no conflict, noted in the reasons. Detection gaps skip too (fail closed).
+6b. **CronJobs and Jobs** are report-only in v0.1: requests are computed (the cronjob profile
+   accepts sparse data, coverage ≈ duty cycle) but no cost or unit totals are given (pods run
+   only part of the window, so requests × replicas × 730 h would overstate it) and no PR is opened.
 7. **JVM containers:** if `-Xmx`/`MaxRAMPercentage` is detected, memory changes are flagged
    Medium confidence and the PR notes that the heap flag may also need changing.
 8. **Confidence:** High = coverage ≥ 0.95, no OOM/throttle, no HPA/JVM caveats; Medium = one
@@ -386,6 +423,23 @@ minCPU: 10m          minMem: 32Mi             roundCPU: 5m   roundMem: 8Mi
    Skips keep **every** reason in `Rejections` (all containers lacking data, HPA and minimum
    together), not just the first.
 9. **Noise filter:** skip changes saving < $5/month or < 10% change — not worth a reviewer's time.
+
+### 8.1 Policy profiles
+
+`policy` is the base; `policy.profiles.<name>` overlays it per workload. A workload gets its kind's
+profile (`stateless`: Deployments, DaemonSets; `stateful`: StatefulSets; `cronjob`: CronJobs and
+Jobs), then `jvm` if any container is a JVM, then `gpu` if any container requests a GPU; later
+wins per field, and the applied names appear as a reason (`policy profile: stateful+jvm`).
+`--min-saving` overrides every profile. A profile may set any policy field plus `reportOnly`
+(compute and report, never open a PR; an overlay can add it, never lift it).
+
+| profile | shipped defaults |
+|---|---|
+| stateless | the base policy |
+| stateful | memHeadroom 0.30, maxReductionPerPR 0.25, minCoverage 0.90 |
+| cronjob | reportOnly (always, in v0.1), minCoverage 0.02 |
+| jvm | memHeadroom 0.30, maxReductionPerPR 0.25 |
+| gpu | reportOnly (v0.1 default; may be set false) |
 
 Every rule appends a deterministic line to `Reasons`, e.g.
 `"memory: p99 412Mi, max 455Mi, +20% headroom → 546Mi (was 2Gi)"`. These lines are the PR
@@ -547,6 +601,16 @@ policy:
   maxReductionPerPR: 0.5
   cpuLimits: keep-ratio      # keep-ratio | remove | match-request
   minMonthlySaving: 5
+  minChangePct: 0.10         # smaller reductions are noise
+  throttleThreshold: 0.05    # above this CPU is never reduced
+  minCPU: 10m
+  roundCPU: 5m
+  minMemory: 32Mi
+  roundMemory: 8Mi
+  profiles:                  # §8.1; only the fields set here change
+    stateful: {memHeadroom: 0.30, maxReductionPerPR: 0.25, minCoverage: 0.90}
+    jvm: {memHeadroom: 0.30}
+    gpu: {reportOnly: true}  # cronjob is always report-only in v0.1
 git:
   provider: github
   repo: github.com/me/gitops-demo
@@ -559,8 +623,9 @@ explain:
 ---
 
 ## 14. Security posture (a selling point — document it)
-- `deploy/rbac/readonly-clusterrole.yaml`: `get/list/watch` on workloads, pods, HPAs, nodes,
-  ArgoCD/Flux CRs. **No secrets, no write verbs.**
+- `charts/trikor/templates/rbac.yaml`: `get/list/watch` on workloads (incl. CronJobs/Jobs), pods,
+  HPAs, VPAs (`autoscaling.k8s.io`), KEDA ScaledObjects (`keda.sh`), nodes, ArgoCD/Flux CRs.
+  **No secrets, no write verbs.** Missing VPA/KEDA permission refuses workloads (fail closed).
 - No telemetry by default; no data leaves the machine except PRs to the user's Git host and
   (opt-in) LLM calls.
 - Signed releases (cosign), SBOM (syft) via GoReleaser, `govulncheck` in CI.

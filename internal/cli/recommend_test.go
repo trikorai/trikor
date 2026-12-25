@@ -144,7 +144,7 @@ func TestRecommendErrors(t *testing.T) {
 func TestPolicyFromConfig(t *testing.T) {
 	c := config.Default().Policy
 	c.CPUPercentile, c.CPUHeadroom, c.CPULimits, c.MinMonthlySaving = 99, 0.3, "remove", 12
-	p := policyFromConfig(c)
+	p := policiesFromConfig(c).base
 	if p.CPUPercentile != 99 || p.CPUHeadroom != 0.3 || p.CPULimits != "remove" || p.MinMonthlySaving != 12 {
 		t.Errorf("policy = %+v", p)
 	}

@@ -134,6 +134,10 @@ func PodRegex(w domain.WorkloadRef) string {
 		return name + `-[a-z0-9]+-[a-z0-9]+` // <name>-<rs-hash>-<suffix>
 	case domain.StatefulSet:
 		return name + `-[0-9]+` // <name>-<ordinal>
+	case domain.CronJob:
+		return name + `-[0-9]+-[a-z0-9]+` // <cronjob>-<schedule time>-<suffix>
+	case domain.Job:
+		return name + `-([0-9]+-)?[a-z0-9]+` // <job>-<suffix>, indexed: <job>-<index>-<suffix>
 	default:
 		return name + `-[a-z0-9]+` // DaemonSet: <name>-<suffix>
 	}

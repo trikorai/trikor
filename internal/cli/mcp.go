@@ -123,15 +123,15 @@ func (b *mcpBackend) recommend(ctx context.Context, f mcpserver.Filter) (shown, 
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	policy := policyFromConfig(d.cfg.Policy)
+	policies := policiesFromConfig(d.cfg.Policy)
 	if f.MinSaving != nil {
-		policy.MinMonthlySaving = *f.MinSaving
+		policies = policies.withMinSaving(*f.MinSaving)
 	}
 	minConf := confidenceRank[domain.Low]
 	if f.Confidence != "" {
 		minConf = confidenceRank[f.Confidence]
 	}
-	shown, skipped = selectRecs(recommendAll(d, policy), minConf, true)
+	shown, skipped = selectRecs(recommendAll(d, policies), minConf, true)
 	return shown, skipped, d, nil
 }
 
@@ -156,8 +156,12 @@ func (b *mcpBackend) CreatePRs(ctx context.Context, req mcpserver.PRRequest) (mc
 			recs = append(recs, r)
 		}
 	}
+	recs, reportOnly := splitReportOnly(recs)
+	for _, s := range reportOnly {
+		res.Skipped = append(res.Skipped, fmt.Sprintf("%s: %s", s.Workload, s.Reason))
+	}
 	if len(recs) == 0 {
-		res.Skipped = []string{"no recommendation matches the confidence, saving and workload filters; nothing to patch"}
+		res.Skipped = append(res.Skipped, "no recommendation matches the confidence, saving and workload filters; nothing to patch")
 		return res, nil
 	}
 
@@ -165,7 +169,7 @@ func (b *mcpBackend) CreatePRs(ctx context.Context, req mcpserver.PRRequest) (mc
 		repo: b.fl.repo, repoURL: b.fl.repoURL, base: b.fl.base,
 		kubeconfig: b.fl.kubeconfig, kubeContext: b.fl.kubeContext,
 		createPR: !req.DryRun, provider: provider, token: token, redact: d.cfg.Explain.Redact,
-		assumptions: assumptions(d, b.deps.PricingSource, policyFromConfig(d.cfg.Policy)),
+		assumptions: assumptions(d, b.deps.PricingSource, policiesFromConfig(d.cfg.Policy).base),
 	})
 	if err != nil {
 		return res, err

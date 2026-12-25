@@ -250,6 +250,66 @@ func TestRecommend(t *testing.T) {
 			wantSkip: "not enough data",
 		},
 		{
+			name: "VPA in Auto mode: never fight it",
+			mutate: func(w *domain.Workload, _ map[string]domain.UsageStats, _ *Policy) {
+				w.VPA = &domain.VPAInfo{Name: "api-vpa", UpdateMode: "Auto"}
+			},
+			wantSkip: "VerticalPodAutoscaler api-vpa (updateMode Auto) manages this workload's requests",
+		},
+		{
+			name: "VPA in Initial mode also rewrites requests",
+			mutate: func(w *domain.Workload, _ map[string]domain.UsageStats, _ *Policy) {
+				w.VPA = &domain.VPAInfo{Name: "v", UpdateMode: "Initial"}
+			},
+			wantSkip: "updateMode Initial",
+		},
+		{
+			name: "VPA in Off mode only recommends: no conflict",
+			mutate: func(w *domain.Workload, _ map[string]domain.UsageStats, _ *Policy) {
+				w.VPA = &domain.VPAInfo{Name: "v", UpdateMode: "Off"}
+			},
+			want:     domain.Resources{CPURequestMilli: 500, CPULimitMilli: 1000, MemRequestBytes: 512 * mi, MemLimitBytes: 512 * mi},
+			wantConf: domain.High, wantReason: "vpa: v in Off mode (recommendations only)",
+		},
+		{
+			name: "autoscaler detection gap fails closed",
+			mutate: func(w *domain.Workload, _ map[string]domain.UsageStats, _ *Policy) {
+				w.DetectionGaps = []string{"no permission to list verticalpodautoscalers.autoscaling.k8s.io"}
+			},
+			wantSkip: "cannot tell whether an autoscaler manages this workload: no permission to list verticalpodautoscalers",
+		},
+		{
+			name: "HPA on memory: memory request and limit are not reduced",
+			mutate: func(w *domain.Workload, _ map[string]domain.UsageStats, _ *Policy) {
+				w.HPA = domain.HPAInfo{Enabled: true, MinReplicas: 1, MaxReplicas: 10, MemTargetPct: ptr[int32](80)}
+			},
+			// cpu still capped to 500m; memory target 384Mi < 1Gi is refused. HPA memory model:
+			// memory is unchanged and the HPA has no CPU target, so replicas are not modeled (stay 2).
+			want:     domain.Resources{CPURequestMilli: 500, CPULimitMilli: 1000, MemRequestBytes: gi, MemLimitBytes: gi},
+			wantConf: domain.Medium, wantReason: "memory: HPA scales on memory utilization (target 80%) — request not reduced",
+		},
+		{
+			name: "KEDA with external triggers: replicas not modeled",
+			mutate: func(w *domain.Workload, _ map[string]domain.UsageStats, _ *Policy) {
+				w.Replicas = 4
+				w.HPA = domain.HPAInfo{Enabled: true, MinReplicas: 1, MaxReplicas: 20, CPUTargetPct: ptr[int32](70)}
+				w.KEDA = &domain.KEDAInfo{Name: "api", Triggers: []string{"cpu", "prometheus"}, MinReplicas: 1, MaxReplicas: 20}
+			},
+			// Same as the base, at the current 4 replicas (not the CPU model's count).
+			// savings: (1×0.03 + 1×0.004 − 0.5×0.03 − 0.5×0.004) × 4 × 730 = 49.64
+			want:        domain.Resources{CPURequestMilli: 500, CPULimitMilli: 1000, MemRequestBytes: 512 * mi, MemLimitBytes: 512 * mi},
+			wantSavings: 49.64, wantConf: domain.Medium,
+			wantReason: "keda: ScaledObject api scales on external triggers (prometheus); replica changes are not modeled",
+		},
+		{
+			name: "report-only profile still computes, marks no PR",
+			mutate: func(_ *domain.Workload, _ map[string]domain.UsageStats, p *Policy) {
+				p.ReportOnly, p.Profile = true, "stateless+gpu"
+			},
+			want:        domain.Resources{CPURequestMilli: 500, CPULimitMilli: 1000, MemRequestBytes: 512 * mi, MemLimitBytes: 512 * mi},
+			wantSavings: 24.82, wantConf: domain.High, wantReason: "policy profile: stateless+gpu",
+		},
+		{
 			name: "step cap never turns a reduction into an increase",
 			// maxReductionPerPR 10%: cpu floor ceil(12×0.9)=11 → 15m > 12m; mem floor 32.4Mi → 40Mi > 36Mi.
 			// Both must stay at the current value, not rise.
@@ -340,8 +400,6 @@ func setUsage(u map[string]domain.UsageStats, f func(*domain.UsageStats)) {
 	f(&s)
 	u["api"] = s
 }
-
-func ptr[T any](v T) *T { return &v }
 
 func show(r domain.Resources) string {
 	return fmtCPU(r.CPURequestMilli) + "/" + fmtCPU(r.CPULimitMilli) + " " + fmtMem(r.MemRequestBytes) + "/" + fmtMem(r.MemLimitBytes)
@@ -522,5 +580,30 @@ func TestRequestChange(t *testing.T) {
 	w.Annotations = map[string]string{SkipAnnotation: "true"}
 	if rec = Recommend(w, u, DefaultPolicy(), testRates); rec.CPURequestChangeMilli != 0 || rec.MemRequestChangeBytes != 0 {
 		t.Errorf("skipped: change = %dm, %d bytes; want 0", rec.CPURequestChangeMilli, rec.MemRequestChangeBytes)
+	}
+}
+
+// With both CPU and memory targets the HPA runs at the larger of the two replica counts, and
+// trikor models it the same way.
+func TestHPAMemoryAndCPUModel(t *testing.T) {
+	w, u := base()
+	w.Replicas = 4
+	w.Containers[0].Current = domain.Resources{CPURequestMilli: 1000, MemRequestBytes: gi}
+	w.HPA = domain.HPAInfo{Enabled: true, MinReplicas: 1, MaxReplicas: 10, CPUTargetPct: ptr[int32](70), MemTargetPct: ptr[int32](50)}
+	setUsage(u, func(s *domain.UsageStats) {
+		s.MemP95Bytes = 700 * mi
+		s.MemP99Bytes = 800 * mi
+		s.MemMaxBytes = 800 * mi
+	})
+	rec := Recommend(w, u, DefaultPolicy(), testRates)
+	// cpu: 200m×4 = 800m; old 800/(1000×0.7) → 2, new 800/(500×0.7) → 3.
+	// memory (not reduced, 1Gi): 700Mi×4 / (1Gi×0.5) = 5.47 → 6 before and after. max → 6 → 6.
+	got := strings.Join(rec.Containers[0].Reasons, "\n")
+	if !strings.Contains(got, "hpa: CPU target 70%, memory target 50% → expected replicas 6 → 6") {
+		t.Errorf("reasons:\n%s", got)
+	}
+	// Same replicas: the saving is the CPU cut at 6 replicas: 0.5 × 0.03 × 6 × 730 = 65.70.
+	if math.Abs(rec.MonthlySavings-65.70) > 0.005 || rec.CPURequestChangeMilli != -3000 || rec.MemRequestChangeBytes != 0 {
+		t.Errorf("savings %.2f, change %dm %d bytes", rec.MonthlySavings, rec.CPURequestChangeMilli, rec.MemRequestChangeBytes)
 	}
 }

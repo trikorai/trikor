@@ -25,7 +25,7 @@ func TestListNodes(t *testing.T) {
 		node("b", map[string]string{"cloud.google.com/gke-spot": "true"}, "2", "8Gi"),
 		node("c", map[string]string{"karpenter.sh/capacity-type": "on-demand"}, "8", "32Gi"),
 	)
-	nodes, err := NewInventory(cs, "kind-gitsize").ListNodes(context.Background())
+	nodes, err := NewInventory(cs, nil, "kind-gitsize").ListNodes(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
