@@ -15,8 +15,8 @@ once you have what you need. Don't read everything up front, because it wastes t
 | `cmd/trikor/main.go` | entry point; the only place that wires concrete types |
 | `internal/domain` | core types (§4). No internal imports. **Ask before changing.** |
 | `internal/config` | `.trikor.yaml` defaults, strict decode, validation, `14d` durations |
-| `internal/cli` | cobra commands: `version`, `config validate`, `scan`, `recommend`, `pr`, `report`, `mcp`; `pool.go` = bounded worker pool |
-| `internal/collector/kube` | read-only workloads/HPAs/nodes; `CheckContext` allowlist (only `kind-gitsize`) |
+| `internal/cli` | cobra commands: `version`, `config validate`, `scan`, `recommend`, `pr`, `report`, `mcp`, `check`, `verify`, `serve`; `pool.go` = bounded worker pool |
+| `internal/collector/kube` | read-only workloads/HPAs/nodes; `CheckContext` allowlist (default `kind-gitsize`); reserved `in-cluster` context = pod service account |
 | `internal/collector/prom` | stdlib Prometheus client + CPU/mem queries + optional DCGM GPU (`AttachGPU`) |
 | `internal/pricing` | embedded gcp/aws/azure tables, Catalog blend, spot discount, `GPUIdleMonthly` (report-only) |
 | `internal/schema` | versioned machine output (`-o json-v1`, `trikor.recommendations/v1`; `trikor.check/v1`, `trikor.baseline/v1`, `trikor.verification/v1`) + `Assumptions` (pricing, policy); reshapes recommender numbers only |
@@ -30,10 +30,12 @@ once you have what you need. Don't read everything up front, because it wastes t
 | `internal/gitops`, `internal/provider/{github,gitlab}` | temp clone via `git` CLI; PRs/MRs via net/http |
 | `internal/prflow` | Plan (group per file) + Runner + deterministic PR body; optional `Explainer` |
 | `internal/report` | waste audit HTML/MD/JSON + idle CPU/mem + idle GPU section |
+| `internal/metrics` | Prometheus text format for `trikor serve` (`internal/cli/serve.go`); stdlib only; formats recommender numbers |
 | `internal/mcpserver` | stdlib MCP over stdio (newline-delimited JSON-RPC); 7 tools behind interfaces (`check_manifests`, `verify_pr` return `internal/schema` documents, read-only); PR tool needs `AllowPR` |
 | `internal/explain` | optional LLM PR-body rewrite (Anthropic via net/http); number check + redact; off by default |
 | `internal/testutil` | `Golden()` helper (`-update` flag) |
-| `charts/trikor` | Helm CronJob chart (read-only RBAC) |
+| `charts/trikor` | Helm chart: `serve` Deployment + Service, ServiceMonitor, PrometheusRule, Grafana dashboard, opt-in PR CronJob; `make chart` |
+| `Dockerfile` | multi-arch image (trikor + git + helm + kubectl); `make image` |
 | `deploy/rbac` | standalone read-only ClusterRole |
 | `test/fixtures/prom` | recorded Prometheus responses |
 | `test/corpus` | `make corpus`: real-world GitOps repos (list in `repos.txt`, clones gitignored), `corpus` build tag |

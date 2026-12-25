@@ -93,11 +93,16 @@ The living checklist. Agents should update it when they finish a task. § number
 ## Week 10: release scaffolding (§14, §16)
 
 - [x] `.goreleaser.yaml` (multi-OS binaries, checksums, Homebrew tap stub — needs real org/token to publish).
-- [x] `charts/trikor` Helm chart: CronJob + read-only ClusterRole + ConfigMap (`make chart`).
+- [x] `charts/trikor` Helm chart: `serve` Deployment + Service, ServiceMonitor, PrometheusRule, Grafana dashboard, opt-in PR CronJob, read-only ClusterRole, generated ConfigMap (`make chart` renders with all options and validates the config).
 - [x] `deploy/rbac/readonly-clusterrole.yaml`.
 - [ ] Signed releases (cosign) + SBOM in CI — enable when registry/keys exist.
-- [ ] Homebrew tap repo + container image publish. The org exists; needs the `trikorai/homebrew-tap` repo + `HOMEBREW_TAP_GITHUB_TOKEN`, then re-enable `brews:` in `.goreleaser.yaml`.
-- [ ] In-cluster mode for the chart's CronJob (in-cluster config + an explicit opt-in that keeps the context allowlist meaningful). Design first; the chart is a preview until then.
+- [x] Container image: `Dockerfile` (trikor + git + helm v3 + kubectl, pinned and SHA-256-checked, non-root, read-only rootfs OK); release pushes `ghcr.io/trikorai/trikor:<ver>` for amd64/arm64 and the chart to `oci://ghcr.io/trikorai/charts`. CI builds + smoke-tests the image. Tested locally: `serve` in the container against the lab.
+- [ ] HUMAN: after the first release, set the GHCR packages `trikor` and `charts/trikor` to public (they start private).
+- [ ] Homebrew tap: needs the `trikorai/homebrew-tap` repo + `HOMEBREW_TAP_GITHUB_TOKEN`, then re-enable `brews:` in `.goreleaser.yaml`.
+- [x] In-cluster mode: reserved context `in-cluster` (must be allowlisted and passed explicitly; `--kubeconfig` with it is refused).
+- [x] `trikor serve`: rescan every `--interval`, `/metrics` (stdlib exposition, bounded labels via `recommender.RejectionCategory`), `/healthz`, `/readyz`; keeps the last result on a failed scan. Tested live against the lab (197 series, 12 workloads) natively and in the container.
+- [ ] Install the chart on the kind lab (needs the user's OK: it writes to the lab cluster) and check ServiceMonitor scrape + Grafana dashboard end to end.
+- [ ] Run the `prs` CronJob in a pod against a real GitHub test repo.
 - [ ] Demo video / install docs polish — HUMAN.
 
 ## Handoff (for the next agent)

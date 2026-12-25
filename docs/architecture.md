@@ -57,7 +57,7 @@
         │ (LLM, opt.)  │   │ GitHub/GitLab │   │ table/MD/HTML/JSON│
         └──────────────┘   └───────────────┘   └──────────────────┘
 
-      Interfaces on top:  CLI (cobra)   |   MCP server (stdio)   |   Phase 2: in-cluster agent
+      Interfaces on top:  CLI (cobra)   |   MCP server (stdio)   |   serve (/metrics, in-cluster)
 ```
 
 ---
@@ -99,8 +99,11 @@ trikor/
 │   ├── explain/                    # optional LLM explainer (Anthropic Messages API over net/http), redaction
 │   ├── report/                     # table, markdown, HTML, JSON outputs
 │   ├── quantity/                   # bounded Kubernetes quantity parsing for untrusted files
+│   ├── metrics/                    # Prometheus text exposition for `trikor serve` (stdlib only)
 │   └── mcpserver/                  # stdlib JSON-RPC MCP server (stdio), 7 tools
-├── charts/trikor/                  # Helm chart (CronJob preview; read-only RBAC)
+├── charts/trikor/                  # Helm chart: serve Deployment, ServiceMonitor, PrometheusRule,
+│                                   #   Grafana dashboard (dashboards/), opt-in PR CronJob; read-only RBAC
+├── Dockerfile                      # multi-arch image: trikor + git + helm + kubectl, non-root
 ├── deploy/rbac/readonly-clusterrole.yaml   # standalone RBAC, same rules as the chart
 ├── test/
 │   ├── fixtures/                   # recorded Prometheus responses, sample repos
@@ -811,7 +814,11 @@ check:                       # trikor check (§8.2); no cluster needed
   HPAs, VPAs (`autoscaling.k8s.io`), KEDA ScaledObjects (`keda.sh`), nodes, ArgoCD/Flux CRs.
   **No secrets, no write verbs.** Missing VPA/KEDA permission refuses workloads (fail closed).
 - No telemetry by default; no data leaves the machine except PRs to the user's Git host and
-  (opt-in) LLM calls.
+  (opt-in) LLM calls. `trikor serve` exposes results only on its own `/metrics` listener.
+- In a pod, trikor uses its service account only through the reserved context `in-cluster`, which
+  must be listed in `kube.allowedContexts` and passed explicitly; `--kubeconfig` with it is refused.
+  The chart always generates `allowedContexts: [in-cluster]` and runs non-root with a read-only
+  root filesystem and no capabilities.
 - `govulncheck` in CI (`make vuln`). Signed releases (cosign) and SBOMs (syft) are planned:
   their GoReleaser sections are commented out until keys and a registry exist, and Homebrew
   publishing is off until the tap repo exists.
