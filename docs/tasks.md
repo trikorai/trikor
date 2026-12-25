@@ -103,7 +103,7 @@ The living checklist. Agents should update it when they finish a task. § number
 - [x] In-cluster mode: reserved context `in-cluster` (must be allowlisted and passed explicitly; `--kubeconfig` with it is refused).
 - [x] `trikor serve`: rescan every `--interval`, `/metrics` (stdlib exposition, bounded labels via `recommender.RejectionCategory`), `/healthz`, `/readyz`; keeps the last result on a failed scan. Tested live against the lab (197 series, 12 workloads) natively and in the container.
 - [x] Chart installed on the kind lab: pod Ready via `in-cluster`, ServiceMonitor scraped (`up{job="trikor"}=1`), 4 alert rules healthy, Grafana sidecar loaded the dashboard (reload 200), all 21 panel queries return data. Also installed anonymously from `oci://ghcr.io/trikorai/charts/trikor:0.1.0` with the published image. Still open: a visual check of the dashboard in the Grafana UI.
-- [ ] Run the `prs` CronJob in a pod against a real GitHub test repo.
+- [x] `prs` CronJob in a pod (published chart + image 0.1.2, `in-cluster`): cloned the GitHub test repo, located via Flux, patched and validated in the image, dry run. Real `--create-pr` is proven from the CLI; in-cluster `createPR: true` only adds the token Secret.
 - [ ] Demo video / install docs polish — HUMAN.
 
 ## Handoff (for the next agent)
