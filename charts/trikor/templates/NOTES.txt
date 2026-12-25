@@ -1,18 +1,29 @@
-trikor CronJob {{ include "trikor.fullname" . }} is scheduled ({{ .Values.schedule }}).
+trikor is installed read-only: the ClusterRole only has get/list/watch, and trikor never
+changes the cluster. Its only write path is a Git pull request (prs.enabled).
+{{- if .Values.serve.enabled }}
 
-PREVIEW: trikor v0.1 has no in-cluster mode yet (it always needs --context from a kubeconfig),
-so this CronJob does not run as-is. Run trikor from a workstation or CI for now.
+serve: scans every {{ .Values.serve.interval }} against {{ .Values.prometheus.url }}.
+The pod becomes Ready after the first successful scan. To look at the results:
 
-1. Create the secrets Secret (never commit tokens):
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "trikor.fullname" . }} {{ .Values.serve.port }}
+  curl -s localhost:{{ .Values.serve.port }}/metrics | grep trikor_monthly_savings_dollars
+{{- if not .Values.serve.serviceMonitor.enabled }}
 
-   kubectl -n {{ .Release.Namespace }} create secret generic {{ .Values.envFromSecret }} \
-     --from-literal=GITHUB_TOKEN=...
+Prometheus is not scraping trikor yet. With kube-prometheus-stack, set
+serve.serviceMonitor.enabled=true (plus serve.serviceMonitor.labels if your Prometheus
+selects ServiceMonitors by label).
+{{- end }}
+{{- if .Values.grafanaDashboard.enabled }}
 
-2. Edit the mounted config (ConfigMap {{ include "trikor.fullname" . }}-config) so
-   git.repo and prometheus.url match your cluster.
+Grafana: the "trikor" dashboard ConfigMap is labelled for the Grafana sidecar.
+{{- end }}
+{{- end }}
+{{- if .Values.prs.enabled }}
 
-3. The ClusterRole is read-only. trikor never mutates the cluster; it only opens Git PRs.
+prs: the CronJob {{ include "trikor.fullname" . }}-prs runs "{{ .Values.prs.schedule }}" against {{ .Values.prs.repo }}
+{{- if .Values.prs.createPR }} and opens PRs{{ else }} as a dry run{{ end }}.
+Create its token Secret (never commit tokens):
 
-Dry-run locally first:
-
-   trikor pr --context my-cluster --repo <gitops-url>
+  kubectl -n {{ .Release.Namespace }} create secret generic {{ .Values.prs.existingSecret }} \
+    --from-literal=GITHUB_TOKEN=...
+{{- end }}

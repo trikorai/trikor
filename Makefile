@@ -41,9 +41,17 @@ corpus:
 	go test -tags corpus -count=1 -timeout 60m -run TestCorpus ./test/corpus/
 	@cat test/corpus/results.md
 
-chart:
+# Lint, render with defaults and with every option on, and check the generated .trikor.yaml
+# with trikor's own strict config validation (unknown keys fail).
+chart: build
 	helm lint charts/trikor
+	helm lint charts/trikor -f charts/trikor/ci/all-on-values.yaml
 	helm template trikor charts/trikor >/dev/null
+	@for v in "" "-f charts/trikor/ci/all-on-values.yaml"; do \
+	  helm template trikor charts/trikor $$v --show-only templates/configmap.yaml \
+	    | sed -n '/\.trikor\.yaml: |/,$$ s/^    //p' > bin/chart-config.yaml && \
+	  $(BIN) config validate --config bin/chart-config.yaml || exit 1; \
+	done
 
 # Local image for the host platform (release CI builds linux/amd64 + linux/arm64 and pushes to GHCR).
 IMAGE ?= trikor:dev

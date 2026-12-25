@@ -1,10 +1,10 @@
 apiVersion: v2
 name: trikor
-description: Schedule trikor as a CronJob to open rightsizing PRs against a GitOps repo
+description: Read-only Kubernetes rightsizing - /metrics for Prometheus and Grafana, optional scheduled GitOps PRs
 type: application
 version: 0.1.0
 appVersion: "0.1.0"
-keywords: [kubernetes, gitops, rightsizing, cost]
+keywords: [kubernetes, gitops, rightsizing, cost, finops, prometheus, grafana]
 home: https://github.com/trikorai/trikor
 sources:
   - https://github.com/trikorai/trikor

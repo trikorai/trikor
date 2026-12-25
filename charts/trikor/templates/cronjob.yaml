@@ -1,11 +1,13 @@
+{{- if .Values.prs.enabled }}
 apiVersion: batch/v1
 kind: CronJob
 metadata:
-  name: {{ include "trikor.fullname" . }}
+  name: {{ include "trikor.fullname" . }}-prs
   labels:
     {{- include "trikor.labels" . | nindent 4 }}
+    app.kubernetes.io/component: prs
 spec:
-  schedule: {{ .Values.schedule | quote }}
+  schedule: {{ .Values.prs.schedule | quote }}
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 3
@@ -15,47 +17,38 @@ spec:
       template:
         metadata:
           labels:
-            {{- include "trikor.labels" . | nindent 12 }}
+            {{- include "trikor.selectorLabels" . | nindent 12 }}
+            app.kubernetes.io/component: prs
+          annotations:
+            checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+            {{- with .Values.podAnnotations }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
         spec:
-          serviceAccountName: {{ include "trikor.serviceAccountName" . }}
           restartPolicy: Never
-          {{- with .Values.nodeSelector }}
-          nodeSelector:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
-          {{- with .Values.affinity }}
-          affinity:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
-          {{- with .Values.tolerations }}
-          tolerations:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
+          {{- include "trikor.podSpecCommon" . | nindent 10 }}
           containers:
             - name: trikor
-              image: "{{ .Values.image.repository }}:{{ default .Chart.AppVersion .Values.image.tag }}"
+              image: {{ include "trikor.image" . | quote }}
               imagePullPolicy: {{ .Values.image.pullPolicy }}
               args:
-                {{- toYaml .Values.args | nindent 16 }}
-              env:
-                - name: KUBECONFIG
-                  value: ""
-              {{- if .Values.envFromSecret }}
+                - pr
+                - --context=in-cluster
+                - --config=/etc/trikor/.trikor.yaml
+                - --repo={{ required "prs.repo is required when prs.enabled=true" .Values.prs.repo }}
+                - --confidence={{ .Values.prs.confidence }}
+                {{- if .Values.prs.createPR }}
+                - --create-pr
+                {{- end }}
+              {{- with .Values.prs.existingSecret }}
               envFrom:
                 - secretRef:
-                    name: {{ .Values.envFromSecret }}
+                    name: {{ . }}
               {{- end }}
-              volumeMounts:
-                {{- if .Values.config.create }}
-                - name: config
-                  mountPath: /etc/trikor
-                  readOnly: true
-                {{- end }}
+              securityContext:
+                {{- toYaml .Values.securityContext | nindent 16 }}
               resources:
-                {{- toYaml .Values.resources | nindent 16 }}
-          volumes:
-            {{- if .Values.config.create }}
-            - name: config
-              configMap:
-                name: {{ include "trikor.fullname" . }}-config
-            {{- end }}
+                {{- toYaml .Values.prs.resources | nindent 16 }}
+              volumeMounts:
+                {{- include "trikor.volumeMounts" . | nindent 16 }}
+{{- end }}

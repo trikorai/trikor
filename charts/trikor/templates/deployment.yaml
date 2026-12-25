@@ -1,0 +1,57 @@
+{{- if .Values.serve.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "trikor.fullname" . }}
+  labels:
+    {{- include "trikor.labels" . | nindent 4 }}
+    app.kubernetes.io/component: serve
+spec:
+  replicas: 1 # one scanner is enough; more would only multiply load on Prometheus
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "trikor.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: serve
+  template:
+    metadata:
+      labels:
+        {{- include "trikor.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: serve
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- include "trikor.podSpecCommon" . | nindent 6 }}
+      containers:
+        - name: trikor
+          image: {{ include "trikor.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - serve
+            - --context=in-cluster
+            - --config=/etc/trikor/.trikor.yaml
+            - --listen=:{{ .Values.serve.port }}
+            - --interval={{ .Values.serve.interval }}
+            - --scan-timeout={{ .Values.serve.scanTimeout }}
+            - --cluster-name={{ .Values.clusterName }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.serve.port }}
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 30
+          # Ready after the first successful scan (can take minutes on a large cluster).
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 15
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          resources:
+            {{- toYaml .Values.serve.resources | nindent 12 }}
+          volumeMounts:
+            {{- include "trikor.volumeMounts" . | nindent 12 }}
+{{- end }}

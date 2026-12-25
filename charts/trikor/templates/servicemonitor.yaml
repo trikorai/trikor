@@ -1,0 +1,23 @@
+{{- if and .Values.serve.enabled .Values.serve.serviceMonitor.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "trikor.fullname" . }}
+  labels:
+    {{- include "trikor.labels" . | nindent 4 }}
+    {{- with .Values.serve.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "trikor.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: serve
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: {{ .Values.serve.serviceMonitor.interval }}
+      scrapeTimeout: {{ .Values.serve.serviceMonitor.scrapeTimeout }}
+      # Keep trikor's own "cluster" label instead of renaming it exported_cluster.
+      honorLabels: true
+{{- end }}

@@ -2,55 +2,111 @@ image:
   repository: ghcr.io/trikorai/trikor
   tag: "" # default: Chart.appVersion
   pullPolicy: IfNotPresent
+imagePullSecrets: []
 
-# CronJob schedule (UTC). Default: Mondays 09:00.
-schedule: "0 9 * * 1"
+# Value of the "cluster" label on every metric (useful when several clusters feed one Grafana).
+clusterName: in-cluster
 
-# Preview: trikor v0.1 has no in-cluster mode yet, so this CronJob does not run as-is (see
-# kube below). Pass the GitOps repo and Prometheus URL via args / env.
-args:
-  - pr
-  - --create-pr
-  - --confidence=medium
+# Prometheus that has cAdvisor + kube-state-metrics data (kube-prometheus-stack works as-is).
+prometheus:
+  url: http://prometheus-operated.monitoring.svc:9090
 
-# Set via Secret (never commit tokens).
-envFromSecret: trikor-secrets # keys: GITHUB_TOKEN or GITLAB_TOKEN, optional ANTHROPIC_API_KEY
+# Usage window for recommendations. Shorter windows mean less evidence (and lower confidence).
+window: 14d
 
+namespaces:
+  include: []
+  exclude: [kube-system, kube-public, kube-node-lease]
+
+# Extra .trikor.yaml settings merged into the generated config, e.g. policy, profiles, git,
+# explain. Unknown keys are rejected at startup, so a typo fails fast instead of being ignored.
+# kube.allowedContexts is always [in-cluster] in the chart.
+# Set decimals from a values file or --set-json (--set turns 0.25 into a string).
 config:
-  # Mounted as /etc/trikor/.trikor.yaml
-  create: true
-  data: |
-    prometheus:
-      url: http://prometheus-server.monitoring.svc:80
-    window: 14d
-    namespaces:
-      exclude: [kube-system, kube-public, kube-node-lease]
-    kube:
-      # List the contexts trikor may use (it refuses any other). NOTE: trikor v0.1 has no
-      # in-cluster mode yet, so this CronJob is a preview and does not run as-is.
-      allowedContexts: [my-cluster]
-    git:
-      provider: github
-      repo: github.com/example/gitops
-      batch: per-file
-    explain:
-      enabled: false
-      redact: true
+  git:
+    provider: github
+    batch: per-file
+  explain:
+    enabled: false
+    redact: true
+
+# serve: read-only scan every interval, results on /metrics. Never writes, never opens PRs.
+serve:
+  enabled: true
+  interval: 1h
+  scanTimeout: 10m
+  port: 8080
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+  service:
+    type: ClusterIP
+    annotations: {}
+  # Needs the Prometheus Operator CRDs (kube-prometheus-stack).
+  serviceMonitor:
+    enabled: false
+    interval: 5m
+    scrapeTimeout: 30s
+    labels: {} # e.g. release: kube-prometheus-stack, if your Prometheus selects by label
+
+# Alerts on trikor itself (scan failing / stale) and on available savings. Needs Operator CRDs.
+prometheusRule:
+  enabled: false
+  labels: {}
+  staleAfterSeconds: 21600 # 6h; keep above serve.interval
+  # Fire an info alert when estimated monthly savings exceed this many dollars; 0 disables it.
+  savingsThreshold: 0
+
+# Grafana dashboard as a ConfigMap for the Grafana sidecar (kube-prometheus-stack picks up
+# ConfigMaps labelled grafana_dashboard=1). The JSON is also in the chart's dashboards/ dir.
+grafanaDashboard:
+  enabled: false
+  namespace: "" # default: release namespace
+  labels:
+    grafana_dashboard: "1"
+  annotations: {}
+
+# prs: CronJob that opens rightsizing PRs. Off by default: it needs a repo and a token.
+prs:
+  enabled: false
+  schedule: "0 9 * * 1" # UTC; Mondays 09:00
+  repo: "" # required, e.g. https://github.com/acme/gitops
+  # false = dry run (logs the diff, pushes nothing).
+  createPR: true
+  confidence: medium
+  # Secret with GITHUB_TOKEN (or GITLAB_TOKEN for git.provider: gitlab); never commit tokens.
+  existingSecret: trikor-secrets
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 1Gi
 
 serviceAccount:
   create: true
-  name: trikor
+  name: ""
+  annotations: {}
 
 rbac:
   create: true
 
-resources:
-  requests:
-    cpu: 50m
-    memory: 128Mi
-  limits:
-    cpu: 500m
-    memory: 512Mi
+podAnnotations: {}
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
 
 nodeSelector: {}
 tolerations: []

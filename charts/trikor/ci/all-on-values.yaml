@@ -1,0 +1,22 @@
+# Every optional piece enabled; rendered by `make chart` and CI.
+clusterName: ci
+namespaces:
+  include: [shop]
+config:
+  policy:
+    cpuHeadroom: 0.25
+    minMonthlySaving: 2
+serve:
+  serviceMonitor:
+    enabled: true
+    labels:
+      release: kube-prometheus-stack
+prometheusRule:
+  enabled: true
+  savingsThreshold: 50
+grafanaDashboard:
+  enabled: true
+prs:
+  enabled: true
+  repo: https://github.com/acme/gitops
+  createPR: false

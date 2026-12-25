@@ -1,4 +1,3 @@
-{{- if .Values.config.create }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -7,5 +6,16 @@ metadata:
     {{- include "trikor.labels" . | nindent 4 }}
 data:
   .trikor.yaml: |
-{{ .Values.config.data | indent 4 }}
-{{- end }}
+    prometheus:
+      url: {{ required "prometheus.url is required" .Values.prometheus.url | quote }}
+    window: {{ .Values.window | quote }}
+    namespaces:
+      {{- toYaml .Values.namespaces | nindent 6 }}
+    kube:
+      allowedContexts: [in-cluster]
+    {{- with .Values.config }}
+    {{- if hasKey . "kube" }}
+    {{- fail "config.kube is managed by the chart (allowedContexts is always [in-cluster])" }}
+    {{- end }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}

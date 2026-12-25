@@ -1,0 +1,47 @@
+{{- if and .Values.serve.enabled .Values.prometheusRule.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "trikor.fullname" . }}
+  labels:
+    {{- include "trikor.labels" . | nindent 4 }}
+    {{- with .Values.prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: trikor
+      rules:
+        - alert: TrikorScanFailing
+          expr: trikor_last_scan_success == 0
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: trikor scans are failing in {{ "{{ $labels.cluster }}" }}
+            description: The last scan failed; trikor keeps serving the previous result. Check the trikor pod logs (Prometheus reachable? RBAC?).
+        - alert: TrikorScanStale
+          expr: time() - trikor_last_scan_timestamp_seconds > {{ int .Values.prometheusRule.staleAfterSeconds }}
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: trikor has not completed a scan for over {{ div (int .Values.prometheusRule.staleAfterSeconds) 3600 }}h in {{ "{{ $labels.cluster }}" }}
+        - alert: TrikorScannerAbsent
+          expr: absent(trikor_last_scan_success{job="{{ include "trikor.fullname" . }}"})
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: Prometheus is not scraping trikor ({{ include "trikor.fullname" . }})
+        {{- if gt (float64 .Values.prometheusRule.savingsThreshold) 0.0 }}
+        - alert: TrikorSavingsAvailable
+          expr: trikor_monthly_savings_dollars > {{ .Values.prometheusRule.savingsThreshold }}
+          for: 1h
+          labels:
+            severity: info
+          annotations:
+            summary: trikor estimates {{ "${{ $value | humanize }}" }}/month of savings in {{ "{{ $labels.cluster }}" }}
+            description: Run trikor recommend (or enable prs) to review and apply them through Git.
+        {{- end }}
+{{- end }}
