@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.2.2 (2026-12-27)
+
+- Output reads cleanly in a terminal: a shorter `-o explain` summary line, the PR body's QoS
+  section wrapped at a terminal-friendly width (GitHub renders it unchanged), and a shorter
+  `verify` not-deployed reason.
+
 ## v0.2.1 (2026-12-27)
 
 - `recommend -o explain`: a plain-text terminal view where each value sits next to the

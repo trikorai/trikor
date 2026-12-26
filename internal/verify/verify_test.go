@@ -58,7 +58,7 @@ func TestEvaluate(t *testing.T) {
 		reason     string
 	}{
 		{"deployed and healthy", liveWith(expect, healthy()), Verified, Verified, nil, "no regression"},
-		{"not deployed yet", liveWith(before, healthy()), NotDeployed, "inconclusive", nil, "still the values before"},
+		{"not deployed yet", liveWith(before, healthy()), NotDeployed, "inconclusive", nil, "still the values from before the PR"},
 		{"drifted", liveWith(schema.Resources{CPURequestMillicores: 700, MemoryRequestBytes: 512 << 20, MemoryLimitBytes: 512 << 20}, healthy()), Drifted, "inconclusive", nil, "cpu 700m/-"},
 		{"missing", map[schema.Workload]Live{}, Missing, "inconclusive", nil, "not found"},
 		{"container gone", map[schema.Workload]Live{ref: {Replicas: 1, Containers: map[string]LiveContainer{}}}, Drifted, "inconclusive", nil, `container "app" is gone`},

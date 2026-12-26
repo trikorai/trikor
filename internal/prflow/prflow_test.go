@@ -416,10 +416,15 @@ func TestBodyQoSChange(t *testing.T) {
 		"| shop/checkout | BestEffort → Burstable |",
 		"policy.missingRequests: propose",
 		"may stay Pending",
-		"no longer the first to be evicted",
+		"these pods are no longer the first",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body missing %q:\n%s", want, body)
+		}
+	}
+	for _, line := range strings.Split(body[strings.Index(body, "## ⚠ QoS change"):strings.Index(body, "## Proposed changes")], "\n") {
+		if len(line) > 100 && !strings.HasPrefix(line, "|") {
+			t.Errorf("QoS section prose must be wrapped for terminals (cat/grep of the body), got %d chars: %q", len(line), line)
 		}
 	}
 	if strings.Index(body, "QoS change") > strings.Index(body, "## Proposed changes") {

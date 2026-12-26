@@ -216,7 +216,9 @@ func writeQoS(b *strings.Builder, g Group) {
 		return
 	}
 	b.WriteString("## ⚠ QoS change\n\n")
-	b.WriteString("This PR proposes requests for containers that had none (`policy.missingRequests: propose`), which changes the pods' QoS class:\n\n")
+	// Prose is wrapped at ~80 columns so the body also reads well in a terminal (GitHub joins
+	// the lines of a paragraph, so the rendered PR is unchanged).
+	b.WriteString("This PR proposes requests for containers that had none\n(`policy.missingRequests: propose`), which changes the pods' QoS class:\n\n")
 	b.WriteString("| Workload | QoS class |\n|---|---|\n" + strings.Join(rows, "\n") + "\n\n")
-	b.WriteString("What changes: the scheduler reserves these requests, so new pods may stay Pending if no node has room for them; under node pressure these pods are no longer the first to be evicted. Check the requests against your nodes' free capacity before merging.\n\n")
+	b.WriteString("What changes: the scheduler reserves these requests, so new pods may stay Pending\nif no node has room for them; under node pressure these pods are no longer the first\nto be evicted. Check the requests against your nodes' free capacity before merging.\n\n")
 }

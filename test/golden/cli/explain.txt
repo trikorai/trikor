@@ -20,4 +20,4 @@ shop/frontend · Deployment · confidence high · saves ~$1.09/month
     Memory limit    -
     note: policy profile: stateless
 
-2 recommendation(s) · estimated requested-resource change: saves ~$40.93/month (requests × replicas × unit price; not a billing figure)
+2 recommendations · estimate: saves ~$40.93/month (requests × price; not a bill)

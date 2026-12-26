@@ -165,7 +165,7 @@ func evaluate(bw schema.BaselineWorkload, l Live, found bool, o Options) schema.
 	switch {
 	case deployed:
 	case notDeployed:
-		w.Status, w.Reason = NotDeployed, "live requests and limits are still the values before the PR (not merged or not synced yet)"
+		w.Status, w.Reason = NotDeployed, "still the values from before the PR (not merged or synced yet)"
 		return w
 	default:
 		if len(drift) == 0 {

@@ -46,7 +46,11 @@ func renderExplain(out io.Writer, shown, skipped []domain.Recommendation) error 
 		b.WriteString("\n")
 	}
 	if len(shown) > 0 {
-		fmt.Fprintf(&b, "%d recommendation(s) · estimated requested-resource change: %s (requests × replicas × unit price; not a billing figure)\n", len(shown), savingPhrase(totalSavings(shown)))
+		noun := "recommendations"
+		if len(shown) == 1 {
+			noun = "recommendation"
+		}
+		fmt.Fprintf(&b, "%d %s · estimate: %s (requests × price; not a bill)\n", len(shown), noun, savingPhrase(totalSavings(shown)))
 	}
 	writeSkipped(&b, skipped)
 	return writeOut(out, b.Bytes())

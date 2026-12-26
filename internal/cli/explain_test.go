@@ -45,7 +45,7 @@ func TestRenderExplainHeaders(t *testing.T) {
 		"CPU request     - → 10m",
 		"no request set — proposing 10m (p95 1m, +15% headroom); no limit is added",
 		"note: qos: BestEffort → Burstable",
-		"1 recommendation(s) · estimated requested-resource change: costs ~$0.23/month more",
+		"1 recommendation · estimate: costs ~$0.23/month more (requests × price; not a bill)",
 	} {
 		if !strings.Contains(b.String(), want) {
 			t.Errorf("missing %q in:\n%s", want, b.String())

@@ -79,7 +79,7 @@ func TestVerify(t *testing.T) {
 		},
 		{
 			name: "not deployed yet", deps: withUsage(healthy), base: verifyBaseline(t, liveRes, domain.Resources{CPURequestMilli: 500, MemRequestBytes: 1 << 30, MemLimitBytes: 1 << 30}), wantCode: 3,
-			want: []string{"trikor verify: INCONCLUSIVE", "NOT-DEPLOYED — live requests and limits are still the values before the PR", "live +0.00 CPU cores"},
+			want: []string{"trikor verify: INCONCLUSIVE", "NOT-DEPLOYED — still the values from before the PR (not merged or synced yet)", "live +0.00 CPU cores"},
 		},
 		{
 			name: "regressed", deps: withUsage(oom), base: verifyBaseline(t, beforeRes, liveRes), wantCode: 1,
