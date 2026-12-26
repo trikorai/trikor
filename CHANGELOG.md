@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.2.0 (2026-12-26)
+
+New, all opt-in or safe by default:
+
+- `--workload` on `pr`, `recommend` and `report`: one workload at a time (name, Kind/name or
+  namespace/Kind/name). Strict: a typo or an ambiguous name stops the run.
+- Cost per team: `costAllocation.labels` (workload label, else namespace label). `report` and
+  `scan --group-by`, MCP `savings_summary` `group_by`, `json-v1` `allocation`, and the
+  `trikor_workload_allocation` metric with a Grafana "By team" row.
+- Age guard: workloads created less than one usage window ago are skipped (`too_young`).
+- Helm: a `resources` key that no values file sets yet is added to the highest-precedence values
+  file (`{}` and null count as unset). Helm changes are validated by a full before/after
+  `helm template` render in the release namespace, skipping test hooks.
+- ArgoCD remote charts (`spec.source.chart`), with `helm.pullRemoteCharts: true` (off by default:
+  no outbound calls unless enabled). Supports inline `helm.valuesObject` / `helm.values: |` in the
+  committed Application and multi-source `$values` files. Exact versions, https/oci, no credentials.
+- Containers without requests: `policy.missingRequests: propose` / `--missing-requests propose`
+  suggests requests only (never limits), leaves limit-only containers alone, and warns about the
+  QoS change (`BestEffort → Burstable`) at the top of the PR body. The default (`leave`) skip now
+  says how to opt in.
+
 ## v0.1.3 (2026-12-26)
 
 - Signed releases: keyless cosign signatures for `checksums.txt`, the container image and the Helm chart (see README "Verify a release").
