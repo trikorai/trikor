@@ -185,6 +185,27 @@ make build
   --repo github.com/acme/gitops --create-pr
 ```
 
+### Roll out one app at a time
+
+`pr` is a dry run until you add `--create-pr`. To keep the first real PRs small, narrow what trikor
+touches. The filters work the same on `recommend` and `report`, so you can preview first:
+
+```bash
+# Only one namespace (repeatable), or only workloads with a label
+trikor pr --context my-cluster -n shop --repo github.com/acme/gitops
+trikor pr --context my-cluster -l team=payments --repo github.com/acme/gitops
+
+# Only one workload: name, Kind/name or namespace/Kind/name (repeatable)
+trikor recommend --context my-cluster --workload shop/Deployment/checkout       # preview
+trikor pr        --context my-cluster --workload shop/Deployment/checkout --repo github.com/acme/gitops --create-pr
+```
+
+`--workload` is strict: a value that matches no workload (a typo) or several (ambiguous) stops
+the run with an error instead of patching more, or less, than you named. PRs are grouped per file
+by default (`git.batch: per-file`). If one file holds many apps, `--workload` still limits the PR to
+the workloads you named. To scope a deployment for good, list its namespaces in
+`namespaces.include` in `.trikor.yaml`.
+
 ## Guard cost in CI: `trikor check`
 
 `trikor check` reviews a pull request's Kubernetes manifests before they merge. It needs no cluster

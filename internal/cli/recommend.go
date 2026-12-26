@@ -24,6 +24,7 @@ type recommendFlags struct {
 	confidence  string
 	minSaving   float64
 	showSkipped bool
+	workloads   []string // --workload: strict per-workload filter
 }
 
 func newRecommendCommand(deps Deps) *cobra.Command {
@@ -42,6 +43,7 @@ func newRecommendCommand(deps Deps) *cobra.Command {
 	f.StringVar(&fl.confidence, "confidence", "low", "minimum confidence to show: high|medium|low")
 	f.Float64Var(&fl.minSaving, "min-saving", -1, "minimum monthly saving in USD; -1 uses policy.minMonthlySaving")
 	f.BoolVar(&fl.showSkipped, "show-skipped", false, "also list skipped workloads with the reason")
+	addWorkloadFlag(cmd, &fl.workloads)
 	return cmd
 }
 
@@ -62,8 +64,12 @@ func runRecommend(cmd *cobra.Command, deps Deps, fl *recommendFlags) error {
 		return fmt.Errorf("recommend needs usage data: pass --prometheus or set prometheus.url in config")
 	}
 
+	sel, err := selectWorkloads(d.workloads, fl.workloads)
+	if err != nil {
+		return err
+	}
 	policies := policiesFromConfig(d.cfg.Policy).withMinSaving(fl.minSaving)
-	shown, skipped := selectRecs(recommendAll(d, policies), minConf, fl.showSkipped)
+	shown, skipped := selectRecs(keepSelected(recommendAll(d, policies), sel), minConf, fl.showSkipped)
 	if fl.output == jsonV1 {
 		all := append(append([]domain.Recommendation{}, shown...), skipped...)
 		return schema.Encode(cmd.OutOrStdout(), schema.NewRecommendations(all, d.window, assumptions(d, deps.PricingSource, policies.base)))

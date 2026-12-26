@@ -81,6 +81,7 @@ github, the default) or $GITLAB_TOKEN (git.provider: gitlab) for --create-pr.`,
 	f.BoolVar(&fl.redact, "redact", true, "when explain.enabled, replace namespace/workload names before the LLM call (default: config explain.redact)")
 	f.StringVar(&fl.confidence, "confidence", "medium", "minimum confidence to patch: high|medium|low")
 	f.Float64Var(&fl.minSaving, "min-saving", -1, "minimum monthly saving in USD; -1 uses policy.minMonthlySaving")
+	addWorkloadFlag(cmd, &fl.workloads)
 	return cmd
 }
 
@@ -115,7 +116,11 @@ func runPR(cmd *cobra.Command, deps Deps, fl *prFlags) error {
 	}
 	policies := policiesFromConfig(d.cfg.Policy).withMinSaving(fl.minSaving)
 	var recs []domain.Recommendation
-	for _, r := range recommendAll(d, policies) {
+	sel, err := selectWorkloads(d.workloads, fl.workloads)
+	if err != nil {
+		return err
+	}
+	for _, r := range keepSelected(recommendAll(d, policies), sel) {
 		if !r.Skipped && confidenceRank[r.Confidence] >= minConf {
 			recs = append(recs, r)
 		}

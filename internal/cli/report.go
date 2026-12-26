@@ -44,6 +44,7 @@ func newReportCommand(deps Deps) *cobra.Command {
 	f.StringVarP(&fl.output, "output", "o", "html", "output format: html|md|json")
 	f.StringVar(&fl.confidence, "confidence", "low", "minimum confidence to show: high|medium|low")
 	f.Float64Var(&fl.minSaving, "min-saving", -1, "minimum monthly saving in USD; -1 uses policy.minMonthlySaving")
+	addWorkloadFlag(cmd, &fl.workloads)
 	f.BoolVar(&fl.showSkipped, "show-skipped", true, "list skipped workloads with the reason")
 	f.StringVar(&fl.groupBy, "group-by", "", "also total by this costAllocation label, e.g. team (default: the first costAllocation.labels key)")
 	return cmd
@@ -70,8 +71,12 @@ func runReport(cmd *cobra.Command, deps Deps, fl *reportFlags) error {
 	if err != nil {
 		return err
 	}
+	sel, err := selectWorkloads(d.workloads, fl.workloads)
+	if err != nil {
+		return err
+	}
 	policies := policiesFromConfig(d.cfg.Policy).withMinSaving(fl.minSaving)
-	shown, skipped := selectRecs(recommendAll(d, policies), minConf, fl.showSkipped)
+	shown, skipped := selectRecs(keepSelected(recommendAll(d, policies), sel), minConf, fl.showSkipped)
 	return render(cmd.OutOrStdout(), report.Data{
 		GroupBy:         groupBy,
 		GeneratedAt:     reportNow(),
@@ -79,7 +84,7 @@ func runReport(cmd *cobra.Command, deps Deps, fl *reportFlags) error {
 		Cluster:         fl.kubeContext,
 		Recommendations: shown,
 		Skipped:         skipped,
-		Idle:            idleRows(d),
+		Idle:            selectedIdle(idleRows(d), sel),
 		GPU:             gpuRows(d),
 	})
 }
