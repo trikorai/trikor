@@ -271,7 +271,11 @@ func (l *Locator) probe(ctx context.Context, release, file string, w domain.Work
 	if base := path.Base(file); base != "values.yaml" {
 		valueFiles, repoFiles = []string{base}, []string{file}
 	}
-	loc.Chart = &domain.ChartRef{Dir: dir, Release: release, ValueFiles: repoFiles}
+	ns := w.Annotations["meta.helm.sh/release-namespace"] // set by Helm on what it installs
+	if ns == "" {
+		ns = w.Ref.Namespace
+	}
+	loc.Chart = &domain.ChartRef{Dir: dir, Release: release, Namespace: ns, ValueFiles: repoFiles}
 	for _, c := range w.Containers {
 		res, err := helmprobe.Find(ctx, l.Helm, release, chartDir, valueFiles, w.Ref, c.Name)
 		if err != nil {

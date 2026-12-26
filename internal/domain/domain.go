@@ -172,6 +172,9 @@ const (
 	HelmValues SourceFormat = "helm-values"
 	Kustomize  SourceFormat = "kustomize"
 	Manifest   SourceFormat = "manifest"
+	// HelmValuesInline: Helm values in a YAML block string inside a manifest (ArgoCD
+	// `helm.values: |`); YAMLPaths are relative to that string, Chart.Inline says where it is.
+	HelmValuesInline SourceFormat = "helm-values-inline"
 )
 
 // SourceLocation is where in Git a workload's resources are defined.
@@ -194,5 +197,15 @@ type ChartRef struct {
 	Name       string   // remote chart name
 	Version    string   // remote chart: exact version
 	Release    string   // release name used for rendering
+	Namespace  string   // release namespace (helm template --namespace); "" = Helm's default
 	ValueFiles []string // values files in Helm order (later wins), relative to the repo
+	// Inline locates values written in the manifest itself (ArgoCD helm.valuesObject /
+	// helm.values) instead of in values files; nil for values files.
+	Inline *InlineValues
+}
+
+// InlineValues is where a manifest holds Helm values inline. They take precedence over ValueFiles.
+type InlineValues struct {
+	Document int    // index of the Application document in SourceLocation.FilePath
+	Path     string // dotted path of the values, e.g. "spec.source.helm.valuesObject"
 }

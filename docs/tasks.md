@@ -61,8 +61,9 @@ The living checklist. Agents should update it when they finish a task. § number
 - [x] `trikor pr --repo <url|path> [--repo-url] [--base] [--create-pr] [--confidence medium]`. Dry run by default. The user's repo is never modified.
 - [x] Real GitHub PR: `trikor pr --create-pr` from the lab opened https://github.com/trikorai/trikor-lab-gitops/pull/1 (one file, +6/−6, only `resources`; evidence + rollback in the body); a rerun updated the same PR (dedupe). Test repo `trikorai/trikor-lab-gitops` is public: upstream Online Boutique manifests only.
 - [x] Live ArgoCD 3.6.7 (core): Application with no auto-sync → `found via argocd` through `status.resources` (no instance label yet). Live Flux 2.10.2: GitRepository + Kustomization (prune off; no spec changes, no restarts) → `found via flux`. Both installed on the kind lab; Flux is still reconciling `boutique` from the test repo (interval 10m).
-- [x] Helm: a key no values file sets yet is added to the highest-precedence file (`yamledit.InsertResources`, golden files for every shape; `{}`/null count as unset). Multi-source `$values`: v0.2 item 3b.
+- [x] Helm: a key no values file sets yet is added to the highest-precedence file (`yamledit.InsertResources`, golden files for every shape; `{}`/null count as unset). Multi-source `$values` (remote chart): v0.2 item 3b, done.
 - [x] Helm validation renders the chart before and after (`SourceLocation.Chart`, approved), twice each to detect non-deterministic charts; tested with the real `helm`.
+- [x] Render in the release namespace (`ChartRef.Namespace`, approved; `helm template --namespace`, validated as a DNS-1123 name) and with `--skip-tests`. Found by the live podinfo test: random test-hook names made every render differ, and `{{ .Release.Namespace }}` charts rendered into `default`. Live: podinfo 7.1.0 via ArgoCD → validated insert into the committed Application.
 - [x] Kustomize JSON6902 patches (`target:`) are ignored, so a new SMP is added instead. Checked on the corpus (0 broken) and with real `kubectl kustomize` tests; trikor now registers its own SMP with a `target:` too.
 - [x] `locator/flux`, `locator/helmlabels`, GitLab provider (`provider/gitlab`); locator chain in main: ArgoCD → Flux → Helm labels → search.
 
@@ -128,7 +129,7 @@ product decision (e.g. propose unset requests).
 - [x] Helm validation now renders the chart in the product too (v0.2 item 3a).
 - [x] Flux `HelmRelease` inline `spec.values` (2026-12-14, "match by values", see Decisions). Corpus onedr0p/home-ops: 26 pass, 14 unsupported (top-level `spec.values.resources`), 0 broken.
 - [ ] Open: top-level `spec.values.resources` (single-workload charts: echo, recyclarr, cloudnative-pg …, 14 in onedr0p) and per-component maps (`resources.osd`, rook-ceph). Would need a rule for which container a top-level block controls; decide if wanted.
-- [ ] Open: ArgoCD remote charts (Application `spec.source.chart` from a Helm repo, values inline in the Application) are unsupported.
+- [x] ArgoCD remote charts (v0.2 item 3b, opt-in `helm.pullRemoteCharts`): inline `valuesObject` / `values: |` in the committed Application (`ChartRef.Inline`, approved; `HelmValuesInline` + `helm.InlinePatcher`) and multi-source `$values` files; chart pulled once per run (`helmprobe.ExecPuller`, exact versions, https/oci, inputs validated); validated by a full render with the pulled chart.
 - [ ] Open: 123 of 137 corpus "unsupported" are search ambiguity (same Deployment in several files, e.g. `*-all-in-one.yaml` + `kustomize/base`). In a real run ArgoCD/Flux usually scope the search to the app path; worth checking on the lab.
 - [ ] Open: the drift check (validate) refuses a PR when the file declares a value the cluster isn't running. On the lab it fired 0 times across 10 workloads (cluster applied from the repo). Revisit on a real cluster with manual edits before deciding whether it should only warn.
 

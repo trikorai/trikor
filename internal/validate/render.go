@@ -2,13 +2,17 @@ package validate
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+
+	"sigs.k8s.io/kustomize/kyaml/yaml"
 
 	"github.com/trikorai/trikor/internal/domain"
 )
@@ -23,32 +27,140 @@ type helmSnap struct {
 	// Stable is false when two renders of the same input differed (random values in templates):
 	// such a render cannot show what a patch changed.
 	Stable bool `json:"stable"`
+	// Inline is true when Values were taken from inside a manifest (ArgoCD inline values);
+	// Outside is then the rest of that manifest, which a patch must leave unchanged.
+	Inline  bool   `json:"inline,omitempty"`
+	Outside string `json:"outside,omitempty"`
 }
 
-// helmSnapshot renders the chart twice, to detect templates whose output changes per render.
-func (v Validator) helmSnapshot(ctx context.Context, repoDir string, c *domain.ChartRef, values []byte) ([]byte, error) {
-	chartDir := filepath.Join(repoDir, filepath.FromSlash(c.Dir))
-	files := make([]string, 0, len(c.ValueFiles))
-	for _, f := range c.ValueFiles {
-		rel, err := filepath.Rel(chartDir, filepath.Join(repoDir, filepath.FromSlash(f)))
+// helmSnapshot records the values (the file, or the inline values of a manifest) and, when the
+// chart can be rendered, a render taken twice to detect templates whose output changes.
+func (v Validator) helmSnapshot(ctx context.Context, repoDir string, c *domain.ChartRef, file []byte) ([]byte, error) {
+	snap := helmSnap{Values: string(file)}
+	var inlineValues string
+	if c.Inline != nil {
+		values, outside, err := splitInline(file, *c.Inline)
 		if err != nil {
-			return nil, fmt.Errorf("values file %s: %w", f, err)
+			return nil, err
 		}
-		files = append(files, rel)
+		snap.Values, snap.Outside, snap.Inline, inlineValues = values, outside, true, values
 	}
-	first, err := v.HelmRender(ctx, c.Release, chartDir, files)
-	if err != nil {
-		return nil, fmt.Errorf("render chart %s: %w", c.Dir, err)
+	if v.HelmRender != nil {
+		chartDir, err := v.chartDir(ctx, repoDir, c)
+		if err != nil {
+			return nil, err
+		}
+		if chartDir != "" {
+			if snap.Render, snap.Stable, err = v.renderTwice(ctx, repoDir, chartDir, c, inlineValues); err != nil {
+				return nil, err
+			}
+		}
 	}
-	second, err := v.HelmRender(ctx, c.Release, chartDir, files)
-	if err != nil {
-		return nil, fmt.Errorf("render chart %s: %w", c.Dir, err)
-	}
-	b, err := json.Marshal(helmSnap{Values: string(values), Render: string(first), Stable: bytes.Equal(first, second)})
+	b, err := json.Marshal(snap)
 	if err != nil {
 		return nil, err
 	}
 	return append([]byte(snapMagic), b...), nil
+}
+
+// chartDir is the chart in the repo, or a pulled copy of a remote one ("" = cannot render).
+func (v Validator) chartDir(ctx context.Context, repoDir string, c *domain.ChartRef) (string, error) {
+	switch {
+	case c.Dir != "":
+		return filepath.Join(repoDir, filepath.FromSlash(c.Dir)), nil
+	case c.RepoURL != "" && v.ChartPull != nil:
+		dir, err := v.ChartPull(ctx, c.RepoURL, c.Name, c.Version)
+		if err != nil {
+			return "", fmt.Errorf("pull chart %s@%s for validation: %w", c.Name, c.Version, err)
+		}
+		return dir, nil
+	}
+	return "", nil
+}
+
+// renderTwice renders with the repo's values files and, last (highest precedence, as ArgoCD
+// passes them), the inline values.
+func (v Validator) renderTwice(ctx context.Context, repoDir, chartDir string, c *domain.ChartRef, inline string) (string, bool, error) {
+	files := make([]string, 0, len(c.ValueFiles)+1)
+	for _, f := range c.ValueFiles {
+		rel, err := filepath.Rel(chartDir, filepath.Join(repoDir, filepath.FromSlash(f)))
+		if err != nil {
+			return "", false, fmt.Errorf("values file %s: %w", f, err)
+		}
+		files = append(files, rel)
+	}
+	if c.Inline != nil {
+		tmp, err := os.MkdirTemp("", "trikor-validate-*")
+		if err != nil {
+			return "", false, err
+		}
+		defer func() { _ = os.RemoveAll(tmp) }()
+		f := filepath.Join(tmp, "inline-values.yaml")
+		if err := os.WriteFile(f, []byte(inline), 0o600); err != nil {
+			return "", false, err
+		}
+		rel, err := filepath.Rel(chartDir, f)
+		if err != nil {
+			return "", false, err
+		}
+		files = append(files, rel)
+	}
+	first, err := v.HelmRender(ctx, c.Release, c.Namespace, chartDir, files)
+	if err != nil {
+		return "", false, fmt.Errorf("render chart %s: %w", cmp.Or(c.Dir, c.Name), err)
+	}
+	second, err := v.HelmRender(ctx, c.Release, c.Namespace, chartDir, files)
+	if err != nil {
+		return "", false, fmt.Errorf("render chart %s: %w", cmp.Or(c.Dir, c.Name), err)
+	}
+	return string(first), bytes.Equal(first, second), nil
+}
+
+// splitInline returns the inline values of document in.Document as a standalone values file,
+// and the rest of the manifest (values removed, emptied parents pruned) as canonical JSON.
+func splitInline(file []byte, in domain.InlineValues) (values, outside string, err error) {
+	docs, err := decodeAll(file)
+	if err != nil {
+		return "", "", fmt.Errorf("inline values: %w", err)
+	}
+	if in.Document < 0 || in.Document >= len(docs) {
+		return "", "", fmt.Errorf("inline values: document %d not in file (%d documents)", in.Document, len(docs))
+	}
+	switch v := lookupPath(docs[in.Document], in.Path).(type) {
+	case nil:
+		values = "{}\n" // no inline values yet: an empty values document
+	case string:
+		values = v
+	case map[string]any:
+		b, err := yaml.Marshal(v)
+		if err != nil {
+			return "", "", err
+		}
+		values = string(b)
+	default:
+		return "", "", fmt.Errorf("inline values at %s are neither a string nor a mapping", in.Path)
+	}
+	removePath(docs[in.Document], in.Path)
+	prune(docs[in.Document], in.Path)
+	b, err := json.Marshal(docs)
+	if err != nil {
+		return "", "", err
+	}
+	return values, string(b), nil
+}
+
+// removePath deletes the value at a dotted path.
+func removePath(obj map[string]any, path string) {
+	keys := strings.Split(path, ".")
+	m := obj
+	for _, k := range keys[:len(keys)-1] {
+		next, ok := m[k].(map[string]any)
+		if !ok {
+			return
+		}
+		m = next
+	}
+	delete(m, keys[len(keys)-1])
 }
 
 func parseSnap(b []byte) helmSnap {
@@ -64,9 +176,17 @@ func parseSnap(b []byte) helmSnap {
 // checkHelm validates a Helm values change. An existing key is checked at the values level as
 // before; a newly added key (not set, or {}/null, before) can only be checked by rendering. A
 // deterministic render, when available, must also show that nothing but the target containers'
-// resources changed, in any rendered object.
-func checkHelm(before, after []byte, paths map[string]string, rec domain.Recommendation) error {
+// resources changed, in any rendered object. Inline values are checked on their own, with the
+// rest of their manifest required to be unchanged.
+func checkHelm(before, after []byte, loc domain.SourceLocation, rec domain.Recommendation) error {
 	b, a := parseSnap(before), parseSnap(after)
+	paths := loc.YAMLPaths
+	if b.Inline || a.Inline {
+		if b.Outside != a.Outside {
+			return errors.New("patch changed the manifest outside the inline values")
+		}
+		paths = relativePaths(loc)
+	}
 	insert, err := addsKey([]byte(b.Values), paths, rec)
 	if err != nil {
 		return err
@@ -196,4 +316,18 @@ func prune(obj map[string]any, path string) {
 	if m, ok := obj[keys[0]].(map[string]any); ok && len(m) == 0 && len(keys) == 1 {
 		delete(obj, keys[0])
 	}
+}
+
+// relativePaths makes valuesObject paths relative to the inline values (a values string's
+// paths already are).
+func relativePaths(loc domain.SourceLocation) map[string]string {
+	if loc.Chart == nil || loc.Chart.Inline == nil || loc.Format != domain.HelmValues {
+		return loc.YAMLPaths
+	}
+	prefix := loc.Chart.Inline.Path + "."
+	out := make(map[string]string, len(loc.YAMLPaths))
+	for c, p := range loc.YAMLPaths {
+		out[c] = strings.TrimPrefix(p, prefix)
+	}
+	return out
 }

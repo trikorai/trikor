@@ -30,10 +30,19 @@ type Renderer interface {
 // ExecRenderer shells out to `helm template` (no cluster access).
 type ExecRenderer struct{ Bin string }
 
-// Render implements Renderer.
+// Render implements Renderer (Helm's default namespace).
 func (r ExecRenderer) Render(ctx context.Context, release, chartDir string, valueFiles []string, extra []byte) ([]byte, error) {
+	return r.RenderIn(ctx, release, "", chartDir, valueFiles, extra)
+}
+
+// RenderIn renders with namespace as .Release.Namespace ("" = Helm's default), so charts that
+// put objects in the release namespace render them where the workload really runs.
+func (r ExecRenderer) RenderIn(ctx context.Context, release, namespace, chartDir string, valueFiles []string, extra []byte) ([]byte, error) {
 	if err := validRelease(release); err != nil {
 		return nil, err
+	}
+	if namespace != "" && !namespaceName.MatchString(namespace) {
+		return nil, fmt.Errorf("helm release namespace %q is not a valid namespace name", namespace)
 	}
 	if strings.HasPrefix(chartDir, "-") {
 		return nil, fmt.Errorf("helm chart dir %q must not start with '-'", chartDir)
@@ -54,7 +63,11 @@ func (r ExecRenderer) Render(ctx context.Context, release, chartDir string, valu
 	if err := tmp.Close(); err != nil {
 		return nil, fmt.Errorf("close probe values: %w", err)
 	}
-	args := []string{"template", release, chartDir}
+	// --skip-tests: test hooks are never deployed, and many charts name them randomly.
+	args := []string{"template", release, chartDir, "--skip-tests"}
+	if namespace != "" {
+		args = append(args, "--namespace", namespace)
+	}
 	for _, f := range valueFiles {
 		args = append(args, "-f", filepath.Join(chartDir, f))
 	}
@@ -72,6 +85,10 @@ func (r ExecRenderer) Render(ctx context.Context, release, chartDir string, valu
 	}
 	return out, nil
 }
+
+// namespaceName is Kubernetes' namespace rule (a DNS-1123 label): it cannot start with "-",
+// so a cluster-supplied value can never reach helm as a flag.
+var namespaceName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 
 // releaseName is Helm's own rule for release names (lowercase DNS-1123 labels, ≤ 53 chars).
 var releaseName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
@@ -120,6 +137,15 @@ type Result struct {
 // Find probes each candidate and returns the verified key and the values file to edit.
 // valueFiles are relative to chartDir, in Helm order (later files win).
 func Find(ctx context.Context, r Renderer, release, chartDir string, valueFiles []string, w domain.WorkloadRef, container string) (Result, error) {
+	return FindIn(ctx, r, release, chartDir, valueFiles, nil, w, container)
+}
+
+// FindIn is Find where only files for which editable returns true may be edited (nil = all).
+// A remote chart's own values files are read for precedence only.
+func FindIn(ctx context.Context, r Renderer, release, chartDir string, valueFiles []string, editable func(file string) bool, w domain.WorkloadRef, container string) (Result, error) {
+	if editable == nil {
+		editable = func(string) bool { return true }
+	}
 	for _, path := range Candidates(chartDir, container) {
 		out, err := r.Render(ctx, release, chartDir, valueFiles, sentinelValues(path))
 		if err != nil {
@@ -128,7 +154,10 @@ func Find(ctx context.Context, r Renderer, release, chartDir string, valueFiles 
 		if !hasSentinel(out, w, container) {
 			continue
 		}
-		file, insert := owningFile(chartDir, valueFiles, path)
+		file, insert, err := owningFile(chartDir, valueFiles, path, editable)
+		if err != nil {
+			return Result{}, err
+		}
 		return Result{ValuesFile: file, Path: path, Insert: insert}, nil
 	}
 	return Result{}, fmt.Errorf("no values key controls %s container %q (probed %v): %w",
@@ -192,24 +221,50 @@ func hasContainer(obj *yaml.Node, name string) bool {
 }
 
 // owningFile returns the most specific values file that already sets path (later valueFiles
-// first, then the chart's values.yaml); `{}` and null are placeholders and do not count. When none does, it returns the highest-precedence file
-// (the last valueFiles entry, else values.yaml) with insert=true.
-func owningFile(chartDir string, valueFiles []string, path string) (file string, insert bool) {
+// first, then the chart's values.yaml); `{}` and null are placeholders and do not count. When no
+// editable file sets it, the target is the highest-precedence editable file (insert=true), which
+// overrides any lower read-only setting. A read-only file that outranks every editable file is
+// refused: an edit would be overridden.
+func owningFile(chartDir string, valueFiles []string, path string, editable func(string) bool) (file string, insert bool, err error) {
 	files := slices.Clone(valueFiles)
 	slices.Reverse(files)
 	files = append(files, "values.yaml")
-	for _, f := range files {
-		src, err := os.ReadFile(filepath.Join(chartDir, f))
-		if err != nil {
-			continue
-		}
-		docs, err := yamledit.ParseDocs(src)
-		if err != nil || len(docs) == 0 {
-			continue
-		}
-		if n := yamledit.LookupPath(docs[0], path); n != nil && !yamledit.IsEmptyValue(n) {
-			return f, false
+	target := -1 // highest-precedence editable file
+	for i, f := range files {
+		if editable(f) {
+			target = i
+			break
 		}
 	}
-	return files[0], true
+	if target < 0 {
+		return "", false, fmt.Errorf("key %q: no values file in the GitOps repo to put it in: %w", path, yamledit.ErrUnsupported)
+	}
+	for i, f := range files {
+		if !setsPath(filepath.Join(chartDir, f), path) {
+			continue
+		}
+		switch {
+		case editable(f):
+			return f, false, nil
+		case i < target:
+			return "", false, fmt.Errorf("key %q is set in %s, outside the GitOps repo, which takes precedence over every values file trikor can edit: %w", path, f, yamledit.ErrUnsupported)
+		default:
+			return files[target], true, nil
+		}
+	}
+	return files[target], true, nil
+}
+
+// setsPath reports whether the values file sets path to something other than {} or null.
+func setsPath(file, path string) bool {
+	src, err := os.ReadFile(file)
+	if err != nil {
+		return false
+	}
+	docs, err := yamledit.ParseDocs(src)
+	if err != nil || len(docs) == 0 {
+		return false
+	}
+	n := yamledit.LookupPath(docs[0], path)
+	return n != nil && !yamledit.IsEmptyValue(n)
 }

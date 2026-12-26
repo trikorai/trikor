@@ -22,7 +22,7 @@ type fakeHelm struct {
 	n       atomic.Int64
 }
 
-func (f *fakeHelm) render(_ context.Context, release, chartDir string, valueFiles []string) ([]byte, error) {
+func (f *fakeHelm) render(_ context.Context, release, _, chartDir string, valueFiles []string) ([]byte, error) {
 	res := "{}"
 	for _, file := range append([]string{"values.yaml"}, valueFiles...) {
 		b, err := os.ReadFile(filepath.Join(chartDir, file))

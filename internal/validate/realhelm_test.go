@@ -14,8 +14,11 @@ import (
 )
 
 // helmTemplate is a minimal real renderer (the product wires helmprobe.ExecRenderer).
-func helmTemplate(ctx context.Context, release, chartDir string, files []string) ([]byte, error) {
-	args := []string{"template", release, chartDir}
+func helmTemplate(ctx context.Context, release, namespace, chartDir string, files []string) ([]byte, error) {
+	args := []string{"template", release, chartDir, "--skip-tests"}
+	if namespace != "" {
+		args = append(args, "--namespace", namespace)
+	}
 	for _, f := range files {
 		args = append(args, "-f", filepath.Join(chartDir, f))
 	}
@@ -111,5 +114,54 @@ spec:
 	}
 	if err := v.Check(before, tampered, loc, r); err == nil {
 		t.Error("a change besides the resources must fail validation")
+	}
+}
+
+// Most charts put objects in {{ .Release.Namespace }}. With ChartRef.Namespace the render puts the
+// workload where it runs and validation passes; without it Helm renders into "default", the
+// target is not found, and the PR is refused.
+func TestReleaseNamespaceWithRealHelm(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("helm not installed")
+	}
+	repo := t.TempDir()
+	for name, c := range map[string]string{
+		"charts/shop/Chart.yaml":       "apiVersion: v2\nname: shop\nversion: 0.1.0\n",
+		"charts/shop/values.yaml":      "api:\n  resources:\n    requests:\n      cpu: 1000m\n      memory: 1Gi\n",
+		"charts/shop/values-prod.yaml": "replicas: 3\n",
+		"charts/shop/templates/deploy.yaml": `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: checkout
+  namespace: {{ .Release.Namespace }}
+spec:
+  template:
+    spec:
+      containers:
+      - name: api
+        resources:
+          {{- toYaml .Values.api.resources | nindent 10 }}
+`,
+	} {
+		writeRepoFile(t, repo, name, c)
+	}
+	for _, tt := range []struct {
+		namespace string
+		wantErr   string
+	}{{"shop", ""}, {"", "not present in rendered output"}} {
+		t.Run("namespace="+tt.namespace, func(t *testing.T) {
+			writeRepoFile(t, repo, "charts/shop/values-prod.yaml", "replicas: 3\n")
+			loc := domain.SourceLocation{FilePath: "charts/shop/values-prod.yaml", Format: domain.HelmValues,
+				YAMLPaths: map[string]string{"api": "api.resources"},
+				Chart: &domain.ChartRef{Dir: "charts/shop", Release: "shop", Namespace: tt.namespace,
+					ValueFiles: []string{"charts/shop/values-prod.yaml"}}}
+			err := patchAndCheck(t, Validator{HelmRender: helmTemplate}, repo, loc, nil)
+			if tt.wantErr == "" && err != nil {
+				t.Fatalf("want pass, got %v", err)
+			}
+			if tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
+				t.Fatalf("err = %v, want %q", err, tt.wantErr)
+			}
+		})
 	}
 }

@@ -117,9 +117,9 @@ func TestLocate(t *testing.T) {
 			app:  app("shop", map[string]any{"repoURL": "https://github.com/other/repo", "path": "x"}, byStatus),
 		},
 		{
-			name:    "remote chart unsupported",
+			name:    "this Git repo used as a Helm repository (chart, no path): refused",
 			app:     app("shop", map[string]any{"repoURL": repoURL, "chart": "nginx"}, byStatus),
-			wantErr: "remote Helm charts",
+			wantErr: "no path or ref",
 		},
 		{
 			name:    "multi-source $values unsupported",
@@ -154,7 +154,7 @@ func TestLocate(t *testing.T) {
 				t.Fatalf("got %+v, want %+v", got, tt.want)
 			}
 			if tt.want.Format == domain.HelmValues {
-				want := &domain.ChartRef{Dir: "charts/shop", Release: "shop", ValueFiles: []string{"charts/shop/values-prod.yaml"}}
+				want := &domain.ChartRef{Dir: "charts/shop", Release: "shop", Namespace: "shop", ValueFiles: []string{"charts/shop/values-prod.yaml"}}
 				if !reflect.DeepEqual(got.Chart, want) {
 					t.Errorf("Chart = %+v, want %+v", got.Chart, want)
 				}

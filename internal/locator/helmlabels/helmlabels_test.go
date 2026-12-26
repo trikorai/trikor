@@ -231,7 +231,11 @@ func TestLocate(t *testing.T) {
 				}
 			}
 			// A probed location carries its chart, so validation can render before and after.
-			if len(fh.releases) > 0 && (got.Chart == nil || got.Chart.Dir != path.Dir(tt.wantFile) || got.Chart.Release != "shop") {
+			wantNS := "shop" // the release-namespace annotation wins over the workload's namespace
+			if ns := tt.annots["meta.helm.sh/release-namespace"]; ns != "" {
+				wantNS = ns
+			}
+			if len(fh.releases) > 0 && (got.Chart == nil || got.Chart.Dir != path.Dir(tt.wantFile) || got.Chart.Release != "shop" || got.Chart.Namespace != wantNS) {
 				t.Errorf("probed location must carry the chart, got %+v", got.Chart)
 			}
 		})

@@ -1,0 +1,32 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: web
+spec:
+  source:
+    repoURL: https://charts.example.com
+    chart: shop
+    targetRevision: 1.2.3
+    helm:
+      valuesObject:
+        api:
+          resources:
+            requests:
+              cpu: 2
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: shop # the app trikor edits
+spec:
+  source:
+    repoURL: https://charts.example.com
+    chart: shop
+    targetRevision: 1.2.3
+    helm:
+      valuesObject:
+        api:
+          resources:
+            requests:
+              cpu: 1000m
+              memory: 2Gi

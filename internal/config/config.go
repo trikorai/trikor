@@ -33,6 +33,15 @@ type Config struct {
 	Check      Check      `yaml:"check"`
 	// CostAllocation groups waste and savings by team (or any label) instead of only namespace.
 	CostAllocation CostAllocation `yaml:"costAllocation"`
+	Helm           Helm           `yaml:"helm"`
+}
+
+// Helm holds settings for Helm charts that are not in the GitOps repo.
+type Helm struct {
+	// PullRemoteCharts lets trikor download remote charts (ArgoCD spec.source.chart from an
+	// https:// or oci:// repository) to find and validate the values key. Off by default: trikor
+	// then makes no outbound network calls besides Kubernetes, Prometheus and the Git host.
+	PullRemoteCharts bool `yaml:"pullRemoteCharts"`
 }
 
 // maxAllocationLabels bounds how many label keys are copied onto every recommendation and

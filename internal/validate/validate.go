@@ -26,7 +26,10 @@ type Validator struct {
 	KustomizeBuild func(ctx context.Context, dir string) ([]byte, error)
 	// HelmRender renders a chart dir with values files relative to it (`helm template`, local
 	// only). Wired in main; nil = Helm values are checked as values only.
-	HelmRender func(ctx context.Context, release, chartDir string, valueFiles []string) ([]byte, error)
+	HelmRender func(ctx context.Context, release, namespace, chartDir string, valueFiles []string) ([]byte, error)
+	// ChartPull returns a local copy of a remote chart (shared with the locator's cache); nil =
+	// remote charts are not rendered, so adding a key to their values is refused.
+	ChartPull func(ctx context.Context, repoURL, name, version string) (string, error)
 }
 
 // Snapshot returns what Check compares: the manifest file, the rendered overlay, or the values file.
@@ -39,15 +42,21 @@ func (v Validator) Snapshot(ctx context.Context, repoDir string, loc domain.Sour
 			build = KubectlKustomize
 		}
 		return build(ctx, path)
-	case domain.Manifest, domain.HelmValues:
+	case domain.Manifest, domain.HelmValues, domain.HelmValuesInline:
 		b, err := os.ReadFile(path)
 		if err != nil {
 			return nil, fmt.Errorf("snapshot %s: %w", loc.FilePath, err)
 		}
-		if loc.Format == domain.HelmValues && loc.Chart != nil && loc.Chart.Dir != "" && v.HelmRender != nil {
-			return v.helmSnapshot(ctx, repoDir, loc.Chart, b)
+		if loc.Format == domain.Manifest {
+			return b, nil
 		}
-		return b, nil
+		if loc.Format == domain.HelmValuesInline && (loc.Chart == nil || loc.Chart.Inline == nil) {
+			return nil, fmt.Errorf("snapshot %s: inline values without Chart.Inline", loc.FilePath)
+		}
+		if loc.Chart == nil || (loc.Chart.Dir == "" && loc.Chart.Inline == nil && loc.Chart.RepoURL == "") {
+			return b, nil
+		}
+		return v.helmSnapshot(ctx, repoDir, loc.Chart, b)
 	default:
 		return nil, fmt.Errorf("unknown source format %q", loc.Format)
 	}
@@ -68,8 +77,8 @@ func KubectlKustomize(ctx context.Context, dir string) ([]byte, error) {
 // Check fails unless after == before except for the target containers' resources,
 // which must equal the proposed values.
 func (Validator) Check(before, after []byte, loc domain.SourceLocation, rec domain.Recommendation) error {
-	if loc.Format == domain.HelmValues {
-		return checkHelm(before, after, loc.YAMLPaths, rec)
+	if loc.Format == domain.HelmValues || loc.Format == domain.HelmValuesInline {
+		return checkHelm(before, after, loc, rec)
 	}
 	return checkObjects(before, after, rec)
 }

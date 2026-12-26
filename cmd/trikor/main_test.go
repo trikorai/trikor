@@ -12,6 +12,7 @@ import (
 	"github.com/trikorai/trikor/internal/collector/kube"
 	"github.com/trikorai/trikor/internal/explain"
 	"github.com/trikorai/trikor/internal/locator"
+	"github.com/trikorai/trikor/internal/locator/argocd"
 )
 
 func TestClusterRates(t *testing.T) {
@@ -113,7 +114,7 @@ func TestNewLocator(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			l, err := newLocator(context.Background(), t.TempDir(), tt.repoURL, kc, tt.context, nil)
+			l, err := newLocator(context.Background(), t.TempDir(), tt.repoURL, kc, tt.context, nil, false)
 			if tt.wantErr {
 				if err == nil {
 					t.Fatal("want error")
@@ -199,5 +200,35 @@ func TestCloneRepoAndMetrics(t *testing.T) {
 	}
 	if newMetrics("http://127.0.0.1:1") == nil {
 		t.Error("nil metrics source")
+	}
+}
+
+// helm.pullRemoteCharts off (the default): the ArgoCD locator has no puller at all, and the
+// validator's pull refuses. On: both share one cache.
+func TestNewLocatorPullCharts(t *testing.T) {
+	kc := labKubeconfig(t)
+	t.Cleanup(charts.cleanup)
+	argo := func(pull bool) *argocd.Locator {
+		t.Helper()
+		l, err := newLocator(context.Background(), t.TempDir(), "https://github.com/acme/gitops", kc, "kind-gitsize", nil, pull)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, x := range l.(locator.Chain) {
+			if a, ok := x.(*argocd.Locator); ok {
+				return a
+			}
+		}
+		t.Fatal("no ArgoCD locator in the chain")
+		return nil
+	}
+	if _, err := charts.pull(context.Background(), "https://charts.example.com", "x", "1.0.0"); err == nil || !strings.Contains(err.Error(), "pullRemoteCharts") {
+		t.Fatalf("validator pull before anything enabled it: err = %v", err)
+	}
+	if a := argo(false); a.Pull != nil {
+		t.Errorf("pulling off: Pull = %#v, want nil", a.Pull)
+	}
+	if a := argo(true); a.Pull == nil {
+		t.Error("pulling on: no puller")
 	}
 }

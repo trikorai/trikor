@@ -604,7 +604,11 @@ Charts name resource keys differently (`resources`, `api.resources`, `deployment
 1. Snapshot before & after: Kustomize via `kubectl kustomize` (local only, no cluster), plain
    manifests as parsed YAML, Helm as the values file **plus a full `helm template` render**
    (`SourceLocation.Chart`), taken twice to detect charts whose output changes per render
-   (random passwords, checksum annotations). A non-deterministic render falls back to the
+   (random passwords, checksum annotations). It renders with `--skip-tests` (test hooks are never
+   deployed and are often named with `randAlphaNum`) and `--namespace` = `ChartRef.Namespace`, the
+   release namespace: ArgoCD's `spec.destination.namespace`, Helm's `meta.helm.sh/release-namespace`,
+   else the workload's namespace. Without it, charts that template `{{ .Release.Namespace }}`
+   render into `default` and the target is not found. A non-deterministic render falls back to the
    values-level check, and then a newly added key is refused.
 2. Diff the snapshots; **fail if anything other than the target containers' `resources`
    changed** (in the values file and, with a render, in every rendered object, so a key shared
@@ -804,6 +808,8 @@ explain:
 costAllocation:               # group waste and savings by team (report/scan --group-by,
   labels: [team]              #   MCP savings_summary group_by, trikor_workload_allocation)
   namespaceFallback: true     # workload label first, else the namespace's; max 10 keys
+helm:
+  pullRemoteCharts: false     # opt-in: `helm pull` ArgoCD remote charts (exact versions, https/oci)
 check:                       # trikor check (§8.2); no cluster needed
   failOn: error              # error | warn | none
   maxMonthlyIncrease: 50     # USD/month, net for the whole change; unset = no budget
@@ -826,7 +832,9 @@ check:                       # trikor check (§8.2); no cluster needed
   HPAs, VPAs (`autoscaling.k8s.io`), KEDA ScaledObjects (`keda.sh`), nodes, ArgoCD/Flux CRs.
   **No secrets, no write verbs.** Missing VPA/KEDA permission refuses workloads (fail closed).
 - No telemetry by default; no data leaves the machine except PRs to the user's Git host and
-  (opt-in) LLM calls. `trikor serve` exposes results only on its own `/metrics` listener.
+  (opt-in) LLM calls. `helm.pullRemoteCharts` (opt-in) adds `helm pull` of the remote charts that
+  ArgoCD Applications name: exact versions from https/oci repositories, inputs validated, no
+  credentials, a temp cache removed on exit. `trikor serve` exposes results only on its own `/metrics` listener.
 - In a pod, trikor uses its service account only through the reserved context `in-cluster`, which
   must be listed in `kube.allowedContexts` and passed explicitly; `--kubeconfig` with it is refused.
   The chart always generates `allowedContexts: [in-cluster]` and runs non-root with a read-only

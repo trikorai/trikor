@@ -225,3 +225,38 @@ func TestFindEmptyDefaultIsUnset(t *testing.T) {
 		t.Errorf("Find = %+v, %v; want %+v", got, err, want)
 	}
 }
+
+// Remote charts: their own values files can be read but not edited. The edit goes to the
+// highest-precedence editable file, unless a read-only file outranks every editable one.
+func TestFindInEditable(t *testing.T) {
+	dir := chart(t) // values.yaml sets backend.api.resources (cpu: 1)
+	if err := os.WriteFile(filepath.Join(dir, "repo-prod.yaml"), []byte("replicas: 2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w := domain.WorkloadRef{Kind: domain.Deployment, Name: "shop-api"}
+	inRepo := func(f string) bool { return strings.HasPrefix(f, "repo-") }
+	tests := []struct {
+		name       string
+		valueFiles []string
+		want       Result
+		wantErr    string
+	}{
+		{"chart default overridden by inserting into the repo file", []string{"repo-prod.yaml"}, Result{ValuesFile: "repo-prod.yaml", Path: "backend.api.resources", Insert: true}, ""},
+		{"read-only file outranks every repo file", []string{"repo-prod.yaml", "values-prod.yaml"}, Result{}, "outside the GitOps repo"},
+		{"no editable file at all", []string{"values-prod.yaml"}, Result{}, "no values file in the GitOps repo"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := FindIn(context.Background(), &fakeRenderer{}, "shop", dir, tt.valueFiles, inRepo, w, "api")
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || got != tt.want {
+				t.Errorf("FindIn = %+v, %v; want %+v", got, err, tt.want)
+			}
+		})
+	}
+}

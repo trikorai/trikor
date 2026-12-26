@@ -33,6 +33,9 @@ type Locator struct {
 	RepoDir string // local clone of RepoURL
 	RepoURL string // only Applications sourcing from this repo are handled
 	Helm    helmprobe.Renderer
+	// Pull downloads remote charts (spec.source.chart); nil = helm.pullRemoteCharts is off and
+	// such Applications are refused with a hint.
+	Pull helmprobe.Puller
 
 	apps []unstructured.Unstructured // cached per run
 	read bool
@@ -57,12 +60,19 @@ func (l *Locator) Locate(ctx context.Context, w domain.Workload) (*domain.Source
 		return nil, fmt.Errorf("argocd app %s: %w", appName, err)
 	}
 	if src == nil {
+		if s, ok, _ := unstructured.NestedMap(app.Object, "spec", "source"); ok && chartSource(app, s) != nil {
+			return l.remoteInline(ctx, app, w) // remote chart, values inline in a committed manifest
+		}
 		return nil, nil // managed from another repo; let other locators try
 	}
 
 	path, _, _ := unstructured.NestedString(src, "path")
 	if path == "" {
-		return nil, fmt.Errorf("argocd app %s: source has no path (remote Helm charts are not supported): %w", appName, yamledit.ErrUnsupported)
+		if ref, _ := src["ref"].(string); ref != "" {
+			revision, _ := src["targetRevision"].(string)
+			return l.remoteMultiSource(ctx, app, ref, revision, w) // remote chart, values files from here
+		}
+		return nil, fmt.Errorf("argocd app %s: source has no path or ref: %w", appName, yamledit.ErrUnsupported)
 	}
 	revision, _, _ := unstructured.NestedString(src, "targetRevision")
 	dir := filepath.Join(l.RepoDir, path)
@@ -159,7 +169,7 @@ func (l *Locator) helmLocation(ctx context.Context, app *unstructured.Unstructur
 	chartDir := filepath.Join(l.RepoDir, path)
 	loc.Format = domain.HelmValues
 	loc.YAMLPaths = map[string]string{}
-	loc.Chart = &domain.ChartRef{Dir: filepath.ToSlash(path), Release: release, ValueFiles: repoRelative(path, valueFiles)}
+	loc.Chart = &domain.ChartRef{Dir: filepath.ToSlash(path), Release: release, Namespace: releaseNamespace(app, w), ValueFiles: repoRelative(path, valueFiles)}
 	for _, c := range w.Containers {
 		res, err := helmprobe.Find(ctx, l.Helm, release, chartDir, valueFiles, w.Ref, c.Name)
 		if err != nil {
@@ -207,4 +217,13 @@ func repoRelative(chartPath string, files []string) []string {
 		out = append(out, filepath.ToSlash(filepath.Join(chartPath, f)))
 	}
 	return out
+}
+
+// releaseNamespace is the namespace ArgoCD renders the chart in: spec.destination.namespace,
+// else the namespace the workload runs in.
+func releaseNamespace(app *unstructured.Unstructured, w domain.Workload) string {
+	if ns, _, _ := unstructured.NestedString(app.Object, "spec", "destination", "namespace"); ns != "" {
+		return ns
+	}
+	return w.Ref.Namespace
 }

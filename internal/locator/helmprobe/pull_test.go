@@ -1,0 +1,186 @@
+package helmprobe
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// fakeHelm writes a script that records its arguments and unpacks a stub chart into --untardir.
+func fakeHelm(t *testing.T) (bin, argsFile string) {
+	t.Helper()
+	dir := t.TempDir()
+	argsFile = filepath.Join(dir, "args")
+	bin = filepath.Join(dir, "helm")
+	script := `#!/bin/sh
+printf '%s\n' "$@" >> "` + argsFile + `"
+echo --- >> "` + argsFile + `"
+dest=""; name=""
+while [ $# -gt 0 ]; do
+  case "$1" in --untardir) dest="$2"; shift ;; pull) name="$2"; shift ;; esac
+  shift
+done
+name="${name##*/}"
+[ -n "$dest" ] || exit 0 # helm template: nothing to unpack
+mkdir -p "$dest/$name" && printf 'apiVersion: v2\nname: %s\nversion: 1.2.3\n' "$name" > "$dest/$name/Chart.yaml"
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return bin, argsFile
+}
+
+func TestPull(t *testing.T) {
+	bin, argsFile := fakeHelm(t)
+	p := &ExecPuller{Bin: bin, CacheDir: t.TempDir()}
+	ctx := context.Background()
+	dir, err := p.Pull(ctx, "https://charts.example.com/stable", "podinfo", "6.5.4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "Chart.yaml")); err != nil {
+		t.Fatalf("chart dir %s has no Chart.yaml: %v", dir, err)
+	}
+	if again, err := p.Pull(ctx, "https://charts.example.com/stable", "podinfo", "6.5.4"); err != nil || again != dir {
+		t.Fatalf("second pull = %s, %v; want cached %s", again, err, dir)
+	}
+	if _, err := p.Pull(ctx, "oci://ghcr.io/acme/charts", "api", "v2.0.0-rc.1"); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(argsFile)
+	calls := strings.Split(strings.TrimSuffix(string(b), "---\n"), "---\n")
+	if len(calls) != 2 {
+		t.Fatalf("helm ran %d times, want 2 (the second pull of podinfo is cached):\n%s", len(calls), b)
+	}
+	for _, want := range []string{
+		"pull\npodinfo\n--repo\nhttps://charts.example.com/stable\n--version\n6.5.4\n--untar\n--untardir\n",
+	} {
+		if !strings.HasPrefix(calls[0], want) {
+			t.Errorf("https pull args:\n%s\nwant prefix:\n%s", calls[0], want)
+		}
+	}
+	if !strings.HasPrefix(calls[1], "pull\noci://ghcr.io/acme/charts/api\n--version\nv2.0.0-rc.1\n--untar\n--untardir\n") {
+		t.Errorf("oci pull args:\n%s", calls[1])
+	}
+}
+
+// Every value comes from a cluster object (the Application): nothing that could become a helm
+// flag, a local path, or an unpinned version gets through.
+func TestPullRefusals(t *testing.T) {
+	bin, argsFile := fakeHelm(t)
+	p := &ExecPuller{Bin: bin, CacheDir: t.TempDir()}
+	tests := []struct{ name, repo, chart, version, want string }{
+		{"version range", "https://c.example.com", "x", "^1.2.0", "exact version"},
+		{"wildcard version", "https://c.example.com", "x", "1.2.*", "exact version"},
+		{"latest", "https://c.example.com", "x", "latest", "exact version"},
+		{"empty version", "https://c.example.com", "x", "", "exact version"},
+		{"plain http", "http://c.example.com", "x", "1.0.0", "https:// or oci://"},
+		{"no scheme (ambiguous OCI)", "registry-1.docker.io/bitnamicharts", "x", "1.0.0", "https:// or oci://"},
+		{"local path", "file:///etc", "x", "1.0.0", "https:// or oci://"},
+		{"flag as repo", "--post-renderer=/bin/sh", "x", "1.0.0", "https:// or oci://"},
+		{"flag as chart", "https://c.example.com", "--post-renderer=x", "1.0.0", "chart name"},
+		{"path in chart name", "https://c.example.com", "../../etc", "1.0.0", "chart name"},
+		{"flag as version", "https://c.example.com", "x", "--devel", "exact version"},
+		{"no host", "https://", "x", "1.0.0", "host"},
+		{"credentials in URL", "https://user:pw@c.example.com", "x", "1.0.0", "credentials"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := p.Pull(context.Background(), tt.repo, tt.chart, tt.version)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err = %v, want %q", err, tt.want)
+			}
+		})
+	}
+	if b, _ := os.ReadFile(argsFile); len(b) > 0 {
+		t.Errorf("helm must not run for refused input, ran with:\n%s", b)
+	}
+	if _, err := (&ExecPuller{Bin: bin}).Pull(context.Background(), "https://c.example.com", "x", "1.0.0"); err == nil {
+		t.Error("a puller without a cache dir must refuse")
+	}
+}
+
+// The real helm pulls a chart from a local HTTP chart repository (no internet needed).
+func TestPullWithRealHelm(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("helm not installed")
+	}
+	src := t.TempDir()
+	chart := filepath.Join(src, "shop")
+	if err := os.MkdirAll(filepath.Join(chart, "templates"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(chart, "Chart.yaml"), []byte("apiVersion: v2\nname: shop\nversion: 1.4.2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	repo := t.TempDir()
+	for _, args := range [][]string{{"package", chart, "-d", repo}, {"repo", "index", repo}} {
+		if out, err := exec.Command("helm", args...).CombinedOutput(); err != nil {
+			t.Fatalf("helm %v: %v\n%s", args, err, out)
+		}
+	}
+	srv := httptest.NewServer(http.FileServer(http.Dir(repo)))
+	defer srv.Close()
+	p := &ExecPuller{CacheDir: t.TempDir(), allowHTTP: true}
+	dir, err := p.Pull(context.Background(), srv.URL, "shop", "1.4.2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "Chart.yaml"))
+	if err != nil || !strings.Contains(string(b), "version: 1.4.2") {
+		t.Fatalf("pulled chart: %v\n%s", err, b)
+	}
+	if _, err := p.Pull(context.Background(), srv.URL, "shop", "9.9.9"); err == nil {
+		t.Error("a version the repository does not have must fail")
+	}
+}
+
+// Helm test hooks (templates/tests) are not deployed and often have random names
+// (randAlphaNum): rendering skips them so renders of the same input are comparable.
+func TestRenderSkipsTests(t *testing.T) {
+	bin, argsFile := fakeHelm(t)
+	if _, err := (ExecRenderer{Bin: bin}).Render(context.Background(), "shop", t.TempDir(), nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(argsFile)
+	if !strings.Contains(string(b), "\n--skip-tests\n") {
+		t.Errorf("helm template args must include --skip-tests:\n%s", b)
+	}
+}
+
+// The release namespace is rendered as .Release.Namespace (charts put objects there); it comes
+// from cluster objects, so anything that is not a namespace name never reaches helm.
+func TestRenderInNamespace(t *testing.T) {
+	bin, argsFile := fakeHelm(t)
+	r := ExecRenderer{Bin: bin}
+	if _, err := r.RenderIn(context.Background(), "shop", "shop-prod", t.TempDir(), nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(argsFile)
+	if !strings.Contains(string(b), "\n--namespace\nshop-prod\n") {
+		t.Errorf("args must include --namespace shop-prod:\n%s", b)
+	}
+	if err := os.Remove(argsFile); err != nil {
+		t.Fatal(err)
+	}
+	for _, ns := range []string{"--post-renderer=x", "-x", "Shop", "a/b", "a.b", strings.Repeat("a", 64)} {
+		if _, err := r.RenderIn(context.Background(), "shop", ns, t.TempDir(), nil, nil); err == nil || !strings.Contains(err.Error(), "namespace") {
+			t.Errorf("namespace %q: err = %v, want a refusal", ns, err)
+		}
+	}
+	if b, _ := os.ReadFile(argsFile); len(b) > 0 {
+		t.Errorf("helm must not run for a refused namespace:\n%s", b)
+	}
+	// Render (no namespace) passes no --namespace: Helm's default, as before.
+	if _, err := r.Render(context.Background(), "shop", t.TempDir(), nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(argsFile); strings.Contains(string(b), "--namespace") {
+		t.Errorf("Render must not pass --namespace:\n%s", b)
+	}
+}

@@ -388,3 +388,16 @@ func TestRollbackGroup(t *testing.T) {
 		t.Errorf("body summary:\n%s", body)
 	}
 }
+
+// A remote chart is named in the body: reviewers see which chart version was rendered.
+func TestBodyRemoteChart(t *testing.T) {
+	g := group(bodyRec())
+	if strings.Contains(Body(g, GroupID(g), bodyAssumptions), "Remote chart") {
+		t.Fatal("no remote chart line for charts in Git")
+	}
+	g.Loc.Chart = &domain.ChartRef{RepoURL: "https://charts.example.com", Name: "shop", Version: "1.2.3", Release: "shop"}
+	want := "Remote chart: `shop` 1.2.3 from https://charts.example.com (downloaded because helm.pullRemoteCharts is on, to find and validate the values key)"
+	if body := Body(g, GroupID(g), bodyAssumptions); !strings.Contains(body, want) {
+		t.Errorf("body missing %q:\n%s", want, body)
+	}
+}

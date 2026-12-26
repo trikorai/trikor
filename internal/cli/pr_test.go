@@ -68,7 +68,7 @@ type openCall struct{ provider, remote, token, head, base, title, body, marker s
 func prDeps(opened *[]openCall) Deps {
 	return Deps{PR: PRDeps{
 		CloneRepo: func(ctx context.Context, src, token string) (PRRepo, error) { return gitops.Clone(ctx, src, token) },
-		NewLocator: func(_ context.Context, repoDir, _, _, _ string, _ []string) (prflow.Locator, error) {
+		NewLocator: func(_ context.Context, repoDir, _, _, _ string, _ []string, _ bool) (prflow.Locator, error) {
 			return search.Locator{RepoDir: repoDir}, nil
 		},
 		NewOpener: func(provider, remote, token string) (prflow.OpenPR, error) {

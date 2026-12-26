@@ -27,7 +27,11 @@ func (Patcher) Apply(repoDir string, loc domain.SourceLocation, rec domain.Recom
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", loc.FilePath, err)
 	}
-	out, err := Edit(src, loc.YAMLPaths, rec)
+	doc := -1 // values files: find the document that has the path
+	if loc.Chart != nil && loc.Chart.Inline != nil {
+		doc = loc.Chart.Inline.Document // an Application in a multi-document file
+	}
+	out, err := editDoc(src, doc, loc.YAMLPaths, rec)
 	if err != nil {
 		return nil, fmt.Errorf("patch %s: %w", loc.FilePath, err)
 	}
@@ -43,6 +47,11 @@ func (Patcher) Apply(repoDir string, loc domain.SourceLocation, rec domain.Recom
 
 // Edit applies rec to src using paths (container → "a.b.resources").
 func Edit(src []byte, paths map[string]string, rec domain.Recommendation) ([]byte, error) {
+	return editDoc(src, -1, paths, rec)
+}
+
+// editDoc is Edit within document doc only; doc < 0 picks the one document that has the path.
+func editDoc(src []byte, doc int, paths map[string]string, rec domain.Recommendation) ([]byte, error) {
 	for _, c := range rec.Containers {
 		if c.Current == c.Proposed {
 			continue
@@ -58,15 +67,26 @@ func Edit(src []byte, paths map[string]string, rec domain.Recommendation) ([]byt
 		if len(docs) == 0 {
 			return nil, fmt.Errorf("values file is empty")
 		}
-		res, err := yamledit.PathNode(docs, p)
+		var res *yaml.Node
+		if doc >= 0 {
+			if doc >= len(docs) {
+				return nil, fmt.Errorf("document %d not in file (%d documents)", doc, len(docs))
+			}
+			if res = yamledit.LookupPath(docs[doc], p); res == nil {
+				err = fmt.Errorf("values path %q: %w", p, yamledit.ErrPathNotFound)
+			}
+		} else {
+			res, err = yamledit.PathNode(docs, p)
+		}
 		missing := errors.Is(err, yamledit.ErrPathNotFound) || (err == nil && res.Kind == yaml.MappingNode && yamledit.IsEmptyValue(res))
 		switch {
 		case missing:
 			// No values file sets this key yet: add it (validation renders the chart to confirm).
-			if len(docs) > 1 {
+			target := max(doc, 0)
+			if doc < 0 && len(docs) > 1 {
 				return nil, fmt.Errorf("container %s: %s is in no document of this %d-document file, and which one should get it is ambiguous: %w", c.Container, p, len(docs), yamledit.ErrUnsupported)
 			}
-			if src, err = yamledit.InsertResources(src, 0, p, c.Proposed); err != nil {
+			if src, err = yamledit.InsertResources(src, target, p, c.Proposed); err != nil {
 				return nil, fmt.Errorf("container %s at %s: %w", c.Container, p, err)
 			}
 		case err != nil:

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"runtime/debug"
+	"sync"
 
 	"github.com/trikorai/trikor/internal/cli"
 	"github.com/trikorai/trikor/internal/collector/kube"
@@ -49,13 +50,15 @@ func main() {
 			NewLocator: newLocator,
 			NewOpener:  newOpener,
 			NewExplain: newExplain,
-			Patchers:   []prflow.Patcher{manifest.Patcher{}, helm.Patcher{}, kustomize.Patcher{}},
-			Validator:  validate.Validator{HelmRender: helmRender},
+			Patchers:   []prflow.Patcher{manifest.Patcher{}, helm.Patcher{}, helm.InlinePatcher{}, kustomize.Patcher{}},
+			Validator:  validate.Validator{HelmRender: helmRender, ChartPull: charts.pull},
 		},
 	}
 	info := cli.WithModuleInfo(cli.BuildInfo{Version: version, Commit: commit, Date: date}, debug.ReadBuildInfo)
 	root := cli.NewRootCommand(info, deps, os.Stdout)
-	if err := root.Execute(); err != nil {
+	err := root.Execute()
+	charts.cleanup() // before os.Exit, which skips deferred calls
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		if e, ok := errors.AsType[*cli.ExitError](err); ok {
 			os.Exit(e.Code)
@@ -103,7 +106,8 @@ func cloneRepo(ctx context.Context, src, token string) (cli.PRRepo, error) {
 }
 
 // newLocator chains ArgoCD → Flux → Helm labels → repo search (docs/architecture.md §9).
-func newLocator(_ context.Context, repoDir, repoURL, kubeconfig, kubeContext string, allowed []string) (prflow.Locator, error) {
+// pullCharts (config helm.pullRemoteCharts) lets the ArgoCD locator download remote charts.
+func newLocator(_ context.Context, repoDir, repoURL, kubeconfig, kubeContext string, allowed []string, pullCharts bool) (prflow.Locator, error) {
 	if len(allowed) == 0 {
 		allowed = kube.DefaultAllowedContexts
 	}
@@ -114,8 +118,16 @@ func newLocator(_ context.Context, repoDir, repoURL, kubeconfig, kubeContext str
 		if err != nil {
 			return nil, err
 		}
+		argo := &argocd.Locator{Client: dyn, RepoDir: repoDir, RepoURL: repoURL, Helm: helm}
+		if pullCharts {
+			p, err := charts.puller()
+			if err != nil {
+				return nil, err
+			}
+			argo.Pull = p // only set when enabled: a nil interface means "off"
+		}
 		chain = append(chain,
-			&argocd.Locator{Client: dyn, RepoDir: repoDir, RepoURL: repoURL, Helm: helm},
+			argo,
 			&flux.Locator{Client: dyn, RepoDir: repoDir, RepoURL: repoURL, Helm: helm},
 		)
 	}
@@ -201,7 +213,51 @@ func gitChanges(ctx context.Context, dir, ref string, paths []string) (cli.GitCh
 	return cli.GitChanges{MergeBase: c.MergeBase, Paths: c.Paths, Base: c.Base}, nil
 }
 
-// helmRender renders a chart for validation with the same guarded `helm template` as probing.
-func helmRender(ctx context.Context, release, chartDir string, valueFiles []string) ([]byte, error) {
-	return helmprobe.ExecRenderer{}.Render(ctx, release, chartDir, valueFiles, nil)
+// helmRender renders a chart for validation with the same guarded `helm template` as probing,
+// in the release namespace.
+func helmRender(ctx context.Context, release, namespace, chartDir string, valueFiles []string) ([]byte, error) {
+	return helmprobe.ExecRenderer{}.RenderIn(ctx, release, namespace, chartDir, valueFiles, nil)
+}
+
+// charts is the process's remote-chart cache. It exists only once a command enables
+// helm.pullRemoteCharts, is shared by the locator and the validator (one pull per chart
+// version), and its temp directory is removed when main returns.
+var charts chartCache
+
+type chartCache struct {
+	mu sync.Mutex
+	p  *helmprobe.ExecPuller
+}
+
+func (c *chartCache) puller() (*helmprobe.ExecPuller, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.p == nil {
+		dir, err := os.MkdirTemp("", "trikor-charts-*")
+		if err != nil {
+			return nil, fmt.Errorf("chart cache: %w", err)
+		}
+		c.p = &helmprobe.ExecPuller{CacheDir: dir}
+	}
+	return c.p, nil
+}
+
+// pull is the validator's ChartPull. It never enables pulling by itself.
+func (c *chartCache) pull(ctx context.Context, repoURL, name, version string) (string, error) {
+	c.mu.Lock()
+	p := c.p
+	c.mu.Unlock()
+	if p == nil {
+		return "", errors.New("remote charts are not enabled (helm.pullRemoteCharts is off)")
+	}
+	return p.Pull(ctx, repoURL, name, version)
+}
+
+func (c *chartCache) cleanup() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.p != nil {
+		_ = os.RemoveAll(c.p.CacheDir)
+		c.p = nil
+	}
 }

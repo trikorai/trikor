@@ -91,7 +91,8 @@ pricing ─────────────┘   (deterministic)  (ArgoCD/Fl
 - **The AI never decides numbers.** The optional LLM explainer only writes the PR description from
   values the algorithm computed, using your own API key.
 - **No telemetry.** trikor only talks to your Kubernetes API, your Prometheus, your Git host (for
-  PRs) and, if you enable the explainer, your LLM provider.
+  PRs) and, if you enable them, your LLM provider (explainer) and the Helm chart repositories your
+  ArgoCD Applications name (`helm.pullRemoteCharts`, off by default).
 
 ## Install
 
@@ -337,8 +338,9 @@ it never computes them.
 |---|---|
 | Raw manifests | Supported. Tested end to end on the lab cluster (dry run) and on a corpus of public GitOps repos |
 | Kustomize (bases and overlays) | Supported. Golden-file tests and the public-repo corpus |
-| Helm values (verified by a full before/after render) | Supported, including keys no values file sets yet (added to the highest-precedence file); multi-source `$values` not yet |
-| ArgoCD Applications | Supported. Tested against a live ArgoCD 3.6 (located via the Application, before any sync) and the corpus; remote Helm-repo charts not yet |
+| Helm values (verified by a full before/after render) | Supported, including keys no values file sets yet (added to the highest-precedence file) |
+| ArgoCD Applications | Supported. Tested against a live ArgoCD 3.6 (located via the Application, before any sync) and the corpus |
+| ArgoCD remote charts (`spec.source.chart` from an `https://` or `oci://` repo) | Supported with `helm.pullRemoteCharts: true`: inline `helm.valuesObject` / `helm.values: \|` in the committed Application, or multi-source `$values` files from this repo. Exact chart versions only; public repositories only |
 | Flux Kustomization / HelmRelease (chart in Git, or inline `spec.values` per container) | Supported. Kustomization tested against a live Flux 2.10; HelmRelease unit- and corpus-tested |
 | ArgoCD ApplicationSets, Helmfile, umbrella charts | Later |
 
@@ -385,7 +387,30 @@ git:
   repo: github.com/acme/gitops
 costAllocation:
   labels: [team]          # group costs by team (or any label keys, max 10)
+helm:
+  pullRemoteCharts: false # true: download ArgoCD remote charts to find and validate the key
 ```
+
+### ArgoCD Applications with remote charts
+
+An Application that installs a chart from a Helm or OCI repository (`spec.source.chart`) keeps its
+values either inline in the Application manifest or in this repo's files through a multi-source
+`$values` ref. To find which values key sets a container's resources, and to check the change with
+a full render, trikor needs the chart itself. It downloads it only when you allow it:
+
+```yaml
+helm:
+  pullRemoteCharts: true
+```
+
+- trikor runs `helm pull` for the exact `targetRevision` (ranges, `*` and `latest` are refused) from
+  an `https://` or `oci://` repository, into a temp directory removed when the command ends.
+- It sends no credentials, so private chart repositories fail with a clear message.
+- The PR edits the committed Application (inline values) or your values file (`$values`). It
+  never touches the chart. The PR body names the chart and version it rendered.
+- Refused rather than guessed: an Application that isn't committed in this repo (created in the UI
+  or by an ApplicationSet), one committed twice, `helm.parameters` that override the resources key,
+  `values` and `valuesObject` both set, and value files that live inside the remote chart.
 
 ### Cost per team
 

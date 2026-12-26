@@ -86,6 +86,24 @@ func TestLoad(t *testing.T) {
 		{name: "costAllocation duplicate key", yaml: "costAllocation:\n  labels: [team, team]\n", wantErr: "duplicate"},
 		{name: "costAllocation keys colliding as metric labels", yaml: "costAllocation:\n  labels: [app.tier, app_tier]\n", wantErr: "same metric label"},
 		{name: "costAllocation too many keys", yaml: "costAllocation:\n  labels: [a, b, c, d, e, f, g, h, i, j, k]\n", wantErr: "at most 10"},
+		{
+			name: "helm.pullRemoteCharts is off by default (no outbound network)",
+			yaml: "",
+			check: func(t *testing.T, c Config) {
+				if c.Helm.PullRemoteCharts {
+					t.Error("pullRemoteCharts must default to false")
+				}
+			},
+		},
+		{
+			name: "helm.pullRemoteCharts opt-in",
+			yaml: "helm:\n  pullRemoteCharts: true\n",
+			check: func(t *testing.T, c Config) {
+				if !c.Helm.PullRemoteCharts {
+					t.Error("pullRemoteCharts not set")
+				}
+			},
+		},
 		{name: "empty allowedContexts rejected", yaml: "kube:\n  allowedContexts: []\n", wantErr: "allowedContexts"},
 		{name: "unknown key rejected", yaml: "policy:\n  cpuHedroom: 0.1\n", wantErr: "cpuHedroom"},
 		{name: "bad window", yaml: "window: two weeks\n", wantErr: "invalid duration"},

@@ -27,8 +27,9 @@ type PRRepo interface {
 
 // PRDeps are the concretes the pr command needs (wired in main.go).
 type PRDeps struct {
-	CloneRepo  func(ctx context.Context, src, token string) (PRRepo, error)
-	NewLocator func(ctx context.Context, repoDir, repoURL, kubeconfig, kubeContext string, allowed []string) (prflow.Locator, error)
+	CloneRepo func(ctx context.Context, src, token string) (PRRepo, error)
+	// NewLocator builds the locator chain; pullCharts is config helm.pullRemoteCharts.
+	NewLocator func(ctx context.Context, repoDir, repoURL, kubeconfig, kubeContext string, allowed []string, pullCharts bool) (prflow.Locator, error)
 	NewOpener  func(provider, remoteURL, token string) (prflow.OpenPR, error) // provider = config git.provider
 	NewExplain func(model string, redact bool) (prflow.Explainer, error)      // nil factory = explain disabled
 	Patchers   []prflow.Patcher
@@ -185,7 +186,7 @@ func executePR(ctx context.Context, pd PRDeps, d *clusterData, recs []domain.Rec
 	if repoURL == "" && isURL(p.repo) {
 		repoURL = p.repo
 	}
-	loc, err := pd.NewLocator(ctx, repo.Dir(), repoURL, p.kubeconfig, p.kubeContext, d.cfg.Kube.AllowedContexts)
+	loc, err := pd.NewLocator(ctx, repo.Dir(), repoURL, p.kubeconfig, p.kubeContext, d.cfg.Kube.AllowedContexts, d.cfg.Helm.PullRemoteCharts)
 	if err != nil {
 		return nil, nil, err
 	}
