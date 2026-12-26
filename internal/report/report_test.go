@@ -3,6 +3,7 @@ package report
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -221,5 +222,58 @@ func TestWriteErrors(t *testing.T) {
 				t.Error("want write error")
 			}
 		})
+	}
+}
+
+// Grouping by an allocation label: every saving and idle dollar lands in exactly one group
+// (unlabelled ones in "(unallocated)"), so group totals add up to the report totals.
+func TestSummarizeByGroup(t *testing.T) {
+	d := Data{
+		GroupBy: "team",
+		Recommendations: []domain.Recommendation{
+			{Workload: ref("shop", "api"), MonthlySavings: 10, Allocation: map[string]string{"team": "payments"}},
+			{Workload: ref("shop", "web"), MonthlySavings: 4, Allocation: map[string]string{"team": "web"}},
+			{Workload: ref("ops", "job"), MonthlySavings: 1},
+		},
+		Idle: []IdleRow{
+			{Workload: ref("shop", "api"), MonthlyCost: 3, CPUCost: 2, MemCost: 1, Allocation: map[string]string{"team": "payments"}},
+			{Workload: ref("ops", "job"), MonthlyCost: 5, CPUCost: 5, Allocation: map[string]string{"team": ""}},
+		},
+	}
+	s := Summarize(d)
+	want := []GroupTotal{
+		{Group: "payments", Workloads: 1, Saving: 10, IdleCost: 3, IdleCPU: 2, IdleMemory: 1},
+		{Group: "web", Workloads: 1, Saving: 4},
+		{Group: Unallocated, Workloads: 1, Saving: 1, IdleCost: 5, IdleCPU: 5},
+	}
+	if !slices.Equal(s.ByGroup, want) {
+		t.Errorf("ByGroup = %+v\nwant      %+v", s.ByGroup, want)
+	}
+	var saving, idle float64
+	for _, g := range s.ByGroup {
+		saving, idle = saving+g.Saving, idle+g.IdleCost
+	}
+	if saving != s.TotalSaving || idle != s.TotalIdle {
+		t.Errorf("groups sum to %.2f/%.2f, totals %.2f/%.2f", saving, idle, s.TotalSaving, s.TotalIdle)
+	}
+	if Summarize(Data{Recommendations: d.Recommendations}).ByGroup != nil {
+		t.Error("no GroupBy: no ByGroup")
+	}
+
+	var md bytes.Buffer
+	if err := Markdown(&md, d); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"## By team", "| payments | 1 | 10.00 | 3.00 |", "| (unallocated) |"} {
+		if !strings.Contains(md.String(), want) {
+			t.Errorf("markdown missing %q:\n%s", want, md.String())
+		}
+	}
+	var html bytes.Buffer
+	if err := HTML(&html, d); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(html.String(), "<h2>By team</h2>") {
+		t.Errorf("html missing By team section")
 	}
 }

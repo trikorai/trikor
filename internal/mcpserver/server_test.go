@@ -538,3 +538,47 @@ func TestVerifyPRTool(t *testing.T) {
 		t.Errorf("invalid calls reached the verifier: %d", vf.call)
 	}
 }
+
+func TestSavingsSummaryGroupBy(t *testing.T) {
+	f := newFixture(false)
+	f.srv.AllocationLabels = []string{"team"}
+	f.rc.shown[0].Allocation = map[string]string{"team": "payments"} // shop/checkout 40
+	f.rc.shown[2].Allocation = map[string]string{"team": "payments"} // shop/web 10
+	text, isErr := toolText(t, f.call(t, toolReq(1, "savings_summary", `{"group_by":"team"}`))[0])
+	if isErr {
+		t.Fatal(text)
+	}
+	var got struct {
+		GroupBy string `json:"group_by"`
+		By      []struct {
+			Group     string
+			Workloads int
+			Savings   float64 `json:"monthly_savings"`
+		} `json:"by_group"`
+	}
+	if err := json.Unmarshal([]byte(text), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.GroupBy != "team" || len(got.By) != 2 || got.By[0].Group != "payments" || got.By[0].Workloads != 2 || got.By[0].Savings != 50 ||
+		got.By[1].Group != "(unallocated)" || got.By[1].Savings != 7.25 {
+		t.Errorf("by_group = %+v", got)
+	}
+
+	// Only configured keys: anything else is invalid params, and the schema advertises the enum.
+	resp := f.call(t, toolReq(2, "savings_summary", `{"group_by":"owner"}`))[0]
+	if e, ok := resp["error"].(map[string]any); !ok || e["code"] != float64(-32602) {
+		t.Errorf("unconfigured group_by must be invalid params: %v", resp)
+	}
+	list := f.call(t, `{"jsonrpc":"2.0","id":3,"method":"tools/list"}`)[0]
+	if b, _ := json.Marshal(list); !strings.Contains(string(b), `"group_by":{"description"`) || !strings.Contains(string(b), `"enum":["team"]`) {
+		t.Errorf("tools/list must advertise group_by with the configured keys: %s", b)
+	}
+	// Without configured labels the argument is not offered and is refused.
+	g := newFixture(false)
+	if b, _ := json.Marshal(g.call(t, `{"jsonrpc":"2.0","id":4,"method":"tools/list"}`)[0]); strings.Contains(string(b), "group_by") {
+		t.Errorf("group_by must not be offered without costAllocation.labels")
+	}
+	if e, ok := g.call(t, toolReq(5, "savings_summary", `{"group_by":"team"}`))[0]["error"].(map[string]any); !ok || e["code"] != float64(-32602) {
+		t.Errorf("group_by without configured labels must be invalid params")
+	}
+}

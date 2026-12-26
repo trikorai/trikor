@@ -139,8 +139,7 @@ func (s *Server) tools() []tool {
 				"namespace": map[string]any{"type": "string"},
 				"name":      map[string]any{"type": "string"},
 			})},
-		{"savings_summary", "Total monthly savings and workload counts, overall and per namespace.",
-			obj(nil, map[string]any{"namespaces": nsProp, "min_confidence": confProp, "min_saving": savProp})},
+		{"savings_summary", s.summaryDesc(), obj(nil, s.summaryProps())},
 		{"check_manifests", "Read-only CI guardrail (trikor check) on plain Kubernetes manifests in the server's check directory; no cluster. Returns the trikor.check/v1 document: requested-resource cost change at static prices (an estimate, not billing), findings (missing requests/limits, cost increase, budgets) with file:line, and result pass|fail. Report its numbers as given; do not compute new ones.",
 			obj(nil, map[string]any{
 				"paths":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Files or directories relative to the check directory (default: all of it)"},
@@ -401,10 +400,73 @@ func explain(r domain.Recommendation) map[string]any {
 	return out
 }
 
+// summaryDesc and summaryProps offer group_by only when cost-allocation labels are configured.
+func (s *Server) summaryDesc() string {
+	d := "Total monthly savings and workload counts, overall and per namespace."
+	if len(s.AllocationLabels) > 0 {
+		d += " With group_by, also per cost-allocation label value (e.g. per team); workloads without the label are grouped as (unallocated)."
+	}
+	return d
+}
+
+func (s *Server) summaryProps() map[string]any {
+	props := map[string]any{"namespaces": nsProp, "min_confidence": confProp, "min_saving": savProp}
+	if len(s.AllocationLabels) > 0 {
+		props["group_by"] = map[string]any{"type": "string", "enum": s.AllocationLabels,
+			"description": "Also total by this cost-allocation label (configured costAllocation.labels only)"}
+	}
+	return props
+}
+
+type summaryArgs struct {
+	filterArgs
+	GroupBy string `json:"group_by"`
+}
+
+// Unallocated is the group of workloads without a value for the group_by label.
+const Unallocated = "(unallocated)"
+
+type groupTotal struct {
+	Group     string  `json:"group"`
+	Workloads int     `json:"workloads"`
+	Savings   float64 `json:"monthly_savings"`
+}
+
+// groupSavings totals recs per value of key (missing → Unallocated, sorted last).
+func groupSavings(recs []domain.Recommendation, key string) []groupTotal {
+	by := map[string]*groupTotal{}
+	for _, r := range recs {
+		g := cmp.Or(r.Allocation[key], Unallocated)
+		if by[g] == nil {
+			by[g] = &groupTotal{Group: g}
+		}
+		by[g].Workloads++
+		by[g].Savings += r.MonthlySavings
+	}
+	out := make([]groupTotal, 0, len(by))
+	for _, g := range by {
+		out = append(out, *g)
+	}
+	slices.SortFunc(out, func(a, b groupTotal) int {
+		au, bu := a.Group == Unallocated, b.Group == Unallocated
+		if au != bu {
+			if au {
+				return 1
+			}
+			return -1
+		}
+		return cmp.Or(cmp.Compare(b.Savings, a.Savings), cmp.Compare(a.Group, b.Group))
+	})
+	return out
+}
+
 func (s *Server) savingsSummary(ctx context.Context, raw json.RawMessage) (any, error) {
-	var a filterArgs
+	var a summaryArgs
 	if err := decode(raw, &a); err != nil {
 		return nil, err
+	}
+	if a.GroupBy != "" && !slices.Contains(s.AllocationLabels, a.GroupBy) {
+		return nil, badArgsError{fmt.Sprintf("group_by must be one of the configured costAllocation.labels %v, got %q", s.AllocationLabels, a.GroupBy)}
 	}
 	f, err := a.filter("")
 	if err != nil {
@@ -436,12 +498,17 @@ func (s *Server) savingsSummary(ctx context.Context, raw json.RawMessage) (any, 
 	slices.SortFunc(list, func(a, b nsTotal) int {
 		return cmp.Or(cmp.Compare(b.Savings, a.Savings), cmp.Compare(a.Namespace, b.Namespace))
 	})
-	return map[string]any{
+	out := map[string]any{
 		"total_monthly_savings": sumSavings(shown),
 		"workloads":             len(shown),
 		"skipped":               len(skipped),
 		"by_namespace":          list,
-	}, nil
+	}
+	if a.GroupBy != "" {
+		out["group_by"] = a.GroupBy
+		out["by_group"] = groupSavings(shown, a.GroupBy)
+	}
+	return out, nil
 }
 
 func (s *Server) createPR(ctx context.Context, raw json.RawMessage) (any, error) {

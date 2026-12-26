@@ -30,6 +30,7 @@ func sample() []domain.Recommendation {
 				Reasons: []string{"cpu: p95 200m, +15% headroom → 230m (was 1000m)"},
 			}},
 			MonthlySavings:        40.5,
+			Allocation:            map[string]string{"team": "payments"},
 			Confidence:            domain.Medium,
 			ConfidenceReasons:     []string{`data coverage 90% (< 95%) for container "api"`},
 			CPURequestChangeMilli: -1500,

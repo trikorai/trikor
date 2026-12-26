@@ -49,7 +49,12 @@ type Snapshot struct {
 	ScansFailed  int
 	Containers   []Container
 	Workloads    []Workload
+	// AllocationLabels are the configured costAllocation.labels; none = no allocation series.
+	AllocationLabels []string
 }
+
+// Unallocated is allocation_group's value for workloads without the first allocation label.
+const Unallocated = "(unallocated)"
 
 type sample struct {
 	labels [][2]string
@@ -143,7 +148,27 @@ func families(s Snapshot) []family {
 				{labels: [][2]string{cl, {"state", "skipped"}}, value: float64(nSkip)},
 			}},
 	}
-	return append(append(scan, totals...), req, lim, rreq, rlim, use, cov, idle, sav, skip)
+	return append(append(scan, totals...), req, lim, rreq, rlim, use, cov, idle, sav, skip, allocation(s, cl))
+}
+
+// allocation is the kube-state-metrics-style info series: join it on (cluster, namespace, kind,
+// workload) to group any trikor metric by team, e.g.
+// sum by (allocation_group) (trikor_workload_monthly_savings_dollars * on(cluster,namespace,kind,workload) group_left(allocation_group) trikor_workload_allocation)
+func allocation(s Snapshot, cl [2]string) family {
+	f := family{name: "trikor_workload_allocation", help: "Cost-allocation labels per workload (value always 1); allocation_group is the first configured label's value.", typ: "gauge"}
+	if len(s.AllocationLabels) == 0 {
+		return f
+	}
+	for _, w := range s.Workloads {
+		labels := with(workloadLabels(cl, w.Rec.Workload), "allocation_group", cmp.Or(w.Rec.Allocation[s.AllocationLabels[0]], Unallocated))
+		for _, k := range s.AllocationLabels {
+			if v := w.Rec.Allocation[k]; v != "" {
+				labels = append(labels, [2]string{LabelName(k), v})
+			}
+		}
+		f.samples = append(f.samples, sample{labels: labels, value: 1})
+	}
+	return f
 }
 
 func workloadLabels(cl [2]string, w domain.WorkloadRef) [][2]string {
@@ -220,4 +245,21 @@ func b2f(b bool) float64 {
 		return 1
 	}
 	return 0
+}
+
+// LabelName turns a Kubernetes label key into a valid Prometheus label name, the way
+// kube-state-metrics does: prefix "label_", and every character outside [a-zA-Z0-9_] becomes
+// "_" (app.kubernetes.io/part-of → label_app_kubernetes_io_part_of). The prefix keeps it from
+// clashing with trikor's own labels (namespace, workload, …).
+func LabelName(key string) string {
+	var b strings.Builder
+	b.WriteString("label_")
+	for _, r := range key {
+		if r == '_' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	return b.String()
 }

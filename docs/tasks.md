@@ -82,7 +82,7 @@ The living checklist. Agents should update it when they finish a task. § number
 - [x] Tools: `scan_cluster`, `list_recommendations`, `explain_workload` (deterministic reasons, no LLM), `savings_summary`, `create_rightsizing_pr` (a tool error unless `AllowPR`).
 - [x] `trikor mcp [--context] [--kubeconfig] [-n] [--prometheus] [--window] [--allow-pr --repo ...]`. Adapter in `cli/mcp.go` reuses `gatherCtx` / `recommendAll` / `executePR` (extracted from `runPR`).
 - [x] Real MCP client: a headless Claude Code session (`claude -p --mcp-config`, trikor as the only server, only trikor tools allowed) called `savings_summary` and `list_recommendations` against the lab and reported the same numbers as the CLI; `create_rightsizing_pr` was refused without `--allow-pr`. `make e2e` also drives all 7 tools over stdio. Cursor not tried.
-- [ ] `savings_summary` groups by namespace only. The by-team label from §12 needs the workload labels on `domain.Recommendation` (domain change, **ask first**).
+- [x] Cost per team/label (v0.2): `domain.Recommendation.Allocation` (approved), `costAllocation.labels` + `namespaceFallback`; `report`/`scan --group-by`, MCP `savings_summary` `group_by` (configured keys only), `json-v1` `allocation`, `trikor_workload_allocation` (sanitized label names + `allocation_group`), Grafana "By team" row.
 
 ## Week 9: report + GPU idle (§16, §17)
 

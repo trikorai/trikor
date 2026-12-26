@@ -188,7 +188,9 @@ func recommendAll(d *clusterData, s policySet) []domain.Recommendation {
 	out := make([]domain.Recommendation, 0, len(d.workloads))
 	for _, w := range d.workloads {
 		cpu, mem := d.ratesFor(w.Ref)
-		out = append(out, recommender.Recommend(w, usage[w.Ref], s.forWorkload(w), recommender.Rates{CPUCoreHour: cpu, MemGiBHour: mem}))
+		rec := recommender.Recommend(w, usage[w.Ref], s.forWorkload(w), recommender.Rates{CPUCoreHour: cpu, MemGiBHour: mem})
+		rec.Allocation = d.allocation(w) // grouping only: never changes a number
+		out = append(out, rec)
 	}
 	return out
 }

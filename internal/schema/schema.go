@@ -9,6 +9,7 @@ package schema
 import (
 	"encoding/json"
 	"io"
+	"maps"
 	"time"
 
 	"github.com/trikorai/trikor/internal/domain"
@@ -98,6 +99,9 @@ type Recommendation struct {
 	CPURequestChangeMillicores int64       `json:"cpu_request_change_millicores"`
 	MemoryRequestChangeBytes   int64       `json:"memory_request_change_bytes"`
 	Containers                 []Container `json:"containers"`
+	// Allocation: cost-allocation labels (costAllocation.labels), e.g. {"team": "payments"};
+	// {} when none are configured or found. Additive to v1.
+	Allocation map[string]string `json:"allocation"`
 }
 
 // Workload identifies the workload.
@@ -197,7 +201,9 @@ func recommendation(r domain.Recommendation) Recommendation {
 		CPURequestChangeMillicores: r.CPURequestChangeMilli,
 		MemoryRequestChangeBytes:   r.MemRequestChangeBytes,
 		Containers:                 make([]Container, 0, len(r.Containers)),
+		Allocation:                 map[string]string{},
 	}
+	maps.Copy(out.Allocation, r.Allocation)
 	if r.Skipped && len(out.Rejections) == 0 && r.SkipReason != "" {
 		out.Rejections = []string{string(r.SkipReason)}
 	}

@@ -51,6 +51,9 @@ type Server struct {
 	// AllowPR enables create_rightsizing_pr. When false the tool is still listed
 	// (so clients can discover it) but every call returns a tool error.
 	AllowPR bool
+	// AllocationLabels are the configured costAllocation.labels: savings_summary may group by
+	// these keys only (none configured: the group_by argument is not offered).
+	AllocationLabels []string
 }
 
 type request struct {

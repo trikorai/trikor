@@ -25,6 +25,7 @@ var reportFormats = map[string]func(io.Writer, report.Data) error{
 
 type reportFlags struct {
 	recommendFlags
+	groupBy string
 }
 
 func newReportCommand(deps Deps) *cobra.Command {
@@ -44,6 +45,7 @@ func newReportCommand(deps Deps) *cobra.Command {
 	f.StringVar(&fl.confidence, "confidence", "low", "minimum confidence to show: high|medium|low")
 	f.Float64Var(&fl.minSaving, "min-saving", -1, "minimum monthly saving in USD; -1 uses policy.minMonthlySaving")
 	f.BoolVar(&fl.showSkipped, "show-skipped", true, "list skipped workloads with the reason")
+	f.StringVar(&fl.groupBy, "group-by", "", "also total by this costAllocation label, e.g. team (default: the first costAllocation.labels key)")
 	return cmd
 }
 
@@ -64,9 +66,14 @@ func runReport(cmd *cobra.Command, deps Deps, fl *reportFlags) error {
 		return fmt.Errorf("report needs usage data: pass --prometheus or set prometheus.url in config")
 	}
 
+	groupBy, err := groupByKey(d.cfg.CostAllocation, fl.groupBy)
+	if err != nil {
+		return err
+	}
 	policies := policiesFromConfig(d.cfg.Policy).withMinSaving(fl.minSaving)
 	shown, skipped := selectRecs(recommendAll(d, policies), minConf, fl.showSkipped)
 	return render(cmd.OutOrStdout(), report.Data{
+		GroupBy:         groupBy,
 		GeneratedAt:     reportNow(),
 		Window:          config.Duration(d.window).String(),
 		Cluster:         fl.kubeContext,
@@ -87,6 +94,7 @@ func idleRows(d *clusterData) []report.IdleRow {
 			out = append(out, report.IdleRow{
 				Workload: r.workload.Ref, Container: r.container.Name,
 				MonthlyCost: parts.Total(), CPUCost: parts.CPU, MemCost: parts.Memory,
+				Allocation: d.allocation(r.workload),
 			})
 		}
 	}

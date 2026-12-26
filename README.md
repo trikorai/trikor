@@ -276,6 +276,7 @@ successful scan). A failed scan keeps serving the last good result and sets
 | `trikor_workloads` | `state` (`recommended`, `skipped`) | Counts |
 | `trikor_last_scan_success`, `trikor_last_scan_timestamp_seconds`, `trikor_last_scan_duration_seconds`, `trikor_scans_total` | `result` | Scanner health |
 | `trikor_info` | `version`, `window` | Build and settings |
+| `trikor_workload_allocation` | `namespace`, `kind`, `workload`, `allocation_group`, `label_<key>` | Cost-allocation labels per workload (with `costAllocation.labels`); join on it to group any metric by team |
 
 Every number comes from the same recommender as `trikor recommend`, and label values never carry
 free text, so cardinality stays at a few series per container. The dashboard
@@ -360,7 +361,26 @@ policy:
 git:
   provider: github
   repo: github.com/acme/gitops
+costAllocation:
+  labels: [team]          # group costs by team (or any label keys, max 10)
 ```
+
+### Cost per team
+
+With `costAllocation.labels`, every recommendation carries those labels, taken from the workload,
+else from its namespace (`namespaceFallback`, on by default). Workloads without a value are grouped
+as `(unallocated)`, so group totals always add up to the cluster total. Grouping never changes a
+number; it only sums the recommender's results differently.
+
+```bash
+trikor report --context my-cluster --group-by team -o md   # "By team" table (default: first key)
+trikor scan   --context my-cluster --group-by team         # idle cost per team
+```
+
+The MCP tool `savings_summary` accepts `group_by` (only the configured keys), `-o json-v1` adds an
+`allocation` object per workload, and `trikor serve` exports `trikor_workload_allocation` with the
+keys as Prometheus labels (`app.kubernetes.io/part-of` → `label_app_kubernetes_io_part_of`) plus
+`allocation_group` (the first key's value), which the Grafana dashboard's "By team" row joins on.
 
 ## Contributing
 

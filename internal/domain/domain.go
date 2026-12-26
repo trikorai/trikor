@@ -155,6 +155,10 @@ type Recommendation struct {
 	// ReportOnly, when set, says why no PR is opened for this recommendation (CronJob/Job in
 	// v0.1, or a report-only policy profile such as gpu). It is still shown in reports.
 	ReportOnly string
+	// Allocation holds the cost-allocation labels (config costAllocation.labels) for this
+	// workload: the workload's own label, else its namespace's label, else absent. Only the
+	// configured keys are copied, so outputs stay small and label cardinality stays bounded.
+	Allocation map[string]string
 }
 
 // SourceFormat is the kind of file that owns a workload's resources.

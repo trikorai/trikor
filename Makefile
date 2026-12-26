@@ -5,7 +5,7 @@ COMMIT   ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
 DATE     ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS  := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)
 
-.PHONY: build test lint fmt tidy vuln check e2e corpus chart image clean release-snapshot
+.PHONY: build test lint fmt tidy vuln check e2e corpus chart image dashboard clean release-snapshot
 
 build:
 	go build -ldflags "$(LDFLAGS)" -o $(BIN) $(PKG)
@@ -52,6 +52,10 @@ chart: build
 	    | sed -n '/\.trikor\.yaml: |/,$$ s/^    //p' > bin/chart-config.yaml && \
 	  $(BIN) config validate --config bin/chart-config.yaml || exit 1; \
 	done
+
+# Regenerate the Grafana dashboard from hack/gen-dashboard.py (edit the script, not the JSON).
+dashboard:
+	python3 -I hack/gen-dashboard.py charts/trikor/dashboards/trikor.json
 
 # Local image for the host platform (release CI builds linux/amd64 + linux/arm64 and pushes to GHCR).
 IMAGE ?= trikor:dev

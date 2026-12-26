@@ -96,7 +96,10 @@
             "cpu: p95 200m, +15% headroom → 230m (was 1000m)"
           ]
         }
-      ]
+      ],
+      "allocation": {
+        "team": "payments"
+      }
     },
     {
       "workload": {
@@ -117,7 +120,8 @@
       "estimated_monthly_saving_usd": 0,
       "cpu_request_change_millicores": 0,
       "memory_request_change_bytes": 0,
-      "containers": []
+      "containers": [],
+      "allocation": {}
     }
   ]
 }

@@ -1099,6 +1099,118 @@
           }
         ]
       }
+    },
+    {
+      "id": 18,
+      "type": "row",
+      "title": "By team (cost allocation)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 41
+      },
+      "panels": []
+    },
+    {
+      "id": 19,
+      "type": "table",
+      "title": "Savings and idle cost by allocation group",
+      "description": "Grouped by the first costAllocation.labels key (e.g. team): the workload's label, else its namespace's. Empty until costAllocation.labels is set in the trikor config.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 42
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (allocation_group) (trikor_workload_monthly_savings_dollars{cluster=~\"$cluster\",namespace=~\"$namespace\"} * on(cluster,namespace,kind,workload) group_left(allocation_group) trikor_workload_allocation{cluster=~\"$cluster\"})",
+          "refId": "A",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (allocation_group) (trikor_container_idle_cost_monthly_dollars{cluster=~\"$cluster\",namespace=~\"$namespace\"} * on(cluster,namespace,kind,workload) group_left(allocation_group) trikor_workload_allocation{cluster=~\"$cluster\"})",
+          "refId": "B",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {
+              "allocation_group": "Group",
+              "Value #A": "Saving $/month",
+              "Value #B": "Idle $/month"
+            }
+          }
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "sortBy": [
+          {
+            "displayName": "Saving $/month",
+            "desc": true
+          }
+        ]
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Saving $/month"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Idle $/month"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              }
+            ]
+          }
+        ]
+      }
     }
   ]
 }

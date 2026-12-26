@@ -11,8 +11,10 @@ import (
 	"strings"
 	"time"
 
+	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/kustomize/kyaml/yaml"
 
+	"github.com/trikorai/trikor/internal/metrics"
 	"github.com/trikorai/trikor/internal/quantity"
 )
 
@@ -29,6 +31,20 @@ type Config struct {
 	Git        Git        `yaml:"git"`
 	Explain    Explain    `yaml:"explain"`
 	Check      Check      `yaml:"check"`
+	// CostAllocation groups waste and savings by team (or any label) instead of only namespace.
+	CostAllocation CostAllocation `yaml:"costAllocation"`
+}
+
+// maxAllocationLabels bounds how many label keys are copied onto every recommendation and
+// exported as metric labels.
+const maxAllocationLabels = 10
+
+// CostAllocation names the label keys used to group costs, e.g. [team, app.kubernetes.io/part-of].
+// The first key is the default group for reports.
+type CostAllocation struct {
+	Labels []string `yaml:"labels"`
+	// NamespaceFallback uses the namespace's label when the workload has none (default true).
+	NamespaceFallback bool `yaml:"namespaceFallback"`
 }
 
 // Kube holds cluster-access safety settings.
@@ -183,9 +199,10 @@ func Default() Config {
 			MinMemory:         "32Mi",
 			RoundMemory:       "8Mi",
 		},
-		Kube:    Kube{AllowedContexts: []string{"kind-gitsize"}},
-		Git:     Git{Provider: "github", Batch: "per-file"},
-		Explain: Explain{Enabled: false, Redact: true},
+		Kube:           Kube{AllowedContexts: []string{"kind-gitsize"}},
+		CostAllocation: CostAllocation{NamespaceFallback: true},
+		Git:            Git{Provider: "github", Batch: "per-file"},
+		Explain:        Explain{Enabled: false, Redact: true},
 		Check: Check{
 			FailOn:         "error",
 			DaemonSetNodes: 1,
@@ -245,6 +262,7 @@ func (c Config) Validate() error {
 	}
 	check(ps.CronJob.ReportOnly == nil || *ps.CronJob.ReportOnly, "policy.profiles.cronjob.reportOnly: CronJobs and Jobs are always report-only in v0.1")
 	validateCheck(c.Check, check)
+	validateAllocation(c.CostAllocation, check)
 	check(oneOf(c.Git.Provider, "github", "gitlab"), "git.provider must be github|gitlab, got %q", c.Git.Provider)
 	check(oneOf(c.Git.Batch, "per-file", "per-workload", "per-namespace"), "git.batch must be per-file|per-workload|per-namespace, got %q", c.Git.Batch)
 	check(len(c.Kube.AllowedContexts) > 0, "kube.allowedContexts must list at least one context")
@@ -386,4 +404,29 @@ func (d Duration) String() string {
 		return fmt.Sprintf("%dd", td/(24*time.Hour))
 	}
 	return td.String()
+}
+
+// validateAllocation: real label keys, no duplicates, and no two keys that would become the same
+// Prometheus label name in trikor serve's trikor_workload_allocation series.
+func validateAllocation(a CostAllocation, check func(bool, string, ...any)) {
+	check(len(a.Labels) <= maxAllocationLabels, "costAllocation.labels: at most %d keys, got %d", maxAllocationLabels, len(a.Labels))
+	seen := map[string]string{} // metric label name → key
+	for _, k := range a.Labels {
+		if k == "" {
+			check(false, "costAllocation.labels must not contain an empty key")
+			continue
+		}
+		errs := validation.IsQualifiedName(k)
+		check(len(errs) == 0, "costAllocation.labels: %q is not a valid label key: %s", k, strings.Join(errs, "; "))
+		name := metrics.LabelName(k)
+		if prev, ok := seen[name]; ok {
+			if prev == k {
+				check(false, "costAllocation.labels: duplicate key %q", k)
+			} else {
+				check(false, "costAllocation.labels: %q and %q become the same metric label %s", prev, k, name)
+			}
+			continue
+		}
+		seen[name] = k
+	}
 }

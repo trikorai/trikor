@@ -16,6 +16,7 @@ import (
 	"github.com/trikorai/trikor/internal/config"
 	"github.com/trikorai/trikor/internal/domain"
 	"github.com/trikorai/trikor/internal/recommender"
+	"github.com/trikorai/trikor/internal/report"
 )
 
 // usageConcurrency bounds parallel Prometheus calls (one worker per slot).
@@ -26,6 +27,8 @@ type Inventory interface {
 	ListWorkloads(ctx context.Context, f kube.Filter) ([]domain.Workload, error)
 	ListNodes(ctx context.Context) ([]kube.Node, error)
 	NodesForWorkloads(ctx context.Context, ws []domain.Workload) (map[domain.WorkloadRef][]kube.Node, error)
+	// NamespaceLabels returns labels per namespace (cost-allocation fallback).
+	NamespaceLabels(ctx context.Context) (map[string]map[string]string, error)
 }
 
 // InventoryFactory builds an Inventory for an explicit kubeconfig + context + allowlist. Wired in main.go.
@@ -49,15 +52,17 @@ type scanFlags struct {
 
 func newScanCommand(deps Deps) *cobra.Command {
 	fl := &scanFlags{}
+	var groupBy string
 	cmd := &cobra.Command{
 		Use:   "scan",
 		Short: "Show workloads, usage, and idle cost (usage needs --prometheus)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runScan(cmd, deps, fl)
+			return runScan(cmd, deps, fl, groupBy)
 		},
 	}
 	addClusterFlags(cmd, fl)
+	cmd.Flags().StringVar(&groupBy, "group-by", "", "also total idle cost by this costAllocation label, e.g. team")
 	return cmd
 }
 
@@ -82,6 +87,8 @@ type clusterData struct {
 	unknownTypes     []string
 	// ratesByRef is per-workload blend from the nodes its pods run on (§7); missing → cluster blend.
 	ratesByRef map[domain.WorkloadRef]recommender.Rates
+	// nsLabels is read only when costAllocation uses the namespace fallback.
+	nsLabels map[string]map[string]string
 }
 
 // ratesFor returns per-workload rates when known, otherwise the cluster-wide blend.
@@ -131,6 +138,11 @@ func gatherCtx(ctx context.Context, deps Deps, fl *scanFlags, configPath string,
 	if d.workloads, err = inv.ListWorkloads(ctx, filter); err != nil {
 		return nil, fmt.Errorf("list workloads in %s: %w", fl.kubeContext, err)
 	}
+	if a := cfg.CostAllocation; len(a.Labels) > 0 && a.NamespaceFallback {
+		if d.nsLabels, err = inv.NamespaceLabels(ctx); err != nil {
+			return nil, fmt.Errorf("namespace labels in %s: %w", fl.kubeContext, err)
+		}
+	}
 	if promURL == "" {
 		return d, nil
 	}
@@ -161,10 +173,15 @@ func gatherCtx(ctx context.Context, deps Deps, fl *scanFlags, configPath string,
 	return d, nil
 }
 
-func runScan(cmd *cobra.Command, deps Deps, fl *scanFlags) error {
+func runScan(cmd *cobra.Command, deps Deps, fl *scanFlags, groupBy string) error {
 	d, err := gather(cmd, deps, fl)
 	if err != nil {
 		return err
+	}
+	if groupBy != "" {
+		if groupBy, err = groupByKey(d.cfg.CostAllocation, groupBy); err != nil {
+			return err
+		}
 	}
 	out := cmd.OutOrStdout()
 	if d.rows == nil {
@@ -175,7 +192,57 @@ func runScan(cmd *cobra.Command, deps Deps, fl *scanFlags) error {
 		rows[i].idle = d.idleCost(rows[i])
 	}
 	slices.SortStableFunc(rows, func(a, b usageRow) int { return cmp.Compare(b.idle, a.idle) })
-	return printUsage(out, rows, d.window, d.cpuRate, d.memRate, d.unknownTypes)
+	if err := printUsage(out, rows, d.window, d.cpuRate, d.memRate, d.unknownTypes); err != nil {
+		return err
+	}
+	if groupBy == "" {
+		return nil
+	}
+	return printIdleGroups(out, d, rows, groupBy)
+}
+
+// printIdleGroups totals the rows' idle cost per allocation group (unlabelled → Unallocated, last).
+func printIdleGroups(out io.Writer, d *clusterData, rows []usageRow, key string) error {
+	type group struct {
+		name       string
+		idle       float64
+		containers int
+	}
+	by := map[string]*group{}
+	for _, r := range rows {
+		name := cmp.Or(d.allocation(r.workload)[key], report.Unallocated)
+		if by[name] == nil {
+			by[name] = &group{name: name}
+		}
+		by[name].idle += r.idle
+		by[name].containers++
+	}
+	groups := make([]group, 0, len(by))
+	for _, g := range by {
+		groups = append(groups, *g)
+	}
+	slices.SortFunc(groups, func(a, b group) int {
+		return cmp.Or(cmp.Compare(btoi(a.name == report.Unallocated), btoi(b.name == report.Unallocated)),
+			cmp.Compare(b.idle, a.idle), cmp.Compare(a.name, b.name))
+	})
+	var buf bytes.Buffer
+	_, _ = fmt.Fprintf(&buf, "\nIdle by %s:\n", key)
+	tw := tabwriter.NewWriter(&buf, 0, 0, 2, ' ', 0)
+	for _, g := range groups {
+		_, _ = fmt.Fprintf(tw, "%s\t$%.2f/month (%d containers)\n", g.name, g.idle, g.containers)
+	}
+	_ = tw.Flush()
+	if _, err := out.Write(buf.Bytes()); err != nil {
+		return fmt.Errorf("write groups: %w", err)
+	}
+	return nil
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // idleCost is a row's idle cost at its workload's own node prices (§7). `scan` and the MCP

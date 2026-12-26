@@ -122,3 +122,47 @@ func TestRenderWriteError(t *testing.T) {
 		t.Fatal("want write error")
 	}
 }
+
+// Kubernetes label keys become valid, prefixed Prometheus label names (kube-state-metrics style).
+func TestLabelName(t *testing.T) {
+	tests := []struct{ in, want string }{
+		{"team", "label_team"},
+		{"app.kubernetes.io/part-of", "label_app_kubernetes_io_part_of"},
+		{"Team-Name_2", "label_Team_Name_2"},
+		{"example.com/ünïcode", "label_example_com__n_code"},
+	}
+	for _, tt := range tests {
+		if got := LabelName(tt.in); got != tt.want {
+			t.Errorf("LabelName(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
+
+// One info series per workload; Kubernetes keys sanitized; allocation_group = first key's value
+// (or "(unallocated)") so a dashboard can group without knowing the configured keys.
+func TestRenderAllocation(t *testing.T) {
+	s := sampleSnapshot()
+	s.AllocationLabels = []string{"team", "app.kubernetes.io/part-of"}
+	s.Workloads[0].Rec.Allocation = map[string]string{"team": "payments", "app.kubernetes.io/part-of": "shop"}
+	var buf bytes.Buffer
+	if err := Render(&buf, s); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		"# TYPE trikor_workload_allocation gauge",
+		`trikor_workload_allocation{allocation_group="payments",cluster="lab",kind="Deployment",label_app_kubernetes_io_part_of="shop",label_team="payments",namespace="shop",workload="frontend"} 1`,
+		`trikor_workload_allocation{allocation_group="(unallocated)",cluster="lab",kind="Deployment",namespace="shop",workload="cart"} 1`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	buf.Reset()
+	if err := Render(&buf, sampleSnapshot()); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(buf.String(), "trikor_workload_allocation") {
+		t.Error("no allocation series without configured labels")
+	}
+}

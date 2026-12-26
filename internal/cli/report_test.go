@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -99,5 +100,48 @@ func TestReportErrors(t *testing.T) {
 				t.Errorf("err = %v, want %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestReportGroupBy(t *testing.T) {
+	t.Chdir(t.TempDir())
+	metricsErr = nil
+	fixedClock(t)
+	cfg := filepath.Join(t.TempDir(), "trikor.yaml")
+	writeFile(t, cfg, "costAllocation:\n  labels: [team, cost-center]\n")
+	base := []string{"report", "--config", cfg, "--context", "kind-gitsize", "--prometheus", "http://prom:9090", "--window", "7d", "-o", "md"}
+	tests := []struct {
+		name    string
+		args    []string
+		want    []string
+		wantErr string
+	}{
+		// checkout: own label team=payments; frontend: namespace label team=web.
+		{"defaults to the first configured key", nil, []string{"## By team", "| payments | 1 |", "| web | 0 |"}, ""},
+		{"explicit key", []string{"--group-by", "cost-center"}, []string{"## By cost-center", "| (unallocated) |"}, ""},
+		{"key must be configured", []string{"--group-by", "owner"}, nil, "costAllocation.labels"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := run(t, append(append([]string{}, base...), tt.args...)...)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, w := range tt.want {
+				if !strings.Contains(out, w) {
+					t.Errorf("missing %q:\n%s", w, out)
+				}
+			}
+		})
+	}
+	// Without costAllocation config, --group-by is refused rather than silently ignored.
+	if _, err := run(t, "report", "--context", "kind-gitsize", "--prometheus", "http://prom:9090", "-o", "md", "--group-by", "team"); err == nil || !strings.Contains(err.Error(), "costAllocation.labels") {
+		t.Errorf("err = %v", err)
 	}
 }

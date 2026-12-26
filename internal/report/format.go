@@ -67,6 +67,14 @@ func Markdown(w io.Writer, d Data) error {
 		p("\n")
 	}
 
+	if len(s.ByGroup) > 0 {
+		p("## By %s\n\n| %s | Workloads | Saving $/mo | Idle $/mo | Idle CPU | Idle mem |\n|---|---|---|---|---|---|\n", mdCell(s.GroupBy), mdCell(s.GroupBy))
+		for _, t := range s.ByGroup {
+			p("| %s | %d | %.2f | %.2f | %.2f | %.2f |\n", mdCell(t.Group), t.Workloads, t.Saving, t.IdleCost, t.IdleCPU, t.IdleMemory)
+		}
+		p("\n")
+	}
+
 	p("## Recommendations\n\n")
 	if len(s.Recommendations) == 0 {
 		p("_No recommendations._\n\n")

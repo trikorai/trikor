@@ -63,6 +63,29 @@ func TestLoad(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "costAllocation defaults: no labels, namespace fallback on",
+			yaml: "",
+			check: func(t *testing.T, c Config) {
+				if len(c.CostAllocation.Labels) != 0 || !c.CostAllocation.NamespaceFallback {
+					t.Errorf("costAllocation = %+v", c.CostAllocation)
+				}
+			},
+		},
+		{
+			name: "costAllocation labels",
+			yaml: "costAllocation:\n  labels: [team, app.kubernetes.io/part-of]\n  namespaceFallback: false\n",
+			check: func(t *testing.T, c Config) {
+				if len(c.CostAllocation.Labels) != 2 || c.CostAllocation.Labels[1] != "app.kubernetes.io/part-of" || c.CostAllocation.NamespaceFallback {
+					t.Errorf("costAllocation = %+v", c.CostAllocation)
+				}
+			},
+		},
+		{name: "costAllocation empty key", yaml: "costAllocation:\n  labels: [\"\"]\n", wantErr: "costAllocation.labels"},
+		{name: "costAllocation invalid key", yaml: "costAllocation:\n  labels: [\"team name\"]\n", wantErr: "not a valid label key"},
+		{name: "costAllocation duplicate key", yaml: "costAllocation:\n  labels: [team, team]\n", wantErr: "duplicate"},
+		{name: "costAllocation keys colliding as metric labels", yaml: "costAllocation:\n  labels: [app.tier, app_tier]\n", wantErr: "same metric label"},
+		{name: "costAllocation too many keys", yaml: "costAllocation:\n  labels: [a, b, c, d, e, f, g, h, i, j, k]\n", wantErr: "at most 10"},
 		{name: "empty allowedContexts rejected", yaml: "kube:\n  allowedContexts: []\n", wantErr: "allowedContexts"},
 		{name: "unknown key rejected", yaml: "policy:\n  cpuHedroom: 0.1\n", wantErr: "cpuHedroom"},
 		{name: "bad window", yaml: "window: two weeks\n", wantErr: "invalid duration"},

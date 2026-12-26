@@ -29,7 +29,12 @@ code { background: #f6f8fa; padding: 0.1rem 0.3rem; border-radius: 4px; }
 {{range .ByNamespace}}<tr><td>{{.Namespace}}</td><td class="num">{{.Workloads}}</td><td class="num">{{printf "%.2f" .Saving}}</td><td class="num">{{printf "%.2f" .IdleCost}}</td><td class="num">{{printf "%.2f" .IdleCPU}}</td><td class="num">{{printf "%.2f" .IdleMemory}}</td></tr>
 {{end}}</table>
 {{end}}
-<h2>Recommendations</h2>
+{{if .ByGroup}}<h2>By {{.GroupBy}}</h2>
+<table>
+<tr><th>{{.GroupBy}}</th><th>Workloads</th><th>Saving $/mo</th><th>Idle $/mo</th><th>Idle CPU</th><th>Idle mem</th></tr>
+{{range .ByGroup}}<tr><td>{{.Group}}</td><td class="num">{{.Workloads}}</td><td class="num">{{printf "%.2f" .Saving}}</td><td class="num">{{printf "%.2f" .IdleCost}}</td><td class="num">{{printf "%.2f" .IdleCPU}}</td><td class="num">{{printf "%.2f" .IdleMemory}}</td></tr>
+{{end}}</table>
+{{end}}<h2>Recommendations</h2>
 {{if .Recommendations}}<table>
 <tr><th>Workload</th><th>Container</th><th>CPU req</th><th>CPU limit</th><th>Mem req</th><th>Mem limit</th><th>Confidence</th><th>Saving $/mo</th></tr>
 {{range $r := .Recommendations}}{{range $c := $r.Containers}}<tr><td>{{$r.Workload.Namespace}}/{{$r.Workload.Name}}</td><td>{{$c.Container}}</td><td>{{cpuChange $c.Current.CPURequestMilli $c.Proposed.CPURequestMilli}}</td><td>{{cpuChange $c.Current.CPULimitMilli $c.Proposed.CPULimitMilli}}</td><td>{{memChange $c.Current.MemRequestBytes $c.Proposed.MemRequestBytes}}</td><td>{{memChange $c.Current.MemLimitBytes $c.Proposed.MemLimitBytes}}</td><td class="{{$r.Confidence}}">{{$r.Confidence}}</td><td class="num">{{printf "%.2f" $r.MonthlySavings}}</td></tr>

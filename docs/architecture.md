@@ -792,6 +792,9 @@ git:
 explain:
   enabled: false
   redact: true
+costAllocation:               # group waste and savings by team (report/scan --group-by,
+  labels: [team]              #   MCP savings_summary group_by, trikor_workload_allocation)
+  namespaceFallback: true     # workload label first, else the namespace's; max 10 keys
 check:                       # trikor check (§8.2); no cluster needed
   failOn: error              # error | warn | none
   maxMonthlyIncrease: 50     # USD/month, net for the whole change; unset = no budget

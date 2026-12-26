@@ -164,6 +164,7 @@ func (s *server) scanOnce(ctx context.Context) error {
 	}
 	s.snap.Window = d.window
 	s.snap.Containers, s.snap.Workloads = snapshotRows(d)
+	s.snap.AllocationLabels = d.cfg.CostAllocation.Labels
 	s.snap.ScanTime = time.Now()
 	s.snap.ScanDuration = time.Since(start)
 	s.snap.Success = true

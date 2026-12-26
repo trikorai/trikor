@@ -76,6 +76,7 @@ func runMCP(cmd *cobra.Command, info BuildInfo, deps Deps, fl *mcpFlags) error {
 	srv := &mcpserver.Server{
 		Name: "trikor", Version: info.Version,
 		Scanner: b, Recommender: b, Checker: b, Verifier: b, AllowPR: fl.allowPR,
+		AllocationLabels: cfg.CostAllocation.Labels,
 	}
 	if fl.allowPR {
 		srv.PR = b

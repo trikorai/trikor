@@ -21,6 +21,7 @@ func (s stubInventory) ListWorkloads(_ context.Context, f kube.Filter) ([]domain
 	return []domain.Workload{
 		{
 			Ref:      domain.WorkloadRef{Namespace: "shop", Kind: domain.Deployment, Name: "checkout"},
+			Labels:   map[string]string{"team": "payments"},
 			Replicas: 3,
 			HPA:      domain.HPAInfo{Enabled: true, MinReplicas: 2, MaxReplicas: 10},
 			Containers: []domain.Container{{Name: "api", Current: domain.Resources{
@@ -37,6 +38,10 @@ func (s stubInventory) ListWorkloads(_ context.Context, f kube.Filter) ([]domain
 
 func (stubInventory) NodesForWorkloads(context.Context, []domain.Workload) (map[domain.WorkloadRef][]kube.Node, error) {
 	return map[domain.WorkloadRef][]kube.Node{}, nil
+}
+
+func (stubInventory) NamespaceLabels(context.Context) (map[string]map[string]string, error) {
+	return map[string]map[string]string{"shop": {"team": "web"}}, nil
 }
 
 func (stubInventory) ListNodes(context.Context) ([]kube.Node, error) {
