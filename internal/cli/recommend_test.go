@@ -127,7 +127,7 @@ func TestRecommendErrors(t *testing.T) {
 		wantErr string
 	}{
 		{"no prometheus", []string{"recommend", "--context", "kind-gitsize"}, "needs usage data"},
-		{"bad output", []string{"recommend", "--context", "kind-gitsize", "-o", "xml"}, "table|json|json-v1|md"},
+		{"bad output", []string{"recommend", "--context", "kind-gitsize", "-o", "xml"}, "table|explain|json|json-v1|md"},
 		{"bad confidence", []string{"recommend", "--context", "kind-gitsize", "--confidence", "very"}, "--confidence"},
 		{"prod context", []string{"recommend", "--context", "EKS-PROD", "--prometheus", "http://p"}, "not allowed"},
 	}

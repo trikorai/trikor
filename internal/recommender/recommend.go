@@ -289,9 +289,15 @@ func (o *containerOutcome) recommendCPU(u domain.UsageStats, p Policy) {
 		return
 	case "match-request":
 		prop.CPULimitMilli = prop.CPURequestMilli
+		if prop.CPULimitMilli != cur.CPULimitMilli {
+			o.addReason("cpu limit: set to the request (policy cpuLimits=match-request) → %s", fmtCPU(prop.CPULimitMilli))
+		}
 	default: // keep-ratio
 		ratio := float64(cur.CPULimitMilli) / float64(cur.CPURequestMilli)
 		prop.CPULimitMilli = roundUp(ceilMul(prop.CPURequestMilli, ratio), p.RoundCPUMilli)
+		if prop.CPULimitMilli != cur.CPULimitMilli {
+			o.addReason("cpu limit: keeps the %.1f× limit/request ratio → %s (was %s)", ratio, fmtCPU(prop.CPULimitMilli), fmtCPU(cur.CPULimitMilli))
+		}
 	}
 	if o.throttled && cur.CPULimitMilli > 0 {
 		raised := roundUp(ceilMul(max(cur.CPULimitMilli, u.CPUMaxMilli), throttleLimitFactor), p.RoundCPUMilli)
@@ -346,6 +352,9 @@ func (o *containerOutcome) recommendMemory(u domain.UsageStats, p Policy, w doma
 		}
 	default:
 		prop.MemLimitBytes = max(prop.MemRequestBytes, o.limitStep("memory limit", cur.MemLimitBytes, prop.MemRequestBytes, p, p.RoundMemBytes, fmtMem))
+	}
+	if cur.MemLimitBytes > 0 && prop.MemLimitBytes != cur.MemLimitBytes && prop.MemLimitBytes == prop.MemRequestBytes {
+		o.addReason("memory limit: matches the request → %s (was %s)", fmtMem(prop.MemLimitBytes), fmtMem(cur.MemLimitBytes))
 	}
 }
 

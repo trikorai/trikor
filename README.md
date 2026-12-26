@@ -172,7 +172,9 @@ make build
 ./bin/trikor scan --context my-cluster --kubeconfig ~/.kube/config \
   --prometheus http://localhost:9090
 
-# See recommendations
+# See recommendations, each value next to the reason for it
+./bin/trikor recommend --context my-cluster --prometheus http://localhost:9090 -o explain
+# One line per container
 ./bin/trikor recommend --context my-cluster --prometheus http://localhost:9090 -o table
 # Machine-readable, versioned (assumptions, evidence, honest savings split)
 ./bin/trikor recommend --context my-cluster --prometheus http://localhost:9090 -o json-v1

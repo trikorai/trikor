@@ -1,0 +1,23 @@
+shop/checkout · Deployment · confidence low · saves ~$39.83/month
+  confidence low: HPA scales this workload: the replica count may change after the PR; data coverage 90% (< 95%) for container "api"
+
+  api
+    CPU request     1000m → 500m     p95 200m, +15% headroom → 230m (was 1000m)
+                                     capped at -50% per PR → 500m (target 230m in a later PR)
+    CPU limit       -
+    Memory request  2048Mi → 1232Mi  p99 0Mi, max 1024Mi, +20% headroom → 1232Mi (was 2048Mi)
+    Memory limit    2048Mi → 1232Mi  matches the request → 1232Mi (was 2048Mi)
+    note: policy profile: stateless
+    note: hpa: scales on custom or external metrics; replica changes are not modeled
+
+shop/frontend · Deployment · confidence high · saves ~$1.09/month
+
+  web
+    CPU request     100m → 50m  p95 0m, +15% headroom → 10m (was 100m)
+                                capped at -50% per PR → 50m (target 10m in a later PR)
+    CPU limit       -
+    Memory request  -           no request set — left unchanged (policy.missingRequests: propose suggests one)
+    Memory limit    -
+    note: policy profile: stateless
+
+2 recommendation(s) · estimated requested-resource change: saves ~$40.93/month (requests × replicas × unit price; not a billing figure)

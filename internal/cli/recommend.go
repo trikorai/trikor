@@ -39,7 +39,7 @@ func newRecommendCommand(deps Deps) *cobra.Command {
 	}
 	addClusterFlags(cmd, &fl.scanFlags)
 	f := cmd.Flags()
-	f.StringVarP(&fl.output, "output", "o", "table", "output format: table|json|json-v1|md (json-v1: versioned, with assumptions and evidence)")
+	f.StringVarP(&fl.output, "output", "o", "table", "output format: table|explain|json|json-v1|md (explain: each value with its reasons; json-v1: versioned, with assumptions and evidence)")
 	f.StringVar(&fl.confidence, "confidence", "low", "minimum confidence to show: high|medium|low")
 	f.Float64Var(&fl.minSaving, "min-saving", -1, "minimum monthly saving in USD; -1 uses policy.minMonthlySaving")
 	f.BoolVar(&fl.showSkipped, "show-skipped", false, "also list skipped workloads with the reason")
@@ -55,7 +55,7 @@ func runRecommend(cmd *cobra.Command, deps Deps, fl *recommendFlags) error {
 	}
 	render, ok := renderers[fl.output]
 	if !ok && fl.output != jsonV1 {
-		return fmt.Errorf("--output must be table|json|json-v1|md, got %q", fl.output)
+		return fmt.Errorf("--output must be table|explain|json|json-v1|md, got %q", fl.output)
 	}
 	d, err := gather(cmd, deps, &fl.scanFlags)
 	if err != nil {
@@ -217,7 +217,7 @@ func recommendAll(d *clusterData, s policySet) []domain.Recommendation {
 
 type renderer func(out io.Writer, shown, skipped []domain.Recommendation) error
 
-var renderers = map[string]renderer{"table": renderTable, "json": renderJSON, "md": renderMarkdown}
+var renderers = map[string]renderer{"table": renderTable, "explain": renderExplain, "json": renderJSON, "md": renderMarkdown}
 
 func renderTable(out io.Writer, shown, skipped []domain.Recommendation) error {
 	var buf bytes.Buffer

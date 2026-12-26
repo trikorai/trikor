@@ -71,6 +71,27 @@ func TestRecommend(t *testing.T) {
 			wantSkip: "opted out",
 		},
 		{
+			name: "cpu limit follows the request at the same ratio, and says so",
+			// request 1000m → 500m (capped); limit 2000m keeps the 2× ratio → 1000m.
+			want:       domain.Resources{CPURequestMilli: 500, CPULimitMilli: 1000, MemRequestBytes: 512 * mi, MemLimitBytes: 512 * mi},
+			wantConf:   domain.High,
+			wantReason: "cpu limit: keeps the 2.0× limit/request ratio → 1000m (was 2000m)",
+		},
+		{
+			name: "memory limit follows the request down, and says so",
+			// 1Gi request = 1Gi limit; target 384Mi capped at 512Mi; the limit matches it.
+			want:       domain.Resources{CPURequestMilli: 500, CPULimitMilli: 1000, MemRequestBytes: 512 * mi, MemLimitBytes: 512 * mi},
+			wantConf:   domain.High,
+			wantReason: "memory limit: matches the request → 512Mi (was 1024Mi)",
+		},
+		{
+			name:       "cpu limit set to the request under match-request, and says so",
+			mutate:     func(_ *domain.Workload, _ map[string]domain.UsageStats, p *Policy) { p.CPULimits = "match-request" },
+			want:       domain.Resources{CPURequestMilli: 500, CPULimitMilli: 1000, MemRequestBytes: 512 * mi, MemLimitBytes: 512 * mi},
+			wantConf:   domain.High,
+			wantReason: "cpu limit: set to the request (policy cpuLimits=match-request) → 500m",
+		},
+		{
 			name: "age guard: younger than the window is skipped",
 			mutate: func(w *domain.Workload, _ map[string]domain.UsageStats, p *Policy) {
 				p.Now, p.Window = testNow, 14*24*time.Hour

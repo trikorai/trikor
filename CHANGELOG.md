@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.2.1 (2026-12-27)
+
+- `recommend -o explain`: a plain-text terminal view where each value sits next to the
+  recommender's own reason for it (usage percentile, headroom, per-PR cap), plus the QoS class
+  change and the confidence reasons. `-o md` stays the format for PR descriptions.
+- Every changed limit now has a reason: the CPU limit keeping its limit/request ratio (or matching
+  the request with `cpuLimits: match-request`), and the memory limit matching the request.
+
 ## v0.2.0 (2026-12-26)
 
 New, all opt-in or safe by default:
