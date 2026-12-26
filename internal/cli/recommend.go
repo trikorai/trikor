@@ -44,6 +44,7 @@ func newRecommendCommand(deps Deps) *cobra.Command {
 	f.Float64Var(&fl.minSaving, "min-saving", -1, "minimum monthly saving in USD; -1 uses policy.minMonthlySaving")
 	f.BoolVar(&fl.showSkipped, "show-skipped", false, "also list skipped workloads with the reason")
 	addWorkloadFlag(cmd, &fl.workloads)
+	addMissingRequestsFlag(cmd, &fl.missingRequests)
 	return cmd
 }
 
@@ -68,7 +69,7 @@ func runRecommend(cmd *cobra.Command, deps Deps, fl *recommendFlags) error {
 	if err != nil {
 		return err
 	}
-	policies := policiesFromConfig(d.cfg.Policy).withMinSaving(fl.minSaving)
+	policies := policiesFromConfig(d.cfg.Policy).withMinSaving(fl.minSaving).withMissingRequests(fl.missingRequests)
 	shown, skipped := selectRecs(keepSelected(recommendAll(d, policies), sel), minConf, fl.showSkipped)
 	if fl.output == jsonV1 {
 		all := append(append([]domain.Recommendation{}, shown...), skipped...)
@@ -114,6 +115,13 @@ type policySet struct {
 	base      recommender.Policy
 	profiles  recommender.Profiles
 	minSaving *float64
+	missing   string // --missing-requests: wins over the policy and every profile
+}
+
+// withMissingRequests applies --missing-requests ("" keeps the config).
+func (s policySet) withMissingRequests(v string) policySet {
+	s.missing = v
+	return s
 }
 
 // policiesFromConfig maps .trikor.yaml onto the recommender's defaults and shipped profiles.
@@ -132,6 +140,7 @@ func policiesFromConfig(c config.Policy) policySet {
 	p.RoundCPUMilli = c.RoundCPU.Milli()
 	p.MinMemBytes = c.MinMemory.Bytes()
 	p.RoundMemBytes = c.RoundMemory.Bytes()
+	p.MissingRequests = c.MissingRequests
 	ps := c.Profiles
 	user := recommender.Profiles{
 		Stateless: overrides(ps.Stateless), Stateful: overrides(ps.Stateful), CronJob: overrides(ps.CronJob),
@@ -160,7 +169,7 @@ func overrides(p config.Profile) recommender.Overrides {
 		MaxReductionPerPR: p.MaxReductionPerPR, MinCoverage: p.MinCoverage, CPULimits: p.CPULimits,
 		MinMonthlySaving: p.MinMonthlySaving, MinChangePct: p.MinChangePct, ThrottleThreshold: p.ThrottleThreshold,
 		MinCPUMilli: milli(p.MinCPU), RoundCPUMilli: milli(p.RoundCPU), MinMemBytes: bytes(p.MinMemory), RoundMemBytes: bytes(p.RoundMemory),
-		ReportOnly: p.ReportOnly,
+		ReportOnly: p.ReportOnly, MissingRequests: p.MissingRequests,
 	}
 }
 
@@ -178,6 +187,9 @@ func (s policySet) forWorkload(w domain.Workload) recommender.Policy {
 	p := s.profiles.PolicyFor(s.base, w)
 	if s.minSaving != nil {
 		p.MinMonthlySaving = *s.minSaving
+	}
+	if s.missing != "" {
+		p.MissingRequests = s.missing
 	}
 	return p
 }

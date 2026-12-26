@@ -23,6 +23,7 @@ type Overrides struct {
 	MinMemBytes       *int64
 	RoundMemBytes     *int64
 	ReportOnly        *bool
+	MissingRequests   *string
 }
 
 // Profiles are per-kind policy overlays. A workload gets its kind's profile (stateless for
@@ -95,6 +96,7 @@ func (o Overrides) apply(p Policy) Policy {
 	set(&p.MaxReductionPerPR, o.MaxReductionPerPR)
 	set(&p.MinCoverage, o.MinCoverage)
 	set(&p.CPULimits, o.CPULimits)
+	set(&p.MissingRequests, o.MissingRequests)
 	set(&p.MinMonthlySaving, o.MinMonthlySaving)
 	set(&p.MinChangePct, o.MinChangePct)
 	set(&p.ThrottleThreshold, o.ThrottleThreshold)

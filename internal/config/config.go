@@ -90,6 +90,9 @@ type Policy struct {
 	RoundCPU          Quantity `yaml:"roundCPU"`          // CPU rounding step, e.g. 5m
 	MinMemory         Quantity `yaml:"minMemory"`         // floor for memory requests, e.g. 32Mi
 	RoundMemory       Quantity `yaml:"roundMemory"`       // memory rounding step, e.g. 8Mi
+	// MissingRequests: leave (default) keeps containers without requests as they are; propose
+	// suggests requests for them (it changes a BestEffort pod's QoS class to Burstable).
+	MissingRequests string `yaml:"missingRequests"`
 	// Profiles overlay the policy per workload kind (docs/architecture.md §8.1).
 	Profiles Profiles `yaml:"profiles"`
 }
@@ -119,6 +122,7 @@ type Profile struct {
 	MinMemory         *Quantity `yaml:"minMemory"`
 	RoundMemory       *Quantity `yaml:"roundMemory"`
 	ReportOnly        *bool     `yaml:"reportOnly"` // compute and report, never open a PR
+	MissingRequests   *string   `yaml:"missingRequests"`
 }
 
 // Quantity is a Kubernetes quantity string ("10m", "32Mi"), checked by Validate.
@@ -207,6 +211,7 @@ func Default() Config {
 			RoundCPU:          "5m",
 			MinMemory:         "32Mi",
 			RoundMemory:       "8Mi",
+			MissingRequests:   "leave",
 		},
 		Kube:           Kube{AllowedContexts: []string{"kind-gitsize"}},
 		CostAllocation: CostAllocation{NamespaceFallback: true},
@@ -292,6 +297,7 @@ func (p Policy) asProfile() Profile {
 		MaxReductionPerPR: &p.MaxReductionPerPR, MinCoverage: &p.MinCoverage, CPULimits: &p.CPULimits,
 		MinMonthlySaving: &p.MinMonthlySaving, MinChangePct: &p.MinChangePct, ThrottleThreshold: &p.ThrottleThreshold,
 		MinCPU: &p.MinCPU, RoundCPU: &p.RoundCPU, MinMemory: &p.MinMemory, RoundMemory: &p.RoundMemory,
+		MissingRequests: &p.MissingRequests,
 	}
 }
 
@@ -313,6 +319,9 @@ func validatePolicy(prefix string, p Profile, check func(bool, string, ...any)) 
 	frac("minCoverage", p.MinCoverage)
 	if v := p.MinMonthlySaving; v != nil {
 		check(*v >= 0, "%s.minMonthlySaving must be >= 0, got %v", prefix, *v)
+	}
+	if v := p.MissingRequests; v != nil {
+		check(oneOf(*v, "leave", "propose"), "%s.missingRequests must be leave|propose, got %q", prefix, *v)
 	}
 	if v := p.CPULimits; v != nil {
 		check(oneOf(*v, "keep-ratio", "remove", "match-request"), "%s.cpuLimits must be keep-ratio|remove|match-request, got %q", prefix, *v)

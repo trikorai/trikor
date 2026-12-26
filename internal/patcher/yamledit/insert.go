@@ -271,3 +271,110 @@ func decodeAny(src []byte) ([]any, error) {
 		docs = append(docs, v)
 	}
 }
+
+// InsertContainerResources adds a resources mapping (prop's non-zero values) to a container of
+// the workload document kind/name/namespace that has no resources key, or has `resources: {}`.
+// The block becomes the container's last key; everything else is refused as in InsertResources.
+func InsertContainerResources(src []byte, kind, name, namespace, container string, prop domain.Resources) ([]byte, error) {
+	if err := CheckLineBreaks(src); err != nil {
+		return nil, err
+	}
+	if !hasValues(prop) {
+		return nil, errors.New("nothing to write: every proposed value is zero")
+	}
+	docs, err := ParseDocs(src)
+	if err != nil {
+		return nil, err
+	}
+	doc, c := -1, (*yaml.Node)(nil)
+	for i, d := range docs {
+		if !MatchesWorkload(d, kind, name, namespace) {
+			continue
+		}
+		cs := Lookup(Lookup(Lookup(Lookup(docRoot(d), "spec"), "template"), "spec"), "containers")
+		for _, item := range seqItems(cs) {
+			if n := Lookup(item, "name"); n != nil && n.Value == container {
+				doc, c = i, item
+			}
+		}
+	}
+	if c == nil {
+		return nil, fmt.Errorf("container %q of %s %s not found", container, kind, name)
+	}
+	if c.Kind != yaml.MappingNode || c.Style&yaml.FlowStyle != 0 {
+		return nil, fmt.Errorf("container %q is not a block mapping: %w", container, ErrUnsupported)
+	}
+	if err := checkPlain(c); err != nil {
+		return nil, err
+	}
+	step := detectStep(docRoot(docs[doc]))
+	var out []byte
+	switch res := Lookup(c, "resources"); {
+	case res == nil:
+		out, err = appendToMapping(src, c, []string{"resources"}, step, prop)
+	case res.Kind == yaml.MappingNode && res.Style&yaml.FlowStyle != 0 && len(res.Content) == 0:
+		out, err = expandEmptyFlow(src, keyNode(c, "resources"), res, nil, step, prop)
+	default:
+		return nil, fmt.Errorf("container %q already has resources: edit them instead of inserting", container)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := verifyContainerInsert(src, out, doc, container, prop); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func seqItems(n *yaml.Node) []*yaml.Node {
+	if n == nil || n.Kind != yaml.SequenceNode {
+		return nil
+	}
+	return n.Content
+}
+
+// verifyContainerInsert: out must equal src with exactly the container's resources set to prop.
+func verifyContainerInsert(src, out []byte, doc int, container string, prop domain.Resources) error {
+	before, err := decodeAny(src)
+	if err != nil {
+		return fmt.Errorf("verify: before: %w", err)
+	}
+	after, err := decodeAny(out)
+	if err != nil {
+		return fmt.Errorf("verify: after: %w", err)
+	}
+	if len(before) != len(after) || doc >= len(before) {
+		return errors.New("verify: document count changed")
+	}
+	want := map[string]any{}
+	for _, f := range fields(domain.Resources{}, prop) {
+		if f.prop == 0 {
+			continue
+		}
+		g, _ := want[f.group].(map[string]any)
+		if g == nil {
+			g = map[string]any{}
+			want[f.group] = g
+		}
+		g[f.key] = f.format(f.prop)
+	}
+	spec := func(d any, keys ...string) any {
+		for _, k := range keys {
+			m, _ := d.(map[string]any)
+			d = m[k]
+		}
+		return d
+	}
+	cs, _ := spec(before[doc], "spec", "template", "spec", "containers").([]any)
+	set := false
+	for _, item := range cs {
+		if m, ok := item.(map[string]any); ok && m["name"] == container {
+			m["resources"] = want
+			set = true
+		}
+	}
+	if !set || !reflect.DeepEqual(before, after) {
+		return errors.New("verify: the insert changed something besides the container's new resources")
+	}
+	return nil
+}

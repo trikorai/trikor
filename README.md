@@ -80,6 +80,8 @@ pricing ─────────────┘   (deterministic)  (ArgoCD/Fl
 - **Conservative rules:**
   - Memory is never set below its observed peak.
   - Workloads younger than the usage window are skipped: their history can't show a full cycle yet.
+  - Containers without requests are left alone unless you opt in (`policy.missingRequests: propose`,
+    see below). Containers with only a limit are never given a request.
   - No reductions for workloads that were OOMKilled or CPU-throttled.
   - Never fights an autoscaler: workloads under an active VPA (any mode but `Off`) are skipped,
     memory is never lowered when an HPA scales on memory, KEDA external triggers are not modeled,
@@ -295,7 +297,7 @@ successful scan). A failed scan keeps serving the last good result and sets
 | `trikor_container_recommended_requests` / `trikor_container_recommended_limits` | … `resource` | Recommended values (absent for skipped workloads) |
 | `trikor_container_usage` | … `resource`, `quantile` (`0.5`, `0.95`, `0.99`, `1` = max) | Observed usage over the window |
 | `trikor_container_data_coverage_ratio` | … | Share of the window with usage samples |
-| `trikor_workload_skipped` | … `reason` | Why a workload is not resized: `too_young`, `low_coverage`, `below_min_saving`, `already_rightsized`, `vpa_active`, `hpa_no_saving`, `opted_out`, `autoscaler_unknown`, `no_usage_data`, `no_containers` |
+| `trikor_workload_skipped` | … `reason` | Why a workload is not resized: `too_young`, `no_requests`, `low_coverage`, `below_min_saving`, `already_rightsized`, `vpa_active`, `hpa_no_saving`, `opted_out`, `autoscaler_unknown`, `no_usage_data`, `no_containers` |
 | `trikor_workloads` | `state` (`recommended`, `skipped`) | Counts |
 | `trikor_last_scan_success`, `trikor_last_scan_timestamp_seconds`, `trikor_last_scan_duration_seconds`, `trikor_scans_total` | `result` | Scanner health |
 | `trikor_info` | `version`, `window` | Build and settings |
@@ -411,6 +413,23 @@ helm:
 - Refused rather than guessed: an Application that isn't committed in this repo (created in the UI
   or by an ApplicationSet), one committed twice, `helm.parameters` that override the resources key,
   `values` and `valuesObject` both set, and value files that live inside the remote chart.
+
+### Containers without requests (opt-in)
+
+A container with no CPU or memory request is scheduled anywhere and is the first to be evicted
+(QoS `BestEffort`). trikor leaves such containers alone by default, and the skip reason says how to
+opt in. With `policy.missingRequests: propose` (per profile too), or `--missing-requests propose` on
+`recommend`, `report` and `pr`, it proposes requests from usage: CPU p95 plus headroom, and memory at
+least the observed peak plus headroom (the OOM rule if the container was OOMKilled).
+
+- Only requests are added, never limits (a new CPU limit could throttle the container).
+- A container with only a limit is not touched: Kubernetes already uses the limit as its request.
+- Adding requests to a pod that had none changes its QoS class from `BestEffort` to `Burstable`. The
+  PR body opens with a **⚠ QoS change** section. Pods may stay Pending on full nodes, and they are no
+  longer first to be evicted. Confidence is at most medium.
+- If a LimitRange already injects default requests, trikor reads what the running pod was admitted
+  with, so the cost change and QoS class are computed from what the pod reserves today. This pod
+  lookup only happens when proposing is on.
 
 ### Cost per team
 

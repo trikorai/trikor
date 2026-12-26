@@ -30,6 +30,18 @@ func TestNewPatchGolden(t *testing.T) {
 	testutil.Golden(t, "kustomize/new-patch.out.yaml", NewPatch(checkoutRec))
 }
 
+// policy.missingRequests: propose — the new patch carries only the proposed requests (no limits).
+func TestNewPatchMissingRequestsGolden(t *testing.T) {
+	rec := domain.Recommendation{
+		Workload: domain.WorkloadRef{Namespace: "jobs", Kind: domain.Deployment, Name: "worker"},
+		Containers: []domain.ContainerRec{{
+			Container: "worker",
+			Proposed:  domain.Resources{CPURequestMilli: 230, MemRequestBytes: 384 << 20},
+		}},
+	}
+	testutil.Golden(t, "kustomize/new-patch-missing-requests.out.yaml", NewPatch(rec))
+}
+
 func TestAddPatchGolden(t *testing.T) {
 	for _, name := range []string{"noPatches", "withPatches"} {
 		t.Run(name, func(t *testing.T) {

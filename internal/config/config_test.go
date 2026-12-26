@@ -104,6 +104,26 @@ func TestLoad(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "missingRequests defaults to leave",
+			yaml: "",
+			check: func(t *testing.T, c Config) {
+				if c.Policy.MissingRequests != "leave" {
+					t.Errorf("missingRequests = %q", c.Policy.MissingRequests)
+				}
+			},
+		},
+		{
+			name: "missingRequests propose, per profile too",
+			yaml: "policy:\n  missingRequests: propose\n  profiles:\n    stateful:\n      missingRequests: leave\n",
+			check: func(t *testing.T, c Config) {
+				if c.Policy.MissingRequests != "propose" || c.Policy.Profiles.Stateful.MissingRequests == nil || *c.Policy.Profiles.Stateful.MissingRequests != "leave" {
+					t.Errorf("policy = %+v", c.Policy)
+				}
+			},
+		},
+		{name: "missingRequests typo", yaml: "policy:\n  missingRequests: yes\n", wantErr: "missingRequests must be leave|propose"},
+		{name: "missingRequests typo in a profile", yaml: "policy:\n  profiles:\n    jvm:\n      missingRequests: add\n", wantErr: "policy.profiles.jvm.missingRequests"},
 		{name: "empty allowedContexts rejected", yaml: "kube:\n  allowedContexts: []\n", wantErr: "allowedContexts"},
 		{name: "unknown key rejected", yaml: "policy:\n  cpuHedroom: 0.1\n", wantErr: "cpuHedroom"},
 		{name: "bad window", yaml: "window: two weeks\n", wantErr: "invalid duration"},

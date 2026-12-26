@@ -189,11 +189,11 @@ func TestRecommend(t *testing.T) {
 			wantSkip: "no meaningful change",
 		},
 		{
-			name: "unset requests are left alone",
+			name: "unset requests are left alone (default policy.missingRequests: leave), with a hint",
 			mutate: func(w *domain.Workload, _ map[string]domain.UsageStats, _ *Policy) {
 				w.Containers[0].Current = domain.Resources{}
 			},
-			wantSkip: "no meaningful change",
+			wantSkip: "no requests set; trikor leaves them alone unless policy.missingRequests is propose",
 		},
 		{
 			name:        "cpuLimits=remove drops the CPU limit",

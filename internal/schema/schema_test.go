@@ -31,6 +31,7 @@ func sample() []domain.Recommendation {
 			}},
 			MonthlySavings:        40.5,
 			Allocation:            map[string]string{"team": "payments"},
+			QoSChange:             "BestEffort → Burstable",
 			Confidence:            domain.Medium,
 			ConfidenceReasons:     []string{`data coverage 90% (< 95%) for container "api"`},
 			CPURequestChangeMilli: -1500,

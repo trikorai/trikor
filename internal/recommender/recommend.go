@@ -1,6 +1,7 @@
 package recommender
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"slices"
@@ -30,6 +31,9 @@ type Policy struct {
 	RoundMemBytes     int64
 	ReportOnly        bool   // compute and report, never open a PR (e.g. the gpu profile)
 	Profile           string // applied profile names, set by Profiles.PolicyFor ("stateful+jvm")
+	// MissingRequests: "propose" suggests requests for containers that have none (no request and
+	// no limit for that resource); anything else (default "leave") keeps them as they are.
+	MissingRequests string
 	// Now and Window drive the age guard: skip workloads created less than Window before Now.
 	// Either zero disables it. Set once per scan by the caller, so results stay deterministic.
 	Now    time.Time
@@ -74,6 +78,11 @@ type containerOutcome struct {
 	throttled bool
 	oom       bool
 	jvmMem    bool // JVM container whose memory changes
+	// proposedMissing: a request was proposed where none existed (policy.missingRequests).
+	proposedMissing bool
+	// missingLeft: a request is missing and policy.missingRequests left it alone.
+	missingLeft bool
+	admitted    domain.Resources // what the running pod got (LimitRange defaults); 0 = unknown
 }
 
 // transientKinds run pods for part of the window only: report-only in v0.1, no cost estimate.
@@ -147,7 +156,15 @@ func Recommend(w domain.Workload, usage map[string]domain.UsageStats, p Policy, 
 		increase = increase || o.increase
 	}
 	if !changed {
-		reject("no meaningful change (already right-sized or within %.0f%%)", p.MinChangePct*100)
+		left := false
+		for _, o := range outs {
+			left = left || o.missingLeft
+		}
+		if left {
+			reject("no requests set; trikor leaves them alone unless policy.missingRequests is propose")
+		} else {
+			reject("no meaningful change (already right-sized or within %.0f%%)", p.MinChangePct*100)
+		}
 		return skip()
 	}
 
@@ -157,6 +174,16 @@ func Recommend(w domain.Workload, usage map[string]domain.UsageStats, p Policy, 
 	}
 	if v := w.VPA; v != nil {
 		first.Reasons = append(first.Reasons, fmt.Sprintf("vpa: %s in Off mode (recommendations only) — no conflict", v.Name))
+	}
+	rec.QoSChange = qosChange(outs)
+	if rec.QoSChange != "" {
+		for i := range outs {
+			if outs[i].proposedMissing {
+				rec.Containers[i].Reasons = append(rec.Containers[i].Reasons, fmt.Sprintf(
+					"qos: %s — the scheduler now reserves these requests (pods may stay Pending on full nodes) and the pod is no longer first to be evicted", rec.QoSChange))
+				break
+			}
+		}
 	}
 	rec.Confidence, rec.ConfidenceReasons = confidence(w, outs)
 
@@ -193,8 +220,9 @@ func Recommend(w domain.Workload, usage map[string]domain.UsageStats, p Policy, 
 // the savings: proposed × newR − current × oldR, summed over containers.
 func requestChange(outs []containerOutcome, oldR, newR int32) (cpuMilli, memBytes int64) {
 	for _, o := range outs {
-		cpuMilli += o.rec.Proposed.CPURequestMilli*int64(newR) - o.rec.Current.CPURequestMilli*int64(oldR)
-		memBytes += o.rec.Proposed.MemRequestBytes*int64(newR) - o.rec.Current.MemRequestBytes*int64(oldR)
+		prop, cur := effective(o.rec.Proposed, o.admitted), effective(o.rec.Current, o.admitted)
+		cpuMilli += prop.CPURequestMilli*int64(newR) - cur.CPURequestMilli*int64(oldR)
+		memBytes += prop.MemRequestBytes*int64(newR) - cur.MemRequestBytes*int64(oldR)
 	}
 	return cpuMilli, memBytes
 }
@@ -202,7 +230,8 @@ func requestChange(outs []containerOutcome, oldR, newR int32) (cpuMilli, memByte
 func recommendContainer(c domain.Container, u domain.UsageStats, p Policy, w domain.Workload) containerOutcome {
 	cur := c.Current
 	o := containerOutcome{
-		rec: domain.ContainerRec{Container: c.Name, Current: cur, Proposed: cur, Usage: u},
+		admitted: c.PodRequests,
+		rec:      domain.ContainerRec{Container: c.Name, Current: cur, Proposed: cur, Usage: u},
 		// Written as !(x <= t) so a NaN throttle fraction counts as throttled (fail closed).
 		throttled: !(u.CPUThrottlePct <= p.ThrottleThreshold),
 		oom:       u.OOMKills > 0,
@@ -228,7 +257,7 @@ func (o *containerOutcome) recommendCPU(u domain.UsageStats, p Policy) {
 	cur := o.rec.Current
 	prop := &o.rec.Proposed
 	if cur.CPURequestMilli == 0 {
-		o.addReason("cpu: no request set — left unchanged")
+		o.missingCPU(u, p)
 		return
 	}
 
@@ -280,7 +309,7 @@ func (o *containerOutcome) recommendMemory(u domain.UsageStats, p Policy, w doma
 	cur := o.rec.Current
 	prop := &o.rec.Proposed
 	if cur.MemRequestBytes == 0 {
-		o.addReason("memory: no request set — left unchanged")
+		o.missingMemory(u, p)
 		return
 	}
 
@@ -414,12 +443,117 @@ func monthlyCost(outs []containerOutcome, replicas int32, r Rates, proposed bool
 	res := make([]domain.Resources, 0, len(outs))
 	for _, o := range outs {
 		if proposed {
-			res = append(res, o.rec.Proposed)
+			res = append(res, effective(o.rec.Proposed, o.admitted))
 		} else {
-			res = append(res, o.rec.Current)
+			res = append(res, effective(o.rec.Current, o.admitted))
 		}
 	}
 	return MonthlyRequestCost(res, replicas, r)
+}
+
+// effective is what a container reserves: the declared values, and for any value the manifest
+// leaves unset, what the running pod was admitted with (LimitRange defaults).
+func effective(declared, admitted domain.Resources) domain.Resources {
+	fill := func(v, a int64) int64 {
+		if v == 0 {
+			return a
+		}
+		return v
+	}
+	return domain.Resources{
+		CPURequestMilli: fill(declared.CPURequestMilli, admitted.CPURequestMilli),
+		CPULimitMilli:   fill(declared.CPULimitMilli, admitted.CPULimitMilli),
+		MemRequestBytes: fill(declared.MemRequestBytes, admitted.MemRequestBytes),
+		MemLimitBytes:   fill(declared.MemLimitBytes, admitted.MemLimitBytes),
+	}
+}
+
+// qosChange compares the pod's QoS class before and after ("" when it does not change).
+func qosChange(outs []containerOutcome) string {
+	before, after := make([]domain.Resources, 0, len(outs)), make([]domain.Resources, 0, len(outs))
+	for _, o := range outs {
+		before = append(before, effective(o.rec.Current, o.admitted))
+		after = append(after, effective(o.rec.Proposed, o.admitted))
+	}
+	if b, a := qosClass(before), qosClass(after); b != a {
+		return b + " → " + a
+	}
+	return ""
+}
+
+// qosClass is Kubernetes' pod QoS class for these containers: BestEffort with no request or
+// limit anywhere, Guaranteed when every container's cpu and memory requests equal their limits
+// (an unset request defaults to its limit), else Burstable.
+func qosClass(cs []domain.Resources) string {
+	set, guaranteed := false, true
+	for _, r := range cs {
+		set = set || r.CPURequestMilli != 0 || r.CPULimitMilli != 0 || r.MemRequestBytes != 0 || r.MemLimitBytes != 0
+		cpuReq, memReq := cmp.Or(r.CPURequestMilli, r.CPULimitMilli), cmp.Or(r.MemRequestBytes, r.MemLimitBytes)
+		if r.CPULimitMilli == 0 || r.MemLimitBytes == 0 || cpuReq != r.CPULimitMilli || memReq != r.MemLimitBytes {
+			guaranteed = false
+		}
+	}
+	switch {
+	case !set:
+		return "BestEffort"
+	case guaranteed:
+		return "Guaranteed"
+	default:
+		return "Burstable"
+	}
+}
+
+// missingCPU handles a container without a CPU request. A limit alone makes Kubernetes use the
+// limit as the request, so such containers are never touched (an explicit lower request could
+// change the pod's QoS class). Otherwise a request is proposed only when the policy says so,
+// and never with a limit.
+func (o *containerOutcome) missingCPU(u domain.UsageStats, p Policy) {
+	cur := o.rec.Current
+	switch {
+	case cur.CPULimitMilli > 0:
+		o.addReason("cpu: no request but a limit of %s: Kubernetes uses the limit as the request — left unchanged", fmtCPU(cur.CPULimitMilli))
+		return
+	case p.MissingRequests != "propose":
+		o.missingLeft = true
+		o.addReason("cpu: no request set — left unchanged (policy.missingRequests: propose suggests one)")
+		return
+	}
+	stat, label := cpuStat(u, p.CPUPercentile)
+	target := max(p.MinCPUMilli, roundUp(ceilMul(stat, 1+p.CPUHeadroom), p.RoundCPUMilli))
+	o.rec.Proposed.CPURequestMilli = target
+	o.proposedMissing = true
+	o.addReason("cpu: no request set — proposing %s (%s %s, +%.0f%% headroom); no limit is added", fmtCPU(target), label, fmtCPU(stat), p.CPUHeadroom*100)
+	if a := o.admitted.CPURequestMilli; a > 0 {
+		o.addReason("cpu: LimitRange default currently applies: %s (as admitted on the running pod)", fmtCPU(a))
+	}
+}
+
+// missingMemory is missingCPU for memory; the target never goes below the observed peak.
+func (o *containerOutcome) missingMemory(u domain.UsageStats, p Policy) {
+	cur := o.rec.Current
+	switch {
+	case cur.MemLimitBytes > 0:
+		o.addReason("memory: no request but a limit of %s: Kubernetes uses the limit as the request — left unchanged", fmtMem(cur.MemLimitBytes))
+		return
+	case p.MissingRequests != "propose":
+		o.missingLeft = true
+		o.addReason("memory: no request set — left unchanged (policy.missingRequests: propose suggests one)")
+		return
+	}
+	var target int64
+	if o.oom {
+		target = max(p.MinMemBytes, roundUp(ceilMul(u.MemMaxBytes, oomMemFactor), p.RoundMemBytes))
+		o.addReason("memory: no request set and OOMKilled in the window — proposing max %s × %.1f → %s; no limit is added", fmtMem(u.MemMaxBytes), oomMemFactor, fmtMem(target))
+	} else {
+		peak := max(u.MemP99Bytes, u.MemMaxBytes)
+		target = max(p.MinMemBytes, roundUp(ceilMul(peak, 1+p.MemHeadroom), p.RoundMemBytes))
+		o.addReason("memory: no request set — proposing %s (p99 %s, max %s, +%.0f%% headroom); no limit is added", fmtMem(target), fmtMem(u.MemP99Bytes), fmtMem(u.MemMaxBytes), p.MemHeadroom*100)
+	}
+	o.rec.Proposed.MemRequestBytes = target
+	o.proposedMissing = true
+	if a := o.admitted.MemRequestBytes; a > 0 {
+		o.addReason("memory: LimitRange default currently applies: %s (as admitted on the running pod)", fmtMem(a))
+	}
 }
 
 // MonthlyRequestCost is the cost of the CPU and memory requests of one pod's containers ×
@@ -473,6 +607,9 @@ func confidence(w domain.Workload, outs []containerOutcome) (domain.Confidence, 
 	})
 	first(func(o containerOutcome) bool { return o.throttled }, func(o containerOutcome) string {
 		return fmt.Sprintf("container %q CPU throttled %.1f%% of periods: its CPU request is not reduced", o.rec.Container, o.rec.Usage.CPUThrottlePct*100)
+	})
+	first(func(o containerOutcome) bool { return o.proposedMissing }, func(o containerOutcome) string {
+		return fmt.Sprintf("container %q had no requests: trikor proposes some (policy.missingRequests: propose)", o.rec.Container)
 	})
 	first(func(o containerOutcome) bool { return o.jvmMem }, func(o containerOutcome) string {
 		return fmt.Sprintf("container %q is a JVM: its heap flags may also need changing", o.rec.Container)

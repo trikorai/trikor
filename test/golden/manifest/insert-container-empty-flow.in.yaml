@@ -1,0 +1,12 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+  namespace: jobs
+spec:
+  template:
+    spec:
+      containers:
+        - name: worker
+          image: jobs/worker:3.1
+          resources: {}

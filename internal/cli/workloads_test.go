@@ -102,3 +102,41 @@ func TestRecommendWorkloadFilter(t *testing.T) {
 		t.Errorf("recommend --workload checkout:\n%s", out)
 	}
 }
+
+// frontend's container has a CPU request only (no memory request): with propose, a memory
+// request is suggested; the pod lookup runs only then.
+func TestMissingRequestsFlag(t *testing.T) {
+	t.Chdir(t.TempDir())
+	metricsErr = nil
+	base := []string{"recommend", "--context", "kind-gitsize", "--prometheus", "http://p", "--confidence", "low", "--min-saving", "0", "--workload", "frontend", "-o", "json-v1", "--show-skipped"}
+	podRequestCalls = 0
+	out, err := run(t, base...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if podRequestCalls != 0 {
+		t.Errorf("default (leave) must not list pods, got %d calls", podRequestCalls)
+	}
+	if strings.Contains(out, "proposing") {
+		t.Errorf("leave must not propose:\n%s", out)
+	}
+	out, err = run(t, append(base, "--missing-requests", "propose")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if podRequestCalls != 1 {
+		t.Errorf("propose must look up the pods' admitted requests once, got %d", podRequestCalls)
+	}
+	if !strings.Contains(out, "memory: no request set — proposing 32Mi") {
+		t.Errorf("propose must suggest a memory request:\n%s", out)
+	}
+	// The flag overrides the config, including profiles.
+	cfg := t.TempDir() + "/trikor.yaml"
+	writeFile(t, cfg, "policy:\n  missingRequests: propose\n")
+	if out, err = run(t, append(base, "--config", cfg, "--missing-requests", "leave")...); err != nil || strings.Contains(out, "proposing") {
+		t.Errorf("--missing-requests leave must win over the config: %v\n%s", err, out)
+	}
+	if _, err := run(t, append(base, "--missing-requests", "yes")...); err == nil || !strings.Contains(err.Error(), "--missing-requests must be leave|propose") {
+		t.Errorf("err = %v", err)
+	}
+}

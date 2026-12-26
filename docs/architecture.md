@@ -396,6 +396,11 @@ minCPU: 10m          minMem: 32Mi             roundCPU: 5m   roundMem: 8Mi
      skipped as "younger than the usage window". Unknown creation time disables the guard.
    - Explicit opt-out annotation `trikor.io/skip: "true"`.
 2. **CPU request** = `max(minCPU, round(P95 × (1 + cpuHeadroom)))`.
+   - No request set: left alone (skip `no requests set …`) unless `policy.missingRequests: propose`.
+     Then the same formula proposes one, **requests only, no limit is added**. A limit-only container
+     is never touched (Kubernetes uses the limit as the request). Cost and QoS use the pod's admitted
+     values (`Container.PodRequests`, LimitRange defaults); a QoS change (`BestEffort → Burstable`)
+     is set on `Recommendation.QoSChange` and shown first in the PR body; confidence ≤ medium.
    - If `CPUThrottlePct > 5%` → never reduce; propose raising the limit instead.
 3. **Memory request** = `max(minMem, round(max(P99, MaxObserved) × (1 + memHeadroom)))`.
    - Memory is **never** set below max observed working set.

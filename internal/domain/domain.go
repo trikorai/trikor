@@ -46,6 +46,9 @@ type Container struct {
 	Current Resources
 	IsJVM   bool  // detected from image/env (-Xmx, JAVA_TOOL_OPTIONS) → special handling
 	GPUs    int64 // requested accelerators (nvidia.com/gpu, amd.com/gpu, …); selects the gpu profile
+	// PodRequests are the resources as admitted on a running pod (LimitRange defaults applied);
+	// zero if unknown. Read only when policy.missingRequests is propose.
+	PodRequests Resources
 }
 
 // VPAInfo is a VerticalPodAutoscaler targeting a workload. Any updateMode other than "Off"
@@ -158,6 +161,9 @@ type Recommendation struct {
 	// ReportOnly, when set, says why no PR is opened for this recommendation (CronJob/Job in
 	// v0.1, or a report-only policy profile such as gpu). It is still shown in reports.
 	ReportOnly string
+	// QoSChange names a change of the pod's QoS class, e.g. "BestEffort → Burstable" when
+	// requests are proposed for containers that had none; "" when the class does not change.
+	QoSChange string
 	// Allocation holds the cost-allocation labels (config costAllocation.labels) for this
 	// workload: the workload's own label, else its namespace's label, else absent. Only the
 	// configured keys are copied, so outputs stay small and label cardinality stays bounded.

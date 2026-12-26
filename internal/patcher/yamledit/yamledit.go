@@ -22,6 +22,9 @@ import (
 // ErrUnsupported marks YAML shapes this editor deliberately does not handle (e.g. flow style).
 var ErrUnsupported = errors.New("unsupported yaml shape")
 
+// ErrNoResources means a container has no resources key (one may be inserted).
+var ErrNoResources = errors.New("container has no resources block")
+
 // ErrPathNotFound means a values path is not in the file at all (it may be inserted).
 var ErrPathNotFound = errors.New("values path not present")
 
@@ -106,7 +109,7 @@ func WorkloadContainerResources(docs []*yaml.Node, kind, name, namespace, contai
 		}
 		res := ContainerResources(docRoot(d), container)
 		if res == nil {
-			return nil, fmt.Errorf("container %q has no resources block in %s/%s: %w", container, kind, name, ErrUnsupported)
+			return nil, fmt.Errorf("container %q in %s/%s: %w: %w", container, kind, name, ErrNoResources, ErrUnsupported)
 		}
 		return res, nil
 	}

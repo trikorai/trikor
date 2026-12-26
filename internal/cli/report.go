@@ -45,6 +45,7 @@ func newReportCommand(deps Deps) *cobra.Command {
 	f.StringVar(&fl.confidence, "confidence", "low", "minimum confidence to show: high|medium|low")
 	f.Float64Var(&fl.minSaving, "min-saving", -1, "minimum monthly saving in USD; -1 uses policy.minMonthlySaving")
 	addWorkloadFlag(cmd, &fl.workloads)
+	addMissingRequestsFlag(cmd, &fl.missingRequests)
 	f.BoolVar(&fl.showSkipped, "show-skipped", true, "list skipped workloads with the reason")
 	f.StringVar(&fl.groupBy, "group-by", "", "also total by this costAllocation label, e.g. team (default: the first costAllocation.labels key)")
 	return cmd
@@ -75,7 +76,7 @@ func runReport(cmd *cobra.Command, deps Deps, fl *reportFlags) error {
 	if err != nil {
 		return err
 	}
-	policies := policiesFromConfig(d.cfg.Policy).withMinSaving(fl.minSaving)
+	policies := policiesFromConfig(d.cfg.Policy).withMinSaving(fl.minSaving).withMissingRequests(fl.missingRequests)
 	shown, skipped := selectRecs(keepSelected(recommendAll(d, policies), sel), minConf, fl.showSkipped)
 	return render(cmd.OutOrStdout(), report.Data{
 		GroupBy:         groupBy,

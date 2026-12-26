@@ -75,6 +75,7 @@ func Body(g Group, id string, a schema.Assumptions) string {
 	b.WriteString("| Reclaimable / verified infrastructure savings | unavailable (no billing data) |\n\n")
 	b.WriteString("Lower requests free cluster capacity; the bill changes only when nodes are removed (by the cluster autoscaler or by you).\n\n")
 
+	writeQoS(&b, g)
 	b.WriteString("## Proposed changes\n\n")
 	b.WriteString("| Workload | Container | CPU request | CPU limit | Memory request | Memory limit | Confidence |\n")
 	b.WriteString("|---|---|---|---|---|---|---|\n")
@@ -201,4 +202,21 @@ func mem(b int64) string {
 		return "-"
 	}
 	return fmt.Sprintf("%dMi", (b+(1<<20)-1)>>20)
+}
+
+// writeQoS warns, before the changes, when proposed requests change a pod's QoS class.
+func writeQoS(b *strings.Builder, g Group) {
+	var rows []string
+	for _, r := range g.Recs {
+		if r.QoSChange != "" {
+			rows = append(rows, fmt.Sprintf("| %s/%s | %s |", r.Workload.Namespace, r.Workload.Name, r.QoSChange))
+		}
+	}
+	if len(rows) == 0 {
+		return
+	}
+	b.WriteString("## ⚠ QoS change\n\n")
+	b.WriteString("This PR proposes requests for containers that had none (`policy.missingRequests: propose`), which changes the pods' QoS class:\n\n")
+	b.WriteString("| Workload | QoS class |\n|---|---|\n" + strings.Join(rows, "\n") + "\n\n")
+	b.WriteString("What changes: the scheduler reserves these requests, so new pods may stay Pending if no node has room for them; under node pressure these pods are no longer the first to be evicted. Check the requests against your nodes' free capacity before merging.\n\n")
 }

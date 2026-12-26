@@ -401,3 +401,28 @@ func TestBodyRemoteChart(t *testing.T) {
 		t.Errorf("body missing %q:\n%s", want, body)
 	}
 }
+
+// Requests proposed for containers that had none change the pod's QoS class: the body says so
+// up front, with what it means operationally. Without a QoS change there is no such section.
+func TestBodyQoSChange(t *testing.T) {
+	g := group(bodyRec())
+	if strings.Contains(Body(g, GroupID(g), bodyAssumptions), "QoS change") {
+		t.Fatal("no QoS section without a QoS change")
+	}
+	g.Recs[0].QoSChange = "BestEffort → Burstable"
+	body := Body(g, GroupID(g), bodyAssumptions)
+	for _, want := range []string{
+		"## ⚠ QoS change",
+		"| shop/checkout | BestEffort → Burstable |",
+		"policy.missingRequests: propose",
+		"may stay Pending",
+		"no longer the first to be evicted",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body missing %q:\n%s", want, body)
+		}
+	}
+	if strings.Index(body, "QoS change") > strings.Index(body, "## Proposed changes") {
+		t.Error("the QoS warning must come before the proposed changes")
+	}
+}

@@ -2,9 +2,12 @@
 package manifest
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"sigs.k8s.io/kustomize/kyaml/yaml"
 
 	"github.com/trikorai/trikor/internal/domain"
 	"github.com/trikorai/trikor/internal/patcher/yamledit"
@@ -45,6 +48,13 @@ func Edit(src []byte, rec domain.Recommendation) ([]byte, error) {
 			return nil, err
 		}
 		res, err := yamledit.WorkloadContainerResources(docs, string(w.Kind), w.Name, w.Namespace, c.Container)
+		if errors.Is(err, yamledit.ErrNoResources) || (err == nil && res.Kind == yaml.MappingNode && yamledit.IsEmptyValue(res)) {
+			// No resources yet (policy.missingRequests: propose): add the block.
+			if src, err = yamledit.InsertContainerResources(src, string(w.Kind), w.Name, w.Namespace, c.Container, c.Proposed); err != nil {
+				return nil, fmt.Errorf("container %s: %w", c.Container, err)
+			}
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}

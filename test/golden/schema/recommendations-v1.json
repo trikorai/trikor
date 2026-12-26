@@ -99,7 +99,8 @@
       ],
       "allocation": {
         "team": "payments"
-      }
+      },
+      "qos_change": "BestEffort → Burstable"
     },
     {
       "workload": {
@@ -121,7 +122,8 @@
       "cpu_request_change_millicores": 0,
       "memory_request_change_bytes": 0,
       "containers": [],
-      "allocation": {}
+      "allocation": {},
+      "qos_change": ""
     }
   ]
 }

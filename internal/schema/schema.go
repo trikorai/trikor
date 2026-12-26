@@ -102,6 +102,9 @@ type Recommendation struct {
 	// Allocation: cost-allocation labels (costAllocation.labels), e.g. {"team": "payments"};
 	// {} when none are configured or found. Additive to v1.
 	Allocation map[string]string `json:"allocation"`
+	// QoSChange: e.g. "BestEffort → Burstable" when proposed requests (policy.missingRequests:
+	// propose) change the pod's QoS class; "" otherwise. Additive to v1.
+	QoSChange string `json:"qos_change"`
 }
 
 // Workload identifies the workload.
@@ -202,6 +205,7 @@ func recommendation(r domain.Recommendation) Recommendation {
 		MemoryRequestChangeBytes:   r.MemRequestChangeBytes,
 		Containers:                 make([]Container, 0, len(r.Containers)),
 		Allocation:                 map[string]string{},
+		QoSChange:                  r.QoSChange,
 	}
 	maps.Copy(out.Allocation, r.Allocation)
 	if r.Skipped && len(out.Rejections) == 0 && r.SkipReason != "" {

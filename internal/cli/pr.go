@@ -83,6 +83,7 @@ github, the default) or $GITLAB_TOKEN (git.provider: gitlab) for --create-pr.`,
 	f.StringVar(&fl.confidence, "confidence", "medium", "minimum confidence to patch: high|medium|low")
 	f.Float64Var(&fl.minSaving, "min-saving", -1, "minimum monthly saving in USD; -1 uses policy.minMonthlySaving")
 	addWorkloadFlag(cmd, &fl.workloads)
+	addMissingRequestsFlag(cmd, &fl.missingRequests)
 	return cmd
 }
 
@@ -115,7 +116,7 @@ func runPR(cmd *cobra.Command, deps Deps, fl *prFlags) error {
 	if d.rows == nil {
 		return fmt.Errorf("pr needs usage data: pass --prometheus or set prometheus.url in config")
 	}
-	policies := policiesFromConfig(d.cfg.Policy).withMinSaving(fl.minSaving)
+	policies := policiesFromConfig(d.cfg.Policy).withMinSaving(fl.minSaving).withMissingRequests(fl.missingRequests)
 	var recs []domain.Recommendation
 	sel, err := selectWorkloads(d.workloads, fl.workloads)
 	if err != nil {

@@ -41,6 +41,14 @@ func (stubInventory) NodesForWorkloads(context.Context, []domain.Workload) (map[
 	return map[domain.WorkloadRef][]kube.Node{}, nil
 }
 
+// podRequestCalls counts AttachPodRequests: the extra pod list must only happen with propose.
+var podRequestCalls int
+
+func (stubInventory) AttachPodRequests(context.Context, []domain.Workload) error {
+	podRequestCalls++
+	return nil
+}
+
 func (stubInventory) NamespaceLabels(context.Context) (map[string]map[string]string, error) {
 	return map[string]map[string]string{"shop": {"team": "web"}}, nil
 }

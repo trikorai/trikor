@@ -84,3 +84,9 @@ func selectedIdle(rows []report.IdleRow, sel map[domain.WorkloadRef]bool) []repo
 	}
 	return out
 }
+
+// addMissingRequestsFlag registers --missing-requests on recommend, report and pr.
+func addMissingRequestsFlag(cmd *cobra.Command, dst *string) {
+	cmd.Flags().StringVar(dst, "missing-requests", "",
+		"containers without requests: leave (default) or propose (changes a BestEffort pod to Burstable); default: policy.missingRequests")
+}

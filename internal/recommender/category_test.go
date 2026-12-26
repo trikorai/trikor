@@ -16,6 +16,7 @@ func TestRejectionCategory(t *testing.T) {
 		{"HPA would scale out — no net saving", "hpa_no_saving"},
 		{"saving $0.86/month is below the $5.00 minimum", "below_min_saving"},
 		{"workload is younger than the usage window: created 3d ago, window 14d", "too_young"},
+		{"no requests set; trikor leaves them alone unless policy.missingRequests is propose", "no_requests"},
 		{"something new", "other"},
 		{"", "other"},
 	}

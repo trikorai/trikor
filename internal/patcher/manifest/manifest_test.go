@@ -45,6 +45,15 @@ func TestEditGolden(t *testing.T) {
 			Current:   domain.Resources{CPURequestMilli: 400, MemRequestBytes: 256 * mi},
 			Proposed:  domain.Resources{CPURequestMilli: 200, CPULimitMilli: 200, MemRequestBytes: 256 * mi},
 		})},
+		// policy.missingRequests: propose — a container with no resources key, and with `{}`.
+		{"insert-container", rec(domain.Deployment, "jobs", "worker", domain.ContainerRec{
+			Container: "worker",
+			Proposed:  domain.Resources{CPURequestMilli: 230, MemRequestBytes: 384 * mi},
+		})},
+		{"insert-container-empty-flow", rec(domain.Deployment, "jobs", "worker", domain.ContainerRec{
+			Container: "worker",
+			Proposed:  domain.Resources{CPURequestMilli: 230, MemRequestBytes: 384 * mi},
+		})},
 		{"multi-container", rec(domain.Deployment, "", "frontend",
 			domain.ContainerRec{Container: "app", Current: domain.Resources{CPURequestMilli: 100}, Proposed: domain.Resources{CPURequestMilli: 100}},
 			domain.ContainerRec{

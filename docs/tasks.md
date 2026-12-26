@@ -48,7 +48,7 @@ The living checklist. Agents should update it when they finish a task. § number
 - [x] `trikor recommend [-o table|json|md] [--confidence] [--min-saving] [--show-skipped]`
 - [x] `config.cpuPercentile` restricted to 50|95|99 (the only stats collected)
 - [x] Workload-age guard (v0.2, §8.1): `domain.Workload.CreatedAt` (approved) from `metadata.creationTimestamp`; `recommender.Policy.Now`/`Window` (set once per scan by the CLI); skip when `Now − CreatedAt < window`, category `too_young`. Zero `CreatedAt` or zero `Now` disables the guard. Live: lab workloads (11d18h old) are refused with `--window 14d`, not with `1h`.
-- [ ] Unset requests are left alone. Decide whether to propose requests where none exist (that changes QoS class).
+- [x] Containers without requests (v0.2 item 4, opt-in `policy.missingRequests: propose` / `--missing-requests`): requests only, never limits; limit-only containers untouched; QoS before/after from effective values (`Container.PodRequests` from the running pod, read only when proposing; `Recommendation.QoSChange`), ⚠ QoS section in the PR body, `qos_change` in json-v1; manifest insert of a missing `resources` block (`yamledit.InsertContainerResources`, goldens); the default skip now says how to opt in (`no_requests`).
 - [ ] Multi-container HPA model uses the summed pod CPU. Validate against real HPA behaviour.
 
 ## Weeks 5–6: locate → patch → validate → PR (§9, §10)

@@ -27,6 +27,8 @@ type Inventory interface {
 	ListWorkloads(ctx context.Context, f kube.Filter) ([]domain.Workload, error)
 	ListNodes(ctx context.Context) ([]kube.Node, error)
 	NodesForWorkloads(ctx context.Context, ws []domain.Workload) (map[domain.WorkloadRef][]kube.Node, error)
+	// AttachPodRequests fills Container.PodRequests from running pods (policy.missingRequests).
+	AttachPodRequests(ctx context.Context, ws []domain.Workload) error
 	// NamespaceLabels returns labels per namespace (cost-allocation fallback).
 	NamespaceLabels(ctx context.Context) (map[string]map[string]string, error)
 }
@@ -48,6 +50,7 @@ type RatesFunc func(nodes []kube.Node) (cpuCoreHour, memGiBHour float64, unknown
 type scanFlags struct {
 	kubeconfig, kubeContext, selector, promURL, window string
 	namespaces                                         []string
+	missingRequests                                    string // --missing-requests ("" = config)
 }
 
 func newScanCommand(deps Deps) *cobra.Command {
@@ -118,6 +121,9 @@ func gatherCtx(ctx context.Context, deps Deps, fl *scanFlags, configPath string,
 	if err != nil {
 		return nil, err
 	}
+	if v := fl.missingRequests; v != "" && v != "leave" && v != "propose" {
+		return nil, fmt.Errorf("--missing-requests must be leave|propose, got %q", v)
+	}
 	d := &clusterData{cfg: cfg, window: time.Duration(cfg.Window)}
 	if fl.window != "" {
 		if d.window, err = config.ParseDuration(fl.window); err != nil {
@@ -141,6 +147,12 @@ func gatherCtx(ctx context.Context, deps Deps, fl *scanFlags, configPath string,
 		return nil, fmt.Errorf("list workloads in %s: %w", fl.kubeContext, err)
 	}
 	d.scannedAt = time.Now()
+	if proposesMissing(cfg.Policy, fl.missingRequests) {
+		// Only then: what the pods were admitted with (LimitRange defaults), for cost and QoS.
+		if err := inv.AttachPodRequests(ctx, d.workloads); err != nil {
+			return nil, fmt.Errorf("pod requests in %s: %w", fl.kubeContext, err)
+		}
+	}
 	if a := cfg.CostAllocation; len(a.Labels) > 0 && a.NamespaceFallback {
 		if d.nsLabels, err = inv.NamespaceLabels(ctx); err != nil {
 			return nil, fmt.Errorf("namespace labels in %s: %w", fl.kubeContext, err)
@@ -360,4 +372,22 @@ func uniqueTypes(types []string) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// proposesMissing reports whether any workload may get requests proposed this run: the flag
+// decides when set, else the policy or any profile.
+func proposesMissing(p config.Policy, flag string) bool {
+	if flag != "" {
+		return flag == "propose"
+	}
+	if p.MissingRequests == "propose" {
+		return true
+	}
+	ps := p.Profiles
+	for _, v := range []*string{ps.Stateless.MissingRequests, ps.Stateful.MissingRequests, ps.CronJob.MissingRequests, ps.JVM.MissingRequests, ps.GPU.MissingRequests} {
+		if v != nil && *v == "propose" {
+			return true
+		}
+	}
+	return false
 }
