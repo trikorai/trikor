@@ -280,6 +280,16 @@ func TestLocateHelmRelease(t *testing.T) {
 			hr:      helmRelease("shop", "shop", chartSpec("./charts/missing", "GitRepository", nil)),
 			wantErr: "Chart.yaml",
 		},
+		{
+			name:    "parent traversal in valuesFiles refused",
+			hr:      helmRelease("shop", "shop", chartSpec("./charts/shop", "GitRepository", map[string]any{"valuesFiles": []any{"../secret.yaml"}})),
+			wantErr: "must stay inside the chart directory",
+		},
+		{
+			name:    "absolute path in valuesFiles refused",
+			hr:      helmRelease("shop", "shop", chartSpec("./charts/shop", "GitRepository", map[string]any{"valuesFiles": []any{"/etc/passwd"}})),
+			wantErr: "must stay inside the chart directory",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

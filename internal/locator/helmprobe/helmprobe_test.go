@@ -160,6 +160,8 @@ func TestRenderRefusesFlagLikeArgs(t *testing.T) {
 		{"empty", "", "/c", nil, "invalid helm release name"},
 		{"flag as chart dir", "shop", "--kube-context=prod", nil, "must not start with"},
 		{"flag as values file", "shop", "-x", []string{"v.yaml"}, "must not start with"},
+		{"flag values entry", "shop", "/c", []string{"-f"}, "must be relative and not start with"},
+		{"abs values file", "shop", "/c", []string{"/etc/passwd"}, "must be relative and not start with"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

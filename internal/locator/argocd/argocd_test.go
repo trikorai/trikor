@@ -127,6 +127,16 @@ func TestLocate(t *testing.T) {
 			wantErr: "multi-source",
 		},
 		{
+			name:    "parent traversal in valueFiles refused",
+			app:     app("shop", src("charts/shop", map[string]any{"helm": map[string]any{"valueFiles": []any{"../secret.yaml"}}}), byStatus),
+			wantErr: "must stay inside the chart directory",
+		},
+		{
+			name:    "absolute path in valueFiles refused",
+			app:     app("shop", src("charts/shop", map[string]any{"helm": map[string]any{"valueFiles": []any{"/etc/passwd"}}}), byStatus),
+			wantErr: "must stay inside the chart directory",
+		},
+		{
 			name: "no matching app",
 			app:  app("other", src("apps/shop", nil)),
 		},

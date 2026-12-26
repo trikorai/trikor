@@ -242,7 +242,7 @@ func recommendContainer(c domain.Container, u domain.UsageStats, p Policy, w dom
 	// Adding a CPU limit where none existed (match-request) is a constraint, not an increase.
 	o.increase = prop.CPURequestMilli > cur.CPURequestMilli || prop.MemRequestBytes > cur.MemRequestBytes ||
 		(cur.CPULimitMilli > 0 && prop.CPULimitMilli > cur.CPULimitMilli)
-	o.jvmMem = c.IsJVM && prop.MemRequestBytes != cur.MemRequestBytes
+	o.jvmMem = c.IsJVM && (prop.MemRequestBytes != cur.MemRequestBytes || prop.MemLimitBytes != cur.MemLimitBytes)
 	if o.jvmMem {
 		o.addReason("jvm: heap flag (-Xmx / MaxRAMPercentage) may also need changing")
 	}
@@ -265,7 +265,11 @@ func (o *containerOutcome) recommendCPU(u domain.UsageStats, p Policy) {
 	target := max(p.MinCPUMilli, roundUp(ceilMul(stat, 1+p.CPUHeadroom), p.RoundCPUMilli))
 	if o.throttled && target < cur.CPURequestMilli {
 		target = cur.CPURequestMilli
-		o.addReason("cpu: throttled %.1f%% of periods (> %.0f%%) — request not reduced", u.CPUThrottlePct*100, p.ThrottleThreshold*100)
+		if math.IsNaN(u.CPUThrottlePct) {
+			o.addReason("cpu: throttling data unavailable (treated as throttled) — request not reduced")
+		} else {
+			o.addReason("cpu: throttled %.1f%% of periods (> %.0f%%) — request not reduced", u.CPUThrottlePct*100, p.ThrottleThreshold*100)
+		}
 	} else {
 		o.addReason("cpu: %s %s, +%.0f%% headroom → %s (was %s)", label, fmtCPU(stat), p.CPUHeadroom*100, fmtCPU(target), fmtCPU(cur.CPURequestMilli))
 	}
@@ -615,6 +619,9 @@ func confidence(w domain.Workload, outs []containerOutcome) (domain.Confidence, 
 		return fmt.Sprintf("container %q was OOMKilled in the window: its memory is not reduced", o.rec.Container)
 	})
 	first(func(o containerOutcome) bool { return o.throttled }, func(o containerOutcome) string {
+		if math.IsNaN(o.rec.Usage.CPUThrottlePct) {
+			return fmt.Sprintf("container %q CPU throttling data unavailable (treated as throttled): its CPU request is not reduced", o.rec.Container)
+		}
 		return fmt.Sprintf("container %q CPU throttled %.1f%% of periods: its CPU request is not reduced", o.rec.Container, o.rec.Usage.CPUThrottlePct*100)
 	})
 	first(func(o containerOutcome) bool { return o.proposedMissing }, func(o containerOutcome) string {

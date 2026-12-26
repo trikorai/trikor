@@ -177,7 +177,7 @@ func TestRecommend(t *testing.T) {
 			},
 			want:       domain.Resources{CPURequestMilli: 1000, CPULimitMilli: 2500, MemRequestBytes: 512 * mi, MemLimitBytes: 512 * mi},
 			wantConf:   domain.Medium,
-			wantReason: "request not reduced",
+			wantReason: "throttling data unavailable",
 		},
 		{
 			// No CPU limit in Git, yet throttled (e.g. a LimitRange injects one into the pods): a new
@@ -266,6 +266,19 @@ func TestRecommend(t *testing.T) {
 			name:       "JVM memory change lowers confidence",
 			mutate:     func(w *domain.Workload, _ map[string]domain.UsageStats, _ *Policy) { w.Containers[0].IsJVM = true },
 			want:       domain.Resources{CPURequestMilli: 500, CPULimitMilli: 1000, MemRequestBytes: 512 * mi, MemLimitBytes: 512 * mi},
+			wantConf:   domain.Medium,
+			wantReason: "jvm: heap flag",
+		},
+		{
+			// Limit cut alone still changes what -XX:MaxRAMPercentage computes for a JVM heap.
+			name: "JVM memory limit-only change lowers confidence",
+			mutate: func(w *domain.Workload, u map[string]domain.UsageStats, p *Policy) {
+				w.Containers[0].IsJVM = true
+				w.Containers[0].Current = domain.Resources{CPURequestMilli: 500, MemRequestBytes: 512 * mi, MemLimitBytes: gi}
+				setUsage(u, func(s *domain.UsageStats) { s.CPUP95Milli = 430; s.MemP99Bytes = 420 * mi; s.MemMaxBytes = 420 * mi })
+				p.MinMonthlySaving = 0
+			},
+			want:       domain.Resources{CPURequestMilli: 500, MemRequestBytes: 512 * mi, MemLimitBytes: 512 * mi},
 			wantConf:   domain.Medium,
 			wantReason: "jvm: heap flag",
 		},
@@ -444,6 +457,19 @@ func TestRecommend(t *testing.T) {
 				t.Errorf("reasons missing %q:\n%s", tt.wantReason, strings.Join(got.Containers[0].Reasons, "\n"))
 			}
 		})
+	}
+}
+
+func TestRecommendNaNThrottleNoLiteralNaN(t *testing.T) {
+	w, u := base()
+	setUsage(u, func(s *domain.UsageStats) { s.CPUThrottlePct = math.NaN(); s.CPUMaxMilli = 1900 })
+	got := Recommend(w, u, DefaultPolicy(), testRates)
+	if got.Skipped {
+		t.Fatalf("unexpected skip: %v", got.Rejections)
+	}
+	all := strings.Join(append(append([]string{}, got.Containers[0].Reasons...), got.ConfidenceReasons...), "\n")
+	if strings.Contains(all, "NaN%") {
+		t.Errorf("literal NaN%% leaked into output:\n%s", all)
 	}
 }
 

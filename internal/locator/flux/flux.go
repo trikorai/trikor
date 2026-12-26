@@ -270,6 +270,11 @@ func (l *Locator) locateHelmRelease(ctx context.Context, hr *unstructured.Unstru
 		return nil, fmt.Errorf("%s: no Chart.yaml at %s in the repo: %w", describe(hr), chartPath, yamledit.ErrUnsupported)
 	}
 	valueFiles, _, _ := unstructured.NestedStringSlice(chart, "valuesFiles")
+	for _, f := range valueFiles {
+		if filepath.IsAbs(f) || !filepath.IsLocal(filepath.Clean(filepath.FromSlash(f))) {
+			return nil, fmt.Errorf("%s: helm values file %q must stay inside the chart directory", describe(hr), f)
+		}
+	}
 	inline, _, _ := unstructured.NestedMap(hr.Object, "spec", "values")
 
 	loc := domain.SourceLocation{

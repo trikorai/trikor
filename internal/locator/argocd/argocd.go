@@ -161,6 +161,9 @@ func (l *Locator) helmLocation(ctx context.Context, app *unstructured.Unstructur
 		if strings.HasPrefix(f, "$") {
 			return nil, fmt.Errorf("argocd app %s: multi-source value file %q is not supported: %w", app.GetName(), f, yamledit.ErrUnsupported)
 		}
+		if filepath.IsAbs(f) || !filepath.IsLocal(filepath.Clean(filepath.FromSlash(f))) {
+			return nil, fmt.Errorf("argocd app %s: helm values file %q must stay inside the chart directory", app.GetName(), f)
+		}
 	}
 	release, _, _ := unstructured.NestedString(src, "helm", "releaseName")
 	if release == "" {

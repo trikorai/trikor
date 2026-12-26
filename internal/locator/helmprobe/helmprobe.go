@@ -48,8 +48,11 @@ func (r ExecRenderer) RenderIn(ctx context.Context, release, namespace, chartDir
 		return nil, fmt.Errorf("helm chart dir %q must not start with '-'", chartDir)
 	}
 	for _, f := range valueFiles {
-		if strings.HasPrefix(f, "-") || strings.HasPrefix(filepath.Join(chartDir, f), "-") {
-			return nil, fmt.Errorf("helm values file %q must not start with '-'", f)
+		// Reject flags and absolute paths. ".." is checked by callers reading cluster CRs
+		// (argocd, flux), because argocd/remote.go passes filepath.Rel paths from the repo to
+		// the cached chart directory.
+		if strings.HasPrefix(f, "-") || strings.HasPrefix(filepath.Join(chartDir, f), "-") || filepath.IsAbs(f) {
+			return nil, fmt.Errorf("helm values file %q must be relative and not start with '-'", f)
 		}
 	}
 	tmp, err := os.CreateTemp("", "trikor-probe-*.yaml")

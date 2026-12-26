@@ -2,6 +2,7 @@ package verify
 
 import (
 	"bytes"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -86,6 +87,14 @@ func TestEvaluate(t *testing.T) {
 		{
 			name: "low coverage is inconclusive", live: liveWith(expect, func() domain.UsageStats { u := healthy(); u.DataCoverage = 0.5; return u }()),
 			wantStatus: InsufficientData, wantResult: "inconclusive", reason: "50% data coverage",
+		},
+		{
+			name: "NaN coverage fails closed as inconclusive", live: liveWith(expect, func() domain.UsageStats { u := healthy(); u.DataCoverage = math.NaN(); return u }()),
+			wantStatus: InsufficientData, wantResult: "inconclusive", reason: "data coverage",
+		},
+		{
+			name: "NaN throttling fraction fails closed as inconclusive", live: liveWith(expect, func() domain.UsageStats { u := healthy(); u.CPUThrottlePct = math.NaN(); return u }()),
+			wantStatus: InsufficientData, wantResult: "inconclusive", reason: "no CPU throttling data",
 		},
 		{
 			name: "an OOM kill counts even with low coverage", live: liveWith(expect, func() domain.UsageStats {
