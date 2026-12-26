@@ -112,6 +112,9 @@ func Candidates(chartDir, container string) []string {
 type Result struct {
 	ValuesFile string // relative to the chart dir: the most specific file that sets Path
 	Path       string // e.g. "api.resources"
+	// Insert is true when no values file sets Path yet: the patcher adds it to ValuesFile, the
+	// highest-precedence file, and validation must confirm it by rendering.
+	Insert bool
 }
 
 // Find probes each candidate and returns the verified key and the values file to edit.
@@ -125,11 +128,8 @@ func Find(ctx context.Context, r Renderer, release, chartDir string, valueFiles 
 		if !hasSentinel(out, w, container) {
 			continue
 		}
-		file, err := owningFile(chartDir, valueFiles, path)
-		if err != nil {
-			return Result{}, err
-		}
-		return Result{ValuesFile: file, Path: path}, nil
+		file, insert := owningFile(chartDir, valueFiles, path)
+		return Result{ValuesFile: file, Path: path, Insert: insert}, nil
 	}
 	return Result{}, fmt.Errorf("no values key controls %s container %q (probed %v): %w",
 		w, container, Candidates(chartDir, container), yamledit.ErrUnsupported)
@@ -191,9 +191,10 @@ func hasContainer(obj *yaml.Node, name string) bool {
 	})
 }
 
-// owningFile returns the most specific values file that already sets path:
-// later valueFiles first, then the chart's values.yaml.
-func owningFile(chartDir string, valueFiles []string, path string) (string, error) {
+// owningFile returns the most specific values file that already sets path (later valueFiles
+// first, then the chart's values.yaml); `{}` and null are placeholders and do not count. When none does, it returns the highest-precedence file
+// (the last valueFiles entry, else values.yaml) with insert=true.
+func owningFile(chartDir string, valueFiles []string, path string) (file string, insert bool) {
 	files := slices.Clone(valueFiles)
 	slices.Reverse(files)
 	files = append(files, "values.yaml")
@@ -206,9 +207,9 @@ func owningFile(chartDir string, valueFiles []string, path string) (string, erro
 		if err != nil || len(docs) == 0 {
 			continue
 		}
-		if yamledit.LookupPath(docs[0], path) != nil {
-			return f, nil
+		if n := yamledit.LookupPath(docs[0], path); n != nil && !yamledit.IsEmptyValue(n) {
+			return f, false
 		}
 	}
-	return "", fmt.Errorf("key %q controls resources but no values file sets it yet (adding keys is not supported in v0.1): %w", path, yamledit.ErrUnsupported)
+	return files[0], true
 }

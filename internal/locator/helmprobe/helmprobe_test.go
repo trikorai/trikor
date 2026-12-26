@@ -81,8 +81,8 @@ func TestFind(t *testing.T) {
 		valueFiles []string
 		want       Result
 	}{
-		{"most specific values file wins", []string{"values-prod.yaml"}, Result{"values-prod.yaml", "backend.api.resources"}},
-		{"falls back to chart values.yaml", []string{"values-empty.yaml"}, Result{"values.yaml", "backend.api.resources"}},
+		{"most specific values file wins", []string{"values-prod.yaml"}, Result{ValuesFile: "values-prod.yaml", Path: "backend.api.resources"}},
+		{"falls back to chart values.yaml", []string{"values-empty.yaml"}, Result{ValuesFile: "values.yaml", Path: "backend.api.resources"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -112,7 +112,7 @@ func TestFindWithRealHelm(t *testing.T) {
 	}
 	got, err := Find(context.Background(), ExecRenderer{}, "shop", chart(t), []string{"values-prod.yaml"},
 		domain.WorkloadRef{Kind: domain.Deployment, Name: "shop-api"}, "api")
-	if err != nil || got != (Result{"values-prod.yaml", "backend.api.resources"}) {
+	if err != nil || got != (Result{ValuesFile: "values-prod.yaml", Path: "backend.api.resources"}) {
 		t.Errorf("Find = %+v, %v", got, err)
 	}
 }
@@ -173,5 +173,55 @@ func TestRenderRefusesFlagLikeArgs(t *testing.T) {
 		if err := validRelease(ok); err != nil {
 			t.Errorf("validRelease(%q) = %v", ok, err)
 		}
+	}
+}
+
+// Nobody sets the key: insert it into the highest-precedence values file (the last valueFiles
+// entry), or the chart's values.yaml when there are none.
+func TestFindInsertTarget(t *testing.T) {
+	dir := chart(t)
+	if err := os.WriteFile(filepath.Join(dir, "values.yaml"), []byte("backend:\n  api:\n    image: x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "values-b.yaml"), []byte("replicas: 2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w := domain.WorkloadRef{Kind: domain.Deployment, Name: "shop-api"}
+	tests := []struct {
+		name       string
+		valueFiles []string
+		want       Result
+	}{
+		{"last values file wins", []string{"values-empty.yaml", "values-b.yaml"}, Result{ValuesFile: "values-b.yaml", Path: "backend.api.resources", Insert: true}},
+		{"no values files: chart values.yaml", nil, Result{ValuesFile: "values.yaml", Path: "backend.api.resources", Insert: true}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Find(context.Background(), &fakeRenderer{}, "shop", dir, tt.valueFiles, w, "api")
+			if err != nil || got != tt.want {
+				t.Errorf("Find = %+v, %v; want %+v", got, err, tt.want)
+			}
+		})
+	}
+}
+
+// A chart default of `resources: {}` (or null) is a placeholder, not a setting: the key goes to
+// the highest-precedence file, so the change stays scoped to this deployment's values.
+func TestFindEmptyDefaultIsUnset(t *testing.T) {
+	dir := chart(t)
+	if err := os.WriteFile(filepath.Join(dir, "values.yaml"), []byte("backend:\n  api:\n    resources: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w := domain.WorkloadRef{Kind: domain.Deployment, Name: "shop-api"}
+	got, err := Find(context.Background(), &fakeRenderer{}, "shop", dir, []string{"values-empty.yaml"}, w, "api")
+	want := Result{ValuesFile: "values-empty.yaml", Path: "backend.api.resources", Insert: true}
+	if err != nil || got != want {
+		t.Errorf("Find = %+v, %v; want %+v", got, err, want)
+	}
+	// Without override files, the chart's own values.yaml is the only place to put it.
+	got, err = Find(context.Background(), &fakeRenderer{}, "shop", dir, nil, w, "api")
+	want = Result{ValuesFile: "values.yaml", Path: "backend.api.resources", Insert: true}
+	if err != nil || got != want {
+		t.Errorf("Find = %+v, %v; want %+v", got, err, want)
 	}
 }

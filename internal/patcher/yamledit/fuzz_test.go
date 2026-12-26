@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"strings"
 	"testing"
 
 	"sigs.k8s.io/kustomize/kyaml/yaml"
@@ -209,4 +210,33 @@ func takeTarget(doc any) domain.Resources {
 		delete(m, "r")
 	}
 	return got
+}
+
+// FuzzInsertResources: never panics, and anything it returns passed verifyInsert (only the new
+// mapping was added), so it must parse and contain the proposed values at the path.
+func FuzzInsertResources(f *testing.F) {
+	for _, s := range []string{
+		"api:\n  image: x\n", "", "# c\n", "api: {}\n", "a: 1\nb:\n  c: 2\n", "api:\n  resources: {}\n",
+		"api:\r\n  image: x\r\n", "x: &a\n  y: 1\nz: *a\n", "api: [1]\n", "---\na: 1\n---\nb: 2\n",
+	} {
+		f.Add(s, "api.resources", uint8(0))
+		f.Add(s, "server.api.resources", uint8(1))
+	}
+	f.Fuzz(func(t *testing.T, src, path string, doc uint8) {
+		if path == "" || strings.Contains(path, "..") || strings.HasPrefix(path, ".") || strings.HasSuffix(path, ".") {
+			return
+		}
+		prop := domain.Resources{CPURequestMilli: 100, MemRequestBytes: 64 << 20}
+		out, err := InsertResources([]byte(src), int(doc%3), path, prop)
+		if err != nil {
+			return
+		}
+		docs, err := ParseDocs(out)
+		if err != nil {
+			t.Fatalf("output does not parse: %v\n%s", err, out)
+		}
+		if len(docs) == 0 {
+			t.Fatalf("no documents in output:\n%s", out)
+		}
+	})
 }

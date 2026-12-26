@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -151,6 +152,14 @@ func TestLocate(t *testing.T) {
 			}
 			if got == nil || got.FilePath != tt.want.FilePath || got.Format != tt.want.Format || got.Strategy != tt.want.Strategy || got.Revision != "main" {
 				t.Fatalf("got %+v, want %+v", got, tt.want)
+			}
+			if tt.want.Format == domain.HelmValues {
+				want := &domain.ChartRef{Dir: "charts/shop", Release: "shop", ValueFiles: []string{"charts/shop/values-prod.yaml"}}
+				if !reflect.DeepEqual(got.Chart, want) {
+					t.Errorf("Chart = %+v, want %+v", got.Chart, want)
+				}
+			} else if got.Chart != nil {
+				t.Errorf("non-Helm location must not carry a chart: %+v", got.Chart)
 			}
 		})
 	}

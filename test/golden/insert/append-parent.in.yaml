@@ -1,0 +1,6 @@
+# api settings
+api:
+  image: shop/api:1.2 # pinned
+  replicas: 2
+
+# trailing note

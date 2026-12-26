@@ -22,6 +22,9 @@ import (
 // ErrUnsupported marks YAML shapes this editor deliberately does not handle (e.g. flow style).
 var ErrUnsupported = errors.New("unsupported yaml shape")
 
+// ErrPathNotFound means a values path is not in the file at all (it may be inserted).
+var ErrPathNotFound = errors.New("values path not present")
+
 // ParseDocs decodes every document in src, keeping line/column positions.
 func ParseDocs(src []byte) ([]*yaml.Node, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(src))
@@ -81,7 +84,7 @@ func PathNode(docs []*yaml.Node, path string) (*yaml.Node, error) {
 		}
 	}
 	if found == nil {
-		return nil, fmt.Errorf("values path %q not present in file", path)
+		return nil, fmt.Errorf("values path %q: %w", path, ErrPathNotFound)
 	}
 	return found, nil
 }

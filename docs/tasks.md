@@ -61,8 +61,8 @@ The living checklist. Agents should update it when they finish a task. § number
 - [x] `trikor pr --repo <url|path> [--repo-url] [--base] [--create-pr] [--confidence medium]`. Dry run by default. The user's repo is never modified.
 - [x] Real GitHub PR: `trikor pr --create-pr` from the lab opened https://github.com/trikorai/trikor-lab-gitops/pull/1 (one file, +6/−6, only `resources`; evidence + rollback in the body); a rerun updated the same PR (dedupe). Test repo `trikorai/trikor-lab-gitops` is public: upstream Online Boutique manifests only.
 - [x] Live ArgoCD 3.6.7 (core): Application with no auto-sync → `found via argocd` through `status.resources` (no instance label yet). Live Flux 2.10.2: GitRepository + Kustomization (prune off; no spec changes, no restarts) → `found via flux`. Both installed on the kind lab; Flux is still reconciling `boutique` from the test repo (interval 10m).
-- [ ] Helm: adding a key that no values file sets yet is unsupported (v0.1). Multi-source `$values` is unsupported.
-- [ ] Helm validation compares values only (no full before/after render), because the chart dir isn't in `SourceLocation` (that's a domain type, so **ask before adding fields**).
+- [x] Helm: a key no values file sets yet is added to the highest-precedence file (`yamledit.InsertResources`, golden files for every shape; `{}`/null count as unset). Multi-source `$values`: v0.2 item 3b.
+- [x] Helm validation renders the chart before and after (`SourceLocation.Chart`, approved), twice each to detect non-deterministic charts; tested with the real `helm`.
 - [x] Kustomize JSON6902 patches (`target:`) are ignored, so a new SMP is added instead. Checked on the corpus (0 broken) and with real `kubectl kustomize` tests; trikor now registers its own SMP with a `target:` too.
 - [x] `locator/flux`, `locator/helmlabels`, GitLab provider (`provider/gitlab`); locator chain in main: ArgoCD → Flux → Helm labels → search.
 
@@ -125,7 +125,7 @@ product decision (e.g. propose unset requests).
 - [x] E. `make e2e` (`test/e2e/run.sh`): 8 checks of every command against the live lab: context refusals, scan, recommend, report ×3, pr dry run (diff only touches resources, lab repo untouched), MCP over stdio, live PromQL. Verified it fails on broken preconditions.
 - [x] F. `make vuln`: Go 1.27.4 stdlib + golang.org/x/net v0.57.0 had 9 reachable vulnerabilities; now Go 1.27.5 + x/net v0.64.0, "No vulnerabilities found".
 - [x] D. `FuzzSetResources` in `patcher/yamledit` (invariant: decoded YAML differs only in the target values). Found 5 editor bugs; ~6M execs clean after the fixes.
-- [ ] Open: Helm validation compares values files only. The corpus harness does a full before/after render and found no problem, but the product can't until the chart dir is in `SourceLocation` (domain change, **ask first**).
+- [x] Helm validation now renders the chart in the product too (v0.2 item 3a).
 - [x] Flux `HelmRelease` inline `spec.values` (2026-12-14, "match by values", see Decisions). Corpus onedr0p/home-ops: 26 pass, 14 unsupported (top-level `spec.values.resources`), 0 broken.
 - [ ] Open: top-level `spec.values.resources` (single-workload charts: echo, recyclarr, cloudnative-pg …, 14 in onedr0p) and per-component maps (`resources.osd`, rook-ceph). Would need a rule for which container a top-level block controls; decide if wanted.
 - [ ] Open: ArgoCD remote charts (Application `spec.source.chart` from a Helm repo, values inline in the Application) are unsupported.

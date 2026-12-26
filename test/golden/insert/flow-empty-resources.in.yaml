@@ -1,0 +1,4 @@
+api:
+  image: x
+  resources: {}
+  port: 80

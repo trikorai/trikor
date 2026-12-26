@@ -1,0 +1,11 @@
+image: shop/api:1.2
+service:
+  port: 80
+server:
+  api:
+    resources:
+      requests:
+        cpu: 250m
+        memory: 256Mi
+      limits:
+        memory: 512Mi

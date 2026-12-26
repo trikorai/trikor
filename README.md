@@ -316,7 +316,7 @@ it never computes them.
 |---|---|
 | Raw manifests | Supported. Tested end to end on the lab cluster (dry run) and on a corpus of public GitOps repos |
 | Kustomize (bases and overlays) | Supported. Golden-file tests and the public-repo corpus |
-| Helm values (verified by a test render) | Supported. Only keys a values file already sets; multi-source `$values` not yet |
+| Helm values (verified by a full before/after render) | Supported, including keys no values file sets yet (added to the highest-precedence file); multi-source `$values` not yet |
 | ArgoCD Applications | Supported. Tested against a live ArgoCD 3.6 (located via the Application, before any sync) and the corpus; remote Helm-repo charts not yet |
 | Flux Kustomization / HelmRelease (chart in Git, or inline `spec.values` per container) | Supported. Kustomization tested against a live Flux 2.10; HelmRelease unit- and corpus-tested |
 | ArgoCD ApplicationSets, Helmfile, umbrella charts | Later |

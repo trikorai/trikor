@@ -1,0 +1,13 @@
+kind: Application
+metadata:
+  name: one
+---
+kind: Application
+metadata:
+  name: two
+spec:
+  source:
+    helm:
+      valuesObject:
+        api:
+          image: x

@@ -1,0 +1,5 @@
+# chart defaults
+api:
+  image:
+    repository: shop/api
+  resources: {} # set per environment

@@ -24,6 +24,9 @@ import (
 type Validator struct {
 	// KustomizeBuild renders an overlay dir; defaults to `kubectl kustomize` (local only, no cluster).
 	KustomizeBuild func(ctx context.Context, dir string) ([]byte, error)
+	// HelmRender renders a chart dir with values files relative to it (`helm template`, local
+	// only). Wired in main; nil = Helm values are checked as values only.
+	HelmRender func(ctx context.Context, release, chartDir string, valueFiles []string) ([]byte, error)
 }
 
 // Snapshot returns what Check compares: the manifest file, the rendered overlay, or the values file.
@@ -40,6 +43,9 @@ func (v Validator) Snapshot(ctx context.Context, repoDir string, loc domain.Sour
 		b, err := os.ReadFile(path)
 		if err != nil {
 			return nil, fmt.Errorf("snapshot %s: %w", loc.FilePath, err)
+		}
+		if loc.Format == domain.HelmValues && loc.Chart != nil && loc.Chart.Dir != "" && v.HelmRender != nil {
+			return v.helmSnapshot(ctx, repoDir, loc.Chart, b)
 		}
 		return b, nil
 	default:
@@ -63,7 +69,7 @@ func KubectlKustomize(ctx context.Context, dir string) ([]byte, error) {
 // which must equal the proposed values.
 func (Validator) Check(before, after []byte, loc domain.SourceLocation, rec domain.Recommendation) error {
 	if loc.Format == domain.HelmValues {
-		return checkValues(before, after, loc.YAMLPaths, rec)
+		return checkHelm(before, after, loc.YAMLPaths, rec)
 	}
 	return checkObjects(before, after, rec)
 }

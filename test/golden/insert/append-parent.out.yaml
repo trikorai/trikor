@@ -1,0 +1,12 @@
+# api settings
+api:
+  image: shop/api:1.2 # pinned
+  replicas: 2
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      memory: 512Mi
+
+# trailing note

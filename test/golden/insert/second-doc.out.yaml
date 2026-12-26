@@ -1,0 +1,19 @@
+kind: Application
+metadata:
+  name: one
+---
+kind: Application
+metadata:
+  name: two
+spec:
+  source:
+    helm:
+      valuesObject:
+        api:
+          image: x
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              memory: 512Mi

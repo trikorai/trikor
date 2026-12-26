@@ -88,8 +88,11 @@ func TestEditErrors(t *testing.T) {
 		want  string
 	}{
 		{"no path for container", in, map[string]string{}, "no values path"},
-		{"path missing in file", in, map[string]string{"api": "backend.resources"}, "not present"},
-		{"empty resources mapping", in, map[string]string{"api": "worker.resources"}, "unsupported"},
+		// A missing key or `resources: {}` is now inserted (TestEditInsertGolden); these shapes are still refused.
+		{"scalar on the path", []byte("api: shop/api:1.2\n"), map[string]string{"api": "api.resources"}, "not a mapping"},
+		{"non-empty flow mapping on the path", []byte("api: {image: x}\n"), map[string]string{"api": "api.resources"}, "flow mapping"},
+		{"null resources", []byte("api:\n  resources:\n"), map[string]string{"api": "api.resources"}, "not a mapping"},
+		{"alias on the path", []byte("base: &b\n  image: x\napi: *b\n"), map[string]string{"api": "api.resources"}, "anchor"},
 		{"empty file", []byte(""), map[string]string{"api": "api.resources"}, "empty"},
 	}
 	for _, tt := range tests {
@@ -116,5 +119,31 @@ func TestApply(t *testing.T) {
 	testutil.Golden(t, "helm/values.out.yaml", got)
 	if !(Patcher{}).Supports(domain.HelmValues) {
 		t.Error("Supports")
+	}
+}
+
+// No values file sets the key yet: it is added to the target file (golden: only new lines).
+func TestEditInsertGolden(t *testing.T) {
+	rec := domain.Recommendation{
+		Workload: domain.WorkloadRef{Namespace: "shop", Kind: domain.Deployment, Name: "shop-api"},
+		Containers: []domain.ContainerRec{{
+			Container: "api",
+			Current:   domain.Resources{CPURequestMilli: 1000, MemRequestBytes: 2 << 30, MemLimitBytes: 2 << 30},
+			Proposed:  domain.Resources{CPURequestMilli: 350, MemRequestBytes: 768 << 20, MemLimitBytes: 768 << 20},
+		}},
+	}
+	for _, name := range []string{"insert", "insert-empty-default"} {
+		t.Run(name, func(t *testing.T) {
+			out, err := Edit(testutil.ReadGolden(t, "helm/"+name+".in.yaml"), map[string]string{"api": "api.resources"}, rec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			testutil.Golden(t, "helm/"+name+".out.yaml", out)
+		})
+	}
+	// A multi-document file cannot say which document should get the new key: refused.
+	multi := []byte("kind: OCIRepository\n---\napi:\n  image: x\n---\napi:\n  image: y\n")
+	if _, err := Edit(multi, map[string]string{"api": "api.resources"}, rec); err == nil || !strings.Contains(err.Error(), "document") {
+		t.Errorf("err = %v", err)
 	}
 }

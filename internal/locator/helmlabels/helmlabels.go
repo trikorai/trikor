@@ -267,10 +267,11 @@ func (l *Locator) resolve(ctx context.Context, release, file string, w domain.Wo
 func (l *Locator) probe(ctx context.Context, release, file string, w domain.Workload, loc *domain.SourceLocation) (*domain.SourceLocation, error) {
 	dir := path.Dir(file)
 	chartDir := filepath.Join(l.RepoDir, filepath.FromSlash(dir))
-	var valueFiles []string
+	var valueFiles, repoFiles []string
 	if base := path.Base(file); base != "values.yaml" {
-		valueFiles = []string{base}
+		valueFiles, repoFiles = []string{base}, []string{file}
 	}
+	loc.Chart = &domain.ChartRef{Dir: dir, Release: release, ValueFiles: repoFiles}
 	for _, c := range w.Containers {
 		res, err := helmprobe.Find(ctx, l.Helm, release, chartDir, valueFiles, w.Ref, c.Name)
 		if err != nil {

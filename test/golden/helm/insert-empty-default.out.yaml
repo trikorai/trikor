@@ -1,0 +1,10 @@
+# chart defaults
+api:
+  image:
+    repository: shop/api
+  resources: # set per environment
+    requests:
+      cpu: 350m
+      memory: 768Mi
+    limits:
+      memory: 768Mi

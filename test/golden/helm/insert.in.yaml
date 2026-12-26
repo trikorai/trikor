@@ -1,0 +1,5 @@
+# prod overrides for the shop chart
+replicaCount: 3
+api:
+  image:
+    tag: "1.4.2" # bumped by CI

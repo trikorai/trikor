@@ -589,7 +589,12 @@ Charts name resource keys differently (`resources`, `api.resources`, `deployment
 ### 9.2 Patching
 - Use `sigs.k8s.io/kustomize/kyaml` (`yaml.RNode`) for all edits — it preserves comments, key
   order, and formatting, producing minimal diffs.
-- **Helm:** edit the most specific values file in `valueFiles` (env overlay before base).
+- **Helm:** edit the most specific values file in `valueFiles` (env overlay before base) that
+  sets the key. `{}` and null are placeholders, not settings. When no file sets it, add the key to
+  the highest-precedence values file (the last `valueFiles` entry, else the chart's `values.yaml`)
+  with `yamledit.InsertResources`. It only adds lines (and expands an empty `{}`), keeps the file's
+  indentation and line endings, and refuses scalars, null, sequences, non-empty flow mappings,
+  anchors, aliases and merge keys on the path. Only a deterministic render can validate it (§9.3).
 - **Kustomize:** if the overlay already patches the container, edit that patch; otherwise add a
   strategic-merge patch file in the overlay and register it in `kustomization.yaml` — never
   edit a shared base used by other environments.
@@ -597,10 +602,13 @@ Charts name resource keys differently (`resources`, `api.resources`, `deployment
 
 ### 9.3 Validation (`validate`) — mandatory before any PR
 1. Snapshot before & after: Kustomize via `kubectl kustomize` (local only, no cluster), plain
-   manifests as parsed YAML, Helm as the values files (a full chart render is not yet part of the
-   product check; the corpus harness does one).
+   manifests as parsed YAML, Helm as the values file **plus a full `helm template` render**
+   (`SourceLocation.Chart`), taken twice to detect charts whose output changes per render
+   (random passwords, checksum annotations). A non-deterministic render falls back to the
+   values-level check, and then a newly added key is refused.
 2. Diff the snapshots; **fail if anything other than the target containers' `resources`
-   changed**, and refuse if the file's current values don't match the cluster (drift).
+   changed** (in the values file and, with a render, in every rendered object, so a key shared
+   by two workloads is caught), and refuse if the current values don't match the cluster (drift).
 3. Golden-file tests in CI for each patcher. (No schema check of rendered output yet.)
 
 ---

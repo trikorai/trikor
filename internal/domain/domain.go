@@ -182,4 +182,17 @@ type SourceLocation struct {
 	Format    SourceFormat
 	YAMLPaths map[string]string // container name → YAML path, e.g. "api.resources"
 	Strategy  string            // "argocd", "flux", "helm-labels", "search"
+	// Chart says how to render the Helm chart behind a HelmValues location, so validation can
+	// compare full renders before and after. nil for plain manifests and Kustomize.
+	Chart *ChartRef
+}
+
+// ChartRef is a Helm chart plus the inputs to render it.
+type ChartRef struct {
+	Dir        string   // chart directory relative to the repo; "" for a remote chart
+	RepoURL    string   // remote chart: https:// or oci:// repository
+	Name       string   // remote chart name
+	Version    string   // remote chart: exact version
+	Release    string   // release name used for rendering
+	ValueFiles []string // values files in Helm order (later wins), relative to the repo
 }

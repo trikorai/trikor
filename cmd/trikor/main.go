@@ -50,7 +50,7 @@ func main() {
 			NewOpener:  newOpener,
 			NewExplain: newExplain,
 			Patchers:   []prflow.Patcher{manifest.Patcher{}, helm.Patcher{}, kustomize.Patcher{}},
-			Validator:  validate.Validator{},
+			Validator:  validate.Validator{HelmRender: helmRender},
 		},
 	}
 	info := cli.WithModuleInfo(cli.BuildInfo{Version: version, Commit: commit, Date: date}, debug.ReadBuildInfo)
@@ -199,4 +199,9 @@ func gitChanges(ctx context.Context, dir, ref string, paths []string) (cli.GitCh
 		return cli.GitChanges{}, err
 	}
 	return cli.GitChanges{MergeBase: c.MergeBase, Paths: c.Paths, Base: c.Base}, nil
+}
+
+// helmRender renders a chart for validation with the same guarded `helm template` as probing.
+func helmRender(ctx context.Context, release, chartDir string, valueFiles []string) ([]byte, error) {
+	return helmprobe.ExecRenderer{}.Render(ctx, release, chartDir, valueFiles, nil)
 }

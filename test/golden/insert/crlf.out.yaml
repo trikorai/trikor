@@ -1,0 +1,8 @@
+api:
+  image: x
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      memory: 512Mi

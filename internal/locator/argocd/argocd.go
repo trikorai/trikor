@@ -159,6 +159,7 @@ func (l *Locator) helmLocation(ctx context.Context, app *unstructured.Unstructur
 	chartDir := filepath.Join(l.RepoDir, path)
 	loc.Format = domain.HelmValues
 	loc.YAMLPaths = map[string]string{}
+	loc.Chart = &domain.ChartRef{Dir: filepath.ToSlash(path), Release: release, ValueFiles: repoRelative(path, valueFiles)}
 	for _, c := range w.Containers {
 		res, err := helmprobe.Find(ctx, l.Helm, release, chartDir, valueFiles, w.Ref, c.Name)
 		if err != nil {
@@ -194,4 +195,16 @@ func normalize(u string) string {
 func fileExists(p string) bool {
 	_, err := os.Stat(p)
 	return err == nil
+}
+
+// repoRelative turns chart-relative values file paths into repo-relative ones.
+func repoRelative(chartPath string, files []string) []string {
+	if len(files) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(files))
+	for _, f := range files {
+		out = append(out, filepath.ToSlash(filepath.Join(chartPath, f)))
+	}
+	return out
 }

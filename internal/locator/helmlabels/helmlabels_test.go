@@ -3,6 +3,7 @@ package helmlabels
 import (
 	"context"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -228,6 +229,10 @@ func TestLocate(t *testing.T) {
 				if r != "shop" {
 					t.Errorf("rendered release %q, want shop", r)
 				}
+			}
+			// A probed location carries its chart, so validation can render before and after.
+			if len(fh.releases) > 0 && (got.Chart == nil || got.Chart.Dir != path.Dir(tt.wantFile) || got.Chart.Release != "shop") {
+				t.Errorf("probed location must carry the chart, got %+v", got.Chart)
 			}
 		})
 	}

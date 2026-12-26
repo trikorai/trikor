@@ -3,9 +3,12 @@
 package helm
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"sigs.k8s.io/kustomize/kyaml/yaml"
 
 	"github.com/trikorai/trikor/internal/domain"
 	"github.com/trikorai/trikor/internal/patcher/yamledit"
@@ -56,11 +59,22 @@ func Edit(src []byte, paths map[string]string, rec domain.Recommendation) ([]byt
 			return nil, fmt.Errorf("values file is empty")
 		}
 		res, err := yamledit.PathNode(docs, p)
-		if err != nil {
+		missing := errors.Is(err, yamledit.ErrPathNotFound) || (err == nil && res.Kind == yaml.MappingNode && yamledit.IsEmptyValue(res))
+		switch {
+		case missing:
+			// No values file sets this key yet: add it (validation renders the chart to confirm).
+			if len(docs) > 1 {
+				return nil, fmt.Errorf("container %s: %s is in no document of this %d-document file, and which one should get it is ambiguous: %w", c.Container, p, len(docs), yamledit.ErrUnsupported)
+			}
+			if src, err = yamledit.InsertResources(src, 0, p, c.Proposed); err != nil {
+				return nil, fmt.Errorf("container %s at %s: %w", c.Container, p, err)
+			}
+		case err != nil:
 			return nil, err
-		}
-		if src, err = yamledit.SetResources(src, res, c.Current, c.Proposed); err != nil {
-			return nil, fmt.Errorf("container %s at %s: %w", c.Container, p, err)
+		default:
+			if src, err = yamledit.SetResources(src, res, c.Current, c.Proposed); err != nil {
+				return nil, fmt.Errorf("container %s at %s: %w", c.Container, p, err)
+			}
 		}
 	}
 	return src, nil
