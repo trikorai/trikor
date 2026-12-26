@@ -4,6 +4,7 @@ import (
 	"context"
 	"reflect"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
@@ -182,5 +183,28 @@ func TestNewClientRefusesDisallowedContext(t *testing.T) {
 	}
 	if _, err := NewDynamicClient("", "EKS-PROD", DefaultAllowedContexts); err == nil {
 		t.Fatal("dynamic client: want error for disallowed context")
+	}
+}
+
+// CreatedAt carries metadata.creationTimestamp for the age guard, for every workload kind.
+func TestListWorkloadsCreatedAt(t *testing.T) {
+	created := metav1.NewTime(time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC))
+	m := meta("shop", "aged", nil)
+	m.CreationTimestamp = created
+	dep := &appsv1.Deployment{ObjectMeta: m, Spec: appsv1.DeploymentSpec{Template: podSpec(container("api", "100m", "", "64Mi", ""))}}
+	sm := meta("shop", "db", nil)
+	sm.CreationTimestamp = created
+	sts := &appsv1.StatefulSet{ObjectMeta: sm, Spec: appsv1.StatefulSetSpec{Template: podSpec(container("db", "100m", "", "64Mi", ""))}}
+	ws, err := NewInventory(fake.NewClientset(dep, sts), dynClient(), "kind-gitsize").ListWorkloads(context.Background(), Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ws) != 2 {
+		t.Fatalf("workloads = %d", len(ws))
+	}
+	for _, w := range ws {
+		if !w.CreatedAt.Equal(created.Time) {
+			t.Errorf("%s CreatedAt = %v, want %v", w.Ref.Name, w.CreatedAt, created.Time)
+		}
 	}
 }

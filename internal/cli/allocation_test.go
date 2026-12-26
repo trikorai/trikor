@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAllocationFor(t *testing.T) {
@@ -85,5 +86,21 @@ func TestScanGroupBy(t *testing.T) {
 	}
 	if strings.Contains(plain, "Idle by") {
 		t.Errorf("scan groups only when --group-by is given:\n%s", plain)
+	}
+}
+
+// The CLI passes the scan time and window to the recommender: a workload created an hour ago
+// is skipped with a 7d window; with zero CreatedAt (the default stub) it is not.
+func TestRecommendAgeGuard(t *testing.T) {
+	t.Chdir(t.TempDir())
+	metricsErr = nil
+	stubCreatedAt = time.Now().Add(-time.Hour)
+	t.Cleanup(func() { stubCreatedAt = time.Time{} })
+	out, err := run(t, "recommend", "--context", "kind-gitsize", "--prometheus", "http://p", "--window", "7d", "--confidence", "low", "--min-saving", "0", "--show-skipped")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "younger than the usage window: created ") || !strings.Contains(out, "ago, window 7d") {
+		t.Errorf("checkout must be skipped as too young:\n%s", out)
 	}
 }

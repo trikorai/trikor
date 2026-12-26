@@ -79,6 +79,7 @@ pricing ─────────────┘   (deterministic)  (ArgoCD/Fl
 - **Dry run by default.** Nothing is written anywhere unless you pass `--create-pr`.
 - **Conservative rules:**
   - Memory is never set below its observed peak.
+  - Workloads younger than the usage window are skipped: their history can't show a full cycle yet.
   - No reductions for workloads that were OOMKilled or CPU-throttled.
   - Never fights an autoscaler: workloads under an active VPA (any mode but `Off`) are skipped,
     memory is never lowered when an HPA scales on memory, KEDA external triggers are not modeled,
@@ -272,7 +273,7 @@ successful scan). A failed scan keeps serving the last good result and sets
 | `trikor_container_recommended_requests` / `trikor_container_recommended_limits` | … `resource` | Recommended values (absent for skipped workloads) |
 | `trikor_container_usage` | … `resource`, `quantile` (`0.5`, `0.95`, `0.99`, `1` = max) | Observed usage over the window |
 | `trikor_container_data_coverage_ratio` | … | Share of the window with usage samples |
-| `trikor_workload_skipped` | … `reason` | Why a workload is not resized: `low_coverage`, `below_min_saving`, `already_rightsized`, `vpa_active`, `hpa_no_saving`, `opted_out`, `autoscaler_unknown`, `no_usage_data`, `no_containers` |
+| `trikor_workload_skipped` | … `reason` | Why a workload is not resized: `too_young`, `low_coverage`, `below_min_saving`, `already_rightsized`, `vpa_active`, `hpa_no_saving`, `opted_out`, `autoscaler_unknown`, `no_usage_data`, `no_containers` |
 | `trikor_workloads` | `state` (`recommended`, `skipped`) | Counts |
 | `trikor_last_scan_success`, `trikor_last_scan_timestamp_seconds`, `trikor_last_scan_duration_seconds`, `trikor_scans_total` | `result` | Scanner health |
 | `trikor_info` | `version`, `window` | Build and settings |

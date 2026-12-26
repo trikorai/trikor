@@ -15,6 +15,7 @@ func TestRejectionCategory(t *testing.T) {
 		{"no meaningful change (already right-sized or within 10%)", "already_rightsized"},
 		{"HPA would scale out — no net saving", "hpa_no_saving"},
 		{"saving $0.86/month is below the $5.00 minimum", "below_min_saving"},
+		{"workload is younger than the usage window: created 3d ago, window 14d", "too_young"},
 		{"something new", "other"},
 		{"", "other"},
 	}

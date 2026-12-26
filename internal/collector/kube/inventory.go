@@ -160,6 +160,7 @@ func (i *Inventory) workload(meta metav1.ObjectMeta, kind domain.WorkloadKind, r
 		Containers:  cs,
 		Labels:      meta.Labels,
 		Annotations: meta.Annotations,
+		CreatedAt:   meta.CreationTimestamp.Time,
 	}
 }
 

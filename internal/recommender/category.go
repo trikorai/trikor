@@ -15,6 +15,7 @@ var categories = []struct{ prefix, category string }{
 	{"no meaningful change", "already_rightsized"},
 	{"HPA would scale out", "hpa_no_saving"},
 	{"saving $", "below_min_saving"},
+	{"workload is younger than the usage window", "too_young"},
 }
 
 // RejectionCategory returns the category of a rejection reason, or "other".

@@ -89,6 +89,8 @@ type clusterData struct {
 	ratesByRef map[domain.WorkloadRef]recommender.Rates
 	// nsLabels is read only when costAllocation uses the namespace fallback.
 	nsLabels map[string]map[string]string
+	// scannedAt is when the workloads were listed: the age guard's "now".
+	scannedAt time.Time
 }
 
 // ratesFor returns per-workload rates when known, otherwise the cluster-wide blend.
@@ -138,6 +140,7 @@ func gatherCtx(ctx context.Context, deps Deps, fl *scanFlags, configPath string,
 	if d.workloads, err = inv.ListWorkloads(ctx, filter); err != nil {
 		return nil, fmt.Errorf("list workloads in %s: %w", fl.kubeContext, err)
 	}
+	d.scannedAt = time.Now()
 	if a := cfg.CostAllocation; len(a.Labels) > 0 && a.NamespaceFallback {
 		if d.nsLabels, err = inv.NamespaceLabels(ctx); err != nil {
 			return nil, fmt.Errorf("namespace labels in %s: %w", fl.kubeContext, err)

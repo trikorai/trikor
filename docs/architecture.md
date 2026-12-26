@@ -392,7 +392,8 @@ minCPU: 10m          minMem: 32Mi             roundCPU: 5m   roundMem: 8Mi
 
 1. **Guards → skip** (with a reason):
    - `DataCoverage < minCoverage` → "not enough data".
-   - Workload younger than window.
+   - Workload younger than window (`metadata.creationTimestamp`, `Policy.Now` set once per scan);
+     skipped as "younger than the usage window". Unknown creation time disables the guard.
    - Explicit opt-out annotation `trikor.io/skip: "true"`.
 2. **CPU request** = `max(minCPU, round(P95 × (1 + cpuHeadroom)))`.
    - If `CPUThrottlePct > 5%` → never reduce; propose raising the limit instead.

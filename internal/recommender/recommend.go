@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/trikorai/trikor/internal/domain"
 )
@@ -29,6 +30,10 @@ type Policy struct {
 	RoundMemBytes     int64
 	ReportOnly        bool   // compute and report, never open a PR (e.g. the gpu profile)
 	Profile           string // applied profile names, set by Profiles.PolicyFor ("stateful+jvm")
+	// Now and Window drive the age guard: skip workloads created less than Window before Now.
+	// Either zero disables it. Set once per scan by the caller, so results stay deterministic.
+	Now    time.Time
+	Window time.Duration
 }
 
 // DefaultPolicy returns the documented defaults.
@@ -104,6 +109,9 @@ func Recommend(w domain.Workload, usage map[string]domain.UsageStats, p Policy, 
 	}
 	for _, gap := range w.DetectionGaps {
 		reject("cannot tell whether an autoscaler manages this workload: %s", gap)
+	}
+	if young, age := tooYoung(w, p); young {
+		reject("workload is younger than the usage window: created %s ago, window %s", shortDuration(age), shortDuration(p.Window))
 	}
 	if v := w.VPA; v != nil && v.UpdateMode != "Off" {
 		reject("VerticalPodAutoscaler %s (updateMode %s) manages this workload's requests; trikor never fights it (set updateMode: Off to get recommendations)", v.Name, v.UpdateMode)
@@ -509,3 +517,31 @@ func ceilMul(v int64, f float64) int64 {
 func fmtCPU(m int64) string { return fmt.Sprintf("%dm", m) }
 
 func fmtMem(b int64) string { return fmt.Sprintf("%dMi", (b+(1<<20)-1)>>20) }
+
+// tooYoung: a workload created less than one window ago has no full window of history, so its
+// percentiles describe only part of its life (e.g. no weekly peak yet). Unknown creation time
+// (zero CreatedAt) or an unset Now/Window disables the guard.
+func tooYoung(w domain.Workload, p Policy) (bool, time.Duration) {
+	if w.CreatedAt.IsZero() || p.Now.IsZero() || p.Window <= 0 {
+		return false, 0
+	}
+	age := p.Now.Sub(w.CreatedAt)
+	return age < p.Window, age
+}
+
+// shortDuration renders whole days and hours ("3d", "1d12h", "6h"), or minutes under an hour.
+func shortDuration(d time.Duration) string {
+	switch {
+	case d < 0:
+		return "0m"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d/time.Minute))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh", int(d/time.Hour))
+	}
+	days, hours := int(d/(24*time.Hour)), int(d%(24*time.Hour)/time.Hour)
+	if hours == 0 {
+		return fmt.Sprintf("%dd", days)
+	}
+	return fmt.Sprintf("%dd%dh", days, hours)
+}

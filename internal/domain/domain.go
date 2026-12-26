@@ -86,6 +86,9 @@ type Workload struct {
 	DetectionGaps []string
 	Labels        map[string]string
 	Annotations   map[string]string
+	// CreatedAt is the workload object's metadata.creationTimestamp. Zero means unknown
+	// (only in hand-built workloads; the API server always sets it).
+	CreatedAt time.Time
 }
 
 // UsageStats summarises one container's usage over a window.

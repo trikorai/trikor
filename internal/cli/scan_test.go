@@ -20,10 +20,11 @@ func (s stubInventory) ListWorkloads(_ context.Context, f kube.Filter) ([]domain
 	*s.got = f
 	return []domain.Workload{
 		{
-			Ref:      domain.WorkloadRef{Namespace: "shop", Kind: domain.Deployment, Name: "checkout"},
-			Labels:   map[string]string{"team": "payments"},
-			Replicas: 3,
-			HPA:      domain.HPAInfo{Enabled: true, MinReplicas: 2, MaxReplicas: 10},
+			Ref:       domain.WorkloadRef{Namespace: "shop", Kind: domain.Deployment, Name: "checkout"},
+			Labels:    map[string]string{"team": "payments"},
+			CreatedAt: stubCreatedAt,
+			Replicas:  3,
+			HPA:       domain.HPAInfo{Enabled: true, MinReplicas: 2, MaxReplicas: 10},
 			Containers: []domain.Container{{Name: "api", Current: domain.Resources{
 				CPURequestMilli: 1000, MemRequestBytes: 2 << 30, MemLimitBytes: 2 << 30,
 			}}},
@@ -49,6 +50,9 @@ func (stubInventory) ListNodes(context.Context) ([]kube.Node, error) {
 }
 
 var lastFilter kube.Filter
+
+// stubCreatedAt is checkout's creation time (zero = unknown, so the age guard is off).
+var stubCreatedAt time.Time
 
 func fakeInventory(_, kubeContext string, allowed []string) (Inventory, error) {
 	if len(allowed) == 0 {

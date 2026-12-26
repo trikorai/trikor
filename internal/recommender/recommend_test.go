@@ -4,6 +4,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/trikorai/trikor/internal/domain"
 )
@@ -14,6 +15,9 @@ const (
 )
 
 var testRates = Rates{CPUCoreHour: 0.03, MemGiBHour: 0.004}
+
+// testNow is a fixed scan time for the age guard.
+var testNow = time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
 
 // base: 2 replicas, api requests 1000m/1Gi with limits 2000m/1Gi; uses p95 200m, max 320Mi.
 func base() (domain.Workload, map[string]domain.UsageStats) {
@@ -65,6 +69,48 @@ func TestRecommend(t *testing.T) {
 				w.Annotations = map[string]string{SkipAnnotation: "true"}
 			},
 			wantSkip: "opted out",
+		},
+		{
+			name: "age guard: younger than the window is skipped",
+			mutate: func(w *domain.Workload, _ map[string]domain.UsageStats, p *Policy) {
+				p.Now, p.Window = testNow, 14*24*time.Hour
+				w.CreatedAt = testNow.Add(-3 * 24 * time.Hour)
+			},
+			wantSkip: "younger than the usage window: created 3d ago, window 14d",
+		},
+		{
+			name: "age guard: exactly the window old is allowed",
+			mutate: func(w *domain.Workload, _ map[string]domain.UsageStats, p *Policy) {
+				p.Now, p.Window = testNow, 14*24*time.Hour
+				w.CreatedAt = testNow.Add(-14 * 24 * time.Hour)
+			},
+			want:        domain.Resources{CPURequestMilli: 500, CPULimitMilli: 1000, MemRequestBytes: 512 * mi, MemLimitBytes: 512 * mi},
+			wantSavings: 24.82, wantConf: domain.High,
+		},
+		{
+			name: "age guard: unknown creation time (zero CreatedAt) is not guarded",
+			mutate: func(_ *domain.Workload, _ map[string]domain.UsageStats, p *Policy) {
+				p.Now, p.Window = testNow, 14*24*time.Hour
+			},
+			want:        domain.Resources{CPURequestMilli: 500, CPULimitMilli: 1000, MemRequestBytes: 512 * mi, MemLimitBytes: 512 * mi},
+			wantSavings: 24.82, wantConf: domain.High,
+		},
+		{
+			name: "age guard: zero Policy.Now is not guarded",
+			mutate: func(w *domain.Workload, _ map[string]domain.UsageStats, p *Policy) {
+				p.Window = 14 * 24 * time.Hour
+				w.CreatedAt = testNow.Add(-time.Hour)
+			},
+			want:        domain.Resources{CPURequestMilli: 500, CPULimitMilli: 1000, MemRequestBytes: 512 * mi, MemLimitBytes: 512 * mi},
+			wantSavings: 24.82, wantConf: domain.High,
+		},
+		{
+			name: "age guard: hours for short windows",
+			mutate: func(w *domain.Workload, _ map[string]domain.UsageStats, p *Policy) {
+				p.Now, p.Window = testNow, 6*time.Hour
+				w.CreatedAt = testNow.Add(-90 * time.Minute)
+			},
+			wantSkip: "created 1h ago, window 6h",
 		},
 		{
 			name: "not enough data",
@@ -657,5 +703,20 @@ func TestMonthlyRequestCost(t *testing.T) {
 func TestSkipAnnotationName(t *testing.T) {
 	if SkipAnnotation != "trikor.io/skip" {
 		t.Errorf("SkipAnnotation = %q, want trikor.io/skip", SkipAnnotation)
+	}
+}
+
+func TestShortDuration(t *testing.T) {
+	tests := []struct {
+		in   time.Duration
+		want string
+	}{
+		{14 * 24 * time.Hour, "14d"}, {36 * time.Hour, "1d12h"}, {6 * time.Hour, "6h"},
+		{90 * time.Minute, "1h"}, {45 * time.Minute, "45m"}, {-time.Minute, "0m"},
+	}
+	for _, tt := range tests {
+		if got := shortDuration(tt.in); got != tt.want {
+			t.Errorf("shortDuration(%v) = %q, want %q", tt.in, got, tt.want)
+		}
 	}
 }

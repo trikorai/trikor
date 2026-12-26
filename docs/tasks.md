@@ -47,7 +47,7 @@ The living checklist. Agents should update it when they finish a task. § number
 - [x] 20-case table test in `recommender/recommend_test.go` (each case shows its arithmetic in a comment).
 - [x] `trikor recommend [-o table|json|md] [--confidence] [--min-saving] [--show-skipped]`
 - [x] `config.cpuPercentile` restricted to 50|95|99 (the only stats collected)
-- [ ] Workload-age guard (§8.1, "younger than window"): `domain.Workload` has no creation time. Low coverage covers most of it for now. Adding `CreatedAt` changes domain, so **ask the user first**.
+- [x] Workload-age guard (v0.2, §8.1): `domain.Workload.CreatedAt` (approved) from `metadata.creationTimestamp`; `recommender.Policy.Now`/`Window` (set once per scan by the CLI); skip when `Now − CreatedAt < window`, category `too_young`. Zero `CreatedAt` or zero `Now` disables the guard. Live: lab workloads (11d18h old) are refused with `--window 14d`, not with `1h`.
 - [ ] Unset requests are left alone. Decide whether to propose requests where none exist (that changes QoS class).
 - [ ] Multi-container HPA model uses the summed pod CPU. Validate against real HPA behaviour.
 
