@@ -184,3 +184,47 @@ func TestRenderInNamespace(t *testing.T) {
 		t.Errorf("Render must not pass --namespace:\n%s", b)
 	}
 }
+
+// "No credentials" must hold even when the user is logged in: helm pull gets an empty registry
+// config, repository file and Docker config inside the cache, never the user's own.
+func TestPullUsesNoUserCredentials(t *testing.T) {
+	dir := t.TempDir()
+	envFile := filepath.Join(dir, "env")
+	bin := filepath.Join(dir, "helm")
+	script := `#!/bin/sh
+env | grep -E '^(HELM_REGISTRY_CONFIG|HELM_REPOSITORY_CONFIG|HELM_REPOSITORY_CACHE|DOCKER_CONFIG)=' > "` + envFile + `"
+[ -s "$HELM_REGISTRY_CONFIG" ] && cat "$HELM_REGISTRY_CONFIG" >> "` + envFile + `"
+dest=""; name=""
+while [ $# -gt 0 ]; do case "$1" in --untardir) dest="$2"; shift ;; pull) name="$2"; shift ;; esac; shift; done
+name="${name##*/}"; mkdir -p "$dest/$name" && printf 'apiVersion: v2\nname: %s\nversion: 1.0.0\n' "$name" > "$dest/$name/Chart.yaml"
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	t.Setenv("HELM_REGISTRY_CONFIG", filepath.Join(home, "registry.json")) // the user's login
+	t.Setenv("DOCKER_CONFIG", filepath.Join(home, ".docker"))
+	cache := t.TempDir()
+	if _, err := (&ExecPuller{Bin: bin, CacheDir: cache}).Pull(context.Background(), "oci://ghcr.io/acme/charts", "api", "1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(envFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(b)
+	for _, key := range []string{"HELM_REGISTRY_CONFIG=", "HELM_REPOSITORY_CONFIG=", "HELM_REPOSITORY_CACHE=", "DOCKER_CONFIG="} {
+		i := strings.Index(got, key)
+		if i < 0 {
+			t.Errorf("%s not set for helm pull:\n%s", key, got)
+			continue
+		}
+		val := strings.SplitN(got[i+len(key):], "\n", 2)[0]
+		if !strings.HasPrefix(val, cache) {
+			t.Errorf("%s%s is outside trikor's cache (the user's own config could be used)", key, val)
+		}
+	}
+	if !strings.Contains(got, "{}") {
+		t.Errorf("the registry config must be an empty JSON object:\n%s", got)
+	}
+}

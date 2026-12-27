@@ -64,8 +64,13 @@ func (p *ExecPuller) Pull(ctx context.Context, repoURL, name, version string) (s
 	if bin == "" {
 		bin = "helm"
 	}
+	env, err := p.anonymousEnv()
+	if err != nil {
+		return "", err
+	}
 	var stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Env = env
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		return "", fmt.Errorf("helm pull %s %s@%s (private repositories are not supported): %w: %s", repoURL, name, version, err, strings.TrimSpace(stderr.String()))
@@ -79,6 +84,44 @@ func (p *ExecPuller) Pull(ctx context.Context, repoURL, name, version string) (s
 	}
 	p.pulled[key] = dir
 	return dir, nil
+}
+
+// anonymousEnv is the environment for helm pull: the process's, with helm's registry login,
+// repository list and cache, and Docker's config pointed at empty files inside CacheDir. Without
+// this, helm uses the user's own registry credentials and saved repository passwords, and the
+// "no credentials" guarantee would not hold for a logged-in user.
+func (p *ExecPuller) anonymousEnv() ([]string, error) {
+	base := filepath.Join(p.CacheDir, "helm-anon")
+	docker := filepath.Join(base, "docker")
+	if err := os.MkdirAll(docker, 0o700); err != nil {
+		return nil, fmt.Errorf("helm pull: %w", err)
+	}
+	files := map[string]string{
+		filepath.Join(base, "registry.json"):     "{}",
+		filepath.Join(base, "repositories.yaml"): "apiVersion: \"\"\nrepositories: []\n",
+		filepath.Join(docker, "config.json"):     "{}",
+	}
+	for f, body := range files {
+		if err := os.WriteFile(f, []byte(body), 0o600); err != nil {
+			return nil, fmt.Errorf("helm pull: %w", err)
+		}
+	}
+	override := map[string]string{
+		"HELM_REGISTRY_CONFIG":   filepath.Join(base, "registry.json"),
+		"HELM_REPOSITORY_CONFIG": filepath.Join(base, "repositories.yaml"),
+		"HELM_REPOSITORY_CACHE":  filepath.Join(base, "repo-cache"),
+		"DOCKER_CONFIG":          docker,
+	}
+	env := make([]string, 0, len(os.Environ())+len(override))
+	for _, kv := range os.Environ() {
+		if k, _, _ := strings.Cut(kv, "="); override[k] == "" {
+			env = append(env, kv)
+		}
+	}
+	for k, v := range override {
+		env = append(env, k+"="+v)
+	}
+	return env, nil
 }
 
 // ValidateChartRef applies Pull's input checks without pulling: callers check before they
