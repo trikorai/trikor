@@ -5,6 +5,8 @@ trikor finds over-provisioned workloads, calculates safe CPU and memory values f
 and opens a Pull Request against the exact Helm values, Kustomize overlay, or manifest that owns
 each workload. No runtime mutation. No ArgoCD drift. Every change is a reviewable diff.
 
+![trikor demo: recommend with reasons and a node estimate, a colored PR diff, a QoS warning, and verify](docs/media/demo.gif)
+
 > **Status: pre-alpha, under active development.** Interfaces and flags will change.
 
 ---
