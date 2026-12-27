@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- CI scans the built image with Trivy (pinned action and Trivy version) and fails on any fixable
+  HIGH/CRITICAL finding not documented in `.trivyignore`.
 - SECURITY.md documents the HIGH findings in the bundled upstream helm and kubectl binaries (no
   fixed upstream release yet) and how far each is reachable; `.trivyignore` lists them with an expiry.
 - Image: `apk upgrade` at build time takes the fixed Alpine package revisions (busybox, OpenSSL):

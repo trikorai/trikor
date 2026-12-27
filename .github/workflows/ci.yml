@@ -85,6 +85,18 @@ jobs:
         run: |
           docker run --rm trikor:ci version
           docker run --rm --entrypoint sh trikor:ci -c 'git --version && helm version --short && kubectl version --client'
+      # Fails on any fixable HIGH/CRITICAL in the image. Known upstream findings in the bundled
+      # helm/kubectl are listed, with an expiry, in .trivyignore (see SECURITY.md).
+      - name: Trivy image scan
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.77.0
+          image-ref: trikor:ci
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          trivyignores: .trivyignore
+          exit-code: "1"
 
   chart:
     runs-on: ubuntu-latest
