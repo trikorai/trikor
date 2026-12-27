@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.3.0 (2026-12-27)
 
 - **Will it actually free a node?** `recommend`, `pr` and `-o json-v1` estimate whether the
   recommendations let whole nodes go: a deterministic replay of the autoscaler's scale-down check on
@@ -19,6 +19,10 @@
   (inconclusive), instead of failing with "window … shorter than the 5m0s step" (exit 2).
 - ArgoCD values files outside the chart directory but inside the repo work again
   (`../../envs/prod/values.yaml`); paths that leave the repo are refused as unsupported.
+- Hardening: cluster-supplied values-file paths that resolve outside the repo are refused
+  (absolute paths, `..`, `$values/..`); missing CPU-throttling or coverage data (NaN) fails closed
+  with a readable reason instead of a literal `NaN%`; a JVM container whose memory limit alone
+  changes gets the heap-flag warning.
 
 ## v0.2.2 (2026-12-27)
 
