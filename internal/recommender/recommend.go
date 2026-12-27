@@ -105,52 +105,18 @@ func externalTriggers(k *domain.KEDAInfo) []string {
 // Recommend computes the recommendation for one workload. It is pure and deterministic.
 // usage is keyed by container name.
 func Recommend(w domain.Workload, usage map[string]domain.UsageStats, p Policy, r Rates) domain.Recommendation {
-	rec := domain.Recommendation{Workload: w.Ref}
-	var rejections []string
-	reject := func(format string, args ...any) { rejections = append(rejections, fmt.Sprintf(format, args...)) }
-	skip := func() domain.Recommendation {
+	skip := func(rejections []string) domain.Recommendation {
 		return domain.Recommendation{Workload: w.Ref, Skipped: true, SkipReason: domain.SkipReason(rejections[0]), Rejections: rejections}
 	}
-
-	if w.Annotations[SkipAnnotation] == "true" {
-		reject("opted out via annotation %s", SkipAnnotation)
-		return skip()
+	if rj := workloadRejections(w, p); len(rj) > 0 {
+		return skip(rj)
 	}
-	for _, gap := range w.DetectionGaps {
-		reject("autoscaler not checked or not modeled: %s", gap)
-	}
-	if young, age := tooYoung(w, p); young {
-		reject("workload is younger than the usage window: created %s ago, window %s", shortDuration(age), shortDuration(p.Window))
-	}
-	if v := w.VPA; v != nil && v.UpdateMode != "Off" {
-		reject("VerticalPodAutoscaler %s (updateMode %s) manages this workload's requests; trikor never fights it (set updateMode: Off to get recommendations)", v.Name, v.UpdateMode)
-	}
-	if len(rejections) > 0 {
-		return skip()
-	}
-	if len(w.Containers) == 0 {
-		reject("no containers")
-		return skip()
+	outs, rj := containerOutcomes(w, usage, p)
+	if len(rj) > 0 {
+		return skip(rj)
 	}
 
-	var outs []containerOutcome
-	for _, c := range w.Containers {
-		u, ok := usage[c.Name]
-		switch {
-		case !ok:
-			reject("no usage data for container %q", c.Name)
-		case math.IsNaN(u.DataCoverage):
-			reject("not enough data: container %q has no data coverage, need %.0f%%", c.Name, p.MinCoverage*100)
-		case u.DataCoverage < p.MinCoverage:
-			reject("not enough data: container %q has %.0f%% coverage, need %.0f%%", c.Name, u.DataCoverage*100, p.MinCoverage*100)
-		default:
-			outs = append(outs, recommendContainer(c, u, p, w))
-		}
-	}
-	if len(rejections) > 0 {
-		return skip()
-	}
-
+	rec := domain.Recommendation{Workload: w.Ref}
 	changed, increase := false, false
 	for _, o := range outs {
 		rec.Containers = append(rec.Containers, o.rec)
@@ -158,37 +124,12 @@ func Recommend(w domain.Workload, usage map[string]domain.UsageStats, p Policy, 
 		increase = increase || o.increase
 	}
 	if !changed {
-		left := false
-		for _, o := range outs {
-			left = left || o.missingLeft
-		}
-		if left {
-			reject("no requests set; trikor leaves them alone unless policy.missingRequests is propose")
-		} else {
-			reject("no meaningful change (already right-sized or within %.0f%%)", p.MinChangePct*100)
-		}
-		return skip()
+		return skip([]string{unchangedReason(outs, p)})
 	}
-
-	first := &rec.Containers[0]
-	if p.Profile != "" {
-		first.Reasons = append(first.Reasons, "policy profile: "+p.Profile)
-	}
-	if v := w.VPA; v != nil {
-		first.Reasons = append(first.Reasons, fmt.Sprintf("vpa: %s in Off mode (recommendations only) — no conflict", v.Name))
-	}
-	rec.QoSChange = qosChange(outs)
-	if rec.QoSChange != "" {
-		for i := range outs {
-			if outs[i].proposedMissing {
-				rec.Containers[i].Reasons = append(rec.Containers[i].Reasons, fmt.Sprintf(
-					"qos: %s — the scheduler now reserves these requests (pods may stay Pending on full nodes) and the pod is no longer first to be evicted", rec.QoSChange))
-				break
-			}
-		}
-	}
+	annotate(&rec, w, p, outs)
 	rec.Confidence, rec.ConfidenceReasons = confidence(w, outs)
 
+	first := &rec.Containers[0]
 	if transient(w.Ref.Kind) {
 		// Pods run only part of the window: requests × replicas × 730 h would overstate the cost.
 		first.Reasons = append(first.Reasons, "cost: not estimated for CronJobs/Jobs (pods are short-lived)")
@@ -202,20 +143,104 @@ func Recommend(w domain.Workload, usage map[string]domain.UsageStats, p Policy, 
 	}
 	rec.MonthlySavings = monthlyCost(outs, oldReplicas, r, false) - monthlyCost(outs, newReplicas, r, true)
 	rec.CPURequestChangeMilli, rec.MemRequestChangeBytes = requestChange(outs, oldReplicas, newReplicas)
-
-	if (w.HPA.Enabled || w.KEDA != nil) && !increase && rec.MonthlySavings <= 0 {
-		reject("HPA would scale out — no net saving")
-	}
-	if !increase && rec.MonthlySavings < p.MinMonthlySaving {
-		reject("saving $%.2f/month is below the $%.2f minimum", rec.MonthlySavings, p.MinMonthlySaving)
-	}
-	if len(rejections) > 0 {
-		return skip()
+	if rj := savingRejections(w, rec.MonthlySavings, increase, p); len(rj) > 0 {
+		return skip(rj)
 	}
 	if p.ReportOnly {
 		rec.ReportOnly = fmt.Sprintf("policy profile %s is report-only", p.Profile)
 	}
 	return rec
+}
+
+// workloadRejections are the reasons to skip the workload before reading any usage. The opt-out
+// annotation is the only reason given when set; an empty workload is checked last.
+func workloadRejections(w domain.Workload, p Policy) []string {
+	if w.Annotations[SkipAnnotation] == "true" {
+		return []string{fmt.Sprintf("opted out via annotation %s", SkipAnnotation)}
+	}
+	var rj []string
+	for _, gap := range w.DetectionGaps {
+		rj = append(rj, fmt.Sprintf("autoscaler not checked or not modeled: %s", gap))
+	}
+	if young, age := tooYoung(w, p); young {
+		rj = append(rj, fmt.Sprintf("workload is younger than the usage window: created %s ago, window %s", shortDuration(age), shortDuration(p.Window)))
+	}
+	if v := w.VPA; v != nil && v.UpdateMode != "Off" {
+		rj = append(rj, fmt.Sprintf("VerticalPodAutoscaler %s (updateMode %s) manages this workload's requests; trikor never fights it (set updateMode: Off to get recommendations)", v.Name, v.UpdateMode))
+	}
+	if len(rj) > 0 {
+		return rj
+	}
+	if len(w.Containers) == 0 {
+		return []string{"no containers"}
+	}
+	return nil
+}
+
+// containerOutcomes recommends every container with enough usage data; any container without
+// it rejects the workload (every such container is named).
+func containerOutcomes(w domain.Workload, usage map[string]domain.UsageStats, p Policy) ([]containerOutcome, []string) {
+	var outs []containerOutcome
+	var rj []string
+	for _, c := range w.Containers {
+		u, ok := usage[c.Name]
+		switch {
+		case !ok:
+			rj = append(rj, fmt.Sprintf("no usage data for container %q", c.Name))
+		case math.IsNaN(u.DataCoverage):
+			rj = append(rj, fmt.Sprintf("not enough data: container %q has no data coverage, need %.0f%%", c.Name, p.MinCoverage*100))
+		case u.DataCoverage < p.MinCoverage:
+			rj = append(rj, fmt.Sprintf("not enough data: container %q has %.0f%% coverage, need %.0f%%", c.Name, u.DataCoverage*100, p.MinCoverage*100))
+		default:
+			outs = append(outs, recommendContainer(c, u, p, w))
+		}
+	}
+	return outs, rj
+}
+
+// unchangedReason says why nothing changes: requests left alone by policy, or nothing to gain.
+func unchangedReason(outs []containerOutcome, p Policy) string {
+	for _, o := range outs {
+		if o.missingLeft {
+			return "no requests set; trikor leaves them alone unless policy.missingRequests is propose"
+		}
+	}
+	return fmt.Sprintf("no meaningful change (already right-sized or within %.0f%%)", p.MinChangePct*100)
+}
+
+// annotate adds the workload-level notes: policy profile, a VPA in Off mode, and a QoS change.
+func annotate(rec *domain.Recommendation, w domain.Workload, p Policy, outs []containerOutcome) {
+	first := &rec.Containers[0]
+	if p.Profile != "" {
+		first.Reasons = append(first.Reasons, "policy profile: "+p.Profile)
+	}
+	if v := w.VPA; v != nil {
+		first.Reasons = append(first.Reasons, fmt.Sprintf("vpa: %s in Off mode (recommendations only) — no conflict", v.Name))
+	}
+	rec.QoSChange = qosChange(outs)
+	if rec.QoSChange == "" {
+		return
+	}
+	for i := range outs {
+		if outs[i].proposedMissing {
+			rec.Containers[i].Reasons = append(rec.Containers[i].Reasons, fmt.Sprintf(
+				"qos: %s — the scheduler now reserves these requests (pods may stay Pending on full nodes) and the pod is no longer first to be evicted", rec.QoSChange))
+			return
+		}
+	}
+}
+
+// savingRejections: a reduction must save something (an autoscaler can eat it by scaling out)
+// and clear the minimum; increases (safety, under-provisioning) are never held back by cost.
+func savingRejections(w domain.Workload, saving float64, increase bool, p Policy) []string {
+	var rj []string
+	if (w.HPA.Enabled || w.KEDA != nil) && !increase && saving <= 0 {
+		rj = append(rj, "HPA would scale out — no net saving")
+	}
+	if !increase && saving < p.MinMonthlySaving {
+		rj = append(rj, fmt.Sprintf("saving $%.2f/month is below the $%.2f minimum", saving, p.MinMonthlySaving))
+	}
+	return rj
 }
 
 // requestChange is the total request change across replicas, with the same replica model as
@@ -400,39 +425,64 @@ func hpaReplicas(w domain.Workload, outs []containerOutcome, p Policy) (oldR, ne
 	if cpuT == 0 && memT == 0 {
 		return oldR, newR, "hpa: scales on custom or external metrics; replica changes are not modeled"
 	}
-	var cpuUse, memUse, oldCPU, newCPU, oldMem, newMem int64
-	for _, o := range outs {
-		stat, _ := cpuStat(o.rec.Usage, p.CPUPercentile)
-		cpuUse += stat
-		memUse += o.rec.Usage.MemP95Bytes
-		oldCPU, newCPU = oldCPU+o.rec.Current.CPURequestMilli, newCPU+o.rec.Proposed.CPURequestMilli
-		oldMem, newMem = oldMem+o.rec.Current.MemRequestBytes, newMem+o.rec.Proposed.MemRequestBytes
-	}
-	// Kubernetes computes CPU utilization only when every container has a CPU request (the
-	// admitted one counts: LimitRange defaults); otherwise the HPA does not act on CPU.
-	oldMissing, newMissing := missingCPURequest(outs, false), missingCPURequest(outs, true)
-	if cpuT > 0 && oldMissing != "" {
-		if newMissing != "" {
-			if memT == 0 {
-				return oldR, newR, fmt.Sprintf("hpa: CPU utilization is undefined (container %q has no CPU request), so the HPA does not scale on CPU; replicas stay %d", oldMissing, w.Replicas)
-			}
-			cpuT = 0
-		} else {
-			// Proposed requests switch the HPA on: today's replicas are what it runs at now.
-			newR = hpaSteady(w, cpuT, 0, cpuUse, memUse, newCPU, newMem)
-			return oldR, newR, fmt.Sprintf("hpa: the proposed CPU request for container %q makes CPU utilization defined: the HPA starts scaling on CPU (target %d%%) → expected replicas %d → %d", oldMissing, *w.HPA.CPUTargetPct, oldR, newR)
+	t := sumPod(outs, p)
+	if cpuT > 0 {
+		var done bool
+		if cpuT, newR, reason, done = undefinedCPU(w, outs, t, memT); done {
+			return oldR, newR, reason
 		}
 	}
-	if cpuT == 0 || oldCPU == 0 || newCPU == 0 {
+	if cpuT == 0 || t.oldCPU == 0 || t.newCPU == 0 {
 		cpuT = 0 // no CPU target, or no CPU request: utilization is undefined
 	}
-	if memT == 0 || oldMem == 0 || newMem == 0 {
+	if memT == 0 || t.oldMem == 0 || t.newMem == 0 {
 		memT = 0
 	}
-	if (cpuT == 0 || oldCPU == newCPU) && (memT == 0 || oldMem == newMem) {
+	if (cpuT == 0 || t.oldCPU == t.newCPU) && (memT == 0 || t.oldMem == t.newMem) {
 		return oldR, newR, "" // nothing the HPA scales on changes
 	}
-	oldR, newR = hpaSteady(w, cpuT, memT, cpuUse, memUse, oldCPU, oldMem), hpaSteady(w, cpuT, memT, cpuUse, memUse, newCPU, newMem)
+	oldR = hpaSteady(w, cpuT, memT, t.cpuUse, t.memUse, t.oldCPU, t.oldMem)
+	newR = hpaSteady(w, cpuT, memT, t.cpuUse, t.memUse, t.newCPU, t.newMem)
+	return oldR, newR, fmt.Sprintf("hpa: %s → expected replicas %d → %d", strings.Join(hpaTargets(w, cpuT, memT), ", "), oldR, newR)
+}
+
+// podTotals sums usage and requests over a pod's containers (the HPA's per-pod view).
+type podTotals struct{ cpuUse, memUse, oldCPU, newCPU, oldMem, newMem int64 }
+
+func sumPod(outs []containerOutcome, p Policy) podTotals {
+	var t podTotals
+	for _, o := range outs {
+		stat, _ := cpuStat(o.rec.Usage, p.CPUPercentile)
+		t.cpuUse += stat
+		t.memUse += o.rec.Usage.MemP95Bytes
+		t.oldCPU, t.newCPU = t.oldCPU+o.rec.Current.CPURequestMilli, t.newCPU+o.rec.Proposed.CPURequestMilli
+		t.oldMem, t.newMem = t.oldMem+o.rec.Current.MemRequestBytes, t.newMem+o.rec.Proposed.MemRequestBytes
+	}
+	return t
+}
+
+// undefinedCPU handles a CPU target while a container has no CPU request today: Kubernetes
+// computes CPU utilization only when every container has one (the admitted one counts:
+// LimitRange defaults), otherwise the HPA does not act on CPU. done means the model's answer
+// is final (newR, reason); otherwise cpuT is what the model continues with.
+func undefinedCPU(w domain.Workload, outs []containerOutcome, t podTotals, memT float64) (cpuT float64, newR int32, reason string, done bool) {
+	cpuT, newR = targetFrac(w.HPA.CPUTargetPct), w.Replicas
+	oldMissing := missingCPURequest(outs, false)
+	if oldMissing == "" {
+		return cpuT, newR, "", false
+	}
+	if missingCPURequest(outs, true) == "" {
+		// Proposed requests switch the HPA on: today's replicas are what it runs at now.
+		newR = hpaSteady(w, cpuT, 0, t.cpuUse, t.memUse, t.newCPU, t.newMem)
+		return cpuT, newR, fmt.Sprintf("hpa: the proposed CPU request for container %q makes CPU utilization defined: the HPA starts scaling on CPU (target %d%%) → expected replicas %d → %d", oldMissing, *w.HPA.CPUTargetPct, w.Replicas, newR), true
+	}
+	if memT == 0 {
+		return cpuT, newR, fmt.Sprintf("hpa: CPU utilization is undefined (container %q has no CPU request), so the HPA does not scale on CPU; replicas stay %d", oldMissing, w.Replicas), true
+	}
+	return 0, newR, "", false
+}
+
+func hpaTargets(w domain.Workload, cpuT, memT float64) []string {
 	var targets []string
 	if cpuT > 0 {
 		targets = append(targets, fmt.Sprintf("CPU target %d%%", *w.HPA.CPUTargetPct))
@@ -440,7 +490,7 @@ func hpaReplicas(w domain.Workload, outs []containerOutcome, p Policy) (oldR, ne
 	if memT > 0 {
 		targets = append(targets, fmt.Sprintf("memory target %d%%", *w.HPA.MemTargetPct))
 	}
-	return oldR, newR, fmt.Sprintf("hpa: %s → expected replicas %d → %d", strings.Join(targets, ", "), oldR, newR)
+	return targets
 }
 
 // hpaSteady is the HPA's steady state for per-pod requests: for each target,

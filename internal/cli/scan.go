@@ -132,6 +132,35 @@ func gather(cmd *cobra.Command, deps Deps, fl *scanFlags) (*clusterData, error) 
 
 // gatherCtx is gather without cobra, so the MCP server can call it once per tool call.
 func gatherCtx(ctx context.Context, deps Deps, fl *scanFlags, configPath string, configMustExist bool) (*clusterData, error) {
+	d, err := newClusterData(fl, configPath, configMustExist)
+	if err != nil {
+		return nil, err
+	}
+	inv, err := deps.NewInventory(fl.kubeconfig, fl.kubeContext, d.cfg.Kube.AllowedContexts)
+	if err != nil {
+		return nil, err
+	}
+	if err := d.readWorkloads(ctx, inv, fl); err != nil {
+		return nil, err
+	}
+	promURL := cmp.Or(fl.promURL, d.cfg.Prometheus.URL)
+	if promURL == "" {
+		return d, nil
+	}
+	if err := d.readPrices(ctx, deps, inv, fl.kubeContext); err != nil {
+		return nil, err
+	}
+	if d.rows, err = collectUsage(ctx, deps.NewMetrics(promURL), d.workloads, d.window); err != nil {
+		return nil, err
+	}
+	if fl.nodes && d.cfg.Consolidation.Enabled {
+		d.sched = readSnapshot(ctx, inv, deps.Rates) // errors make the estimate unavailable, not the command
+	}
+	return d, nil
+}
+
+// newClusterData loads the config and resolves the flags that do not need the cluster.
+func newClusterData(fl *scanFlags, configPath string, configMustExist bool) (*clusterData, error) {
 	cfg, err := config.LoadFile(configPath, configMustExist)
 	if err != nil {
 		return nil, err
@@ -145,21 +174,25 @@ func gatherCtx(ctx context.Context, deps Deps, fl *scanFlags, configPath string,
 			return nil, fmt.Errorf("--window: %w", err)
 		}
 	}
-	promURL := cmp.Or(fl.promURL, cfg.Prometheus.URL)
+	return d, nil
+}
 
-	// An explicit -n wins over config excludes (you asked for that namespace).
+// scanFilter: an explicit -n wins over config excludes (you asked for that namespace).
+func scanFilter(fl *scanFlags, cfg config.Config) kube.Filter {
 	filter := kube.Filter{Namespaces: fl.namespaces, LabelSelector: fl.selector}
 	if len(fl.namespaces) == 0 {
 		filter.Namespaces = cfg.Namespaces.Include
 		filter.ExcludeNamespaces = cfg.Namespaces.Exclude
 	}
+	return filter
+}
 
-	inv, err := deps.NewInventory(fl.kubeconfig, fl.kubeContext, cfg.Kube.AllowedContexts)
-	if err != nil {
-		return nil, err
-	}
-	if d.workloads, err = inv.ListWorkloads(ctx, filter); err != nil {
-		return nil, fmt.Errorf("list workloads in %s: %w", fl.kubeContext, err)
+// readWorkloads lists the workloads (narrowed to fl.only), and what policy and cost allocation
+// need from the pods and namespaces.
+func (d *clusterData) readWorkloads(ctx context.Context, inv Inventory, fl *scanFlags) error {
+	var err error
+	if d.workloads, err = inv.ListWorkloads(ctx, scanFilter(fl, d.cfg)); err != nil {
+		return fmt.Errorf("list workloads in %s: %w", fl.kubeContext, err)
 	}
 	if fl.only != nil {
 		d.workloads = slices.DeleteFunc(d.workloads, func(w domain.Workload) bool {
@@ -167,48 +200,47 @@ func gatherCtx(ctx context.Context, deps Deps, fl *scanFlags, configPath string,
 		})
 	}
 	d.scannedAt = time.Now()
-	if proposesMissing(cfg.Policy, fl.missingRequests) {
+	if proposesMissing(d.cfg.Policy, fl.missingRequests) {
 		// Only then: what the pods were admitted with (LimitRange defaults), for cost and QoS.
 		if err := inv.AttachPodRequests(ctx, d.workloads); err != nil {
-			return nil, fmt.Errorf("pod requests in %s: %w", fl.kubeContext, err)
+			return fmt.Errorf("pod requests in %s: %w", fl.kubeContext, err)
 		}
 	}
-	if a := cfg.CostAllocation; len(a.Labels) > 0 && a.NamespaceFallback {
+	if a := d.cfg.CostAllocation; len(a.Labels) > 0 && a.NamespaceFallback {
 		if d.nsLabels, err = inv.NamespaceLabels(ctx); err != nil {
-			return nil, fmt.Errorf("namespace labels in %s: %w", fl.kubeContext, err)
+			return fmt.Errorf("namespace labels in %s: %w", fl.kubeContext, err)
 		}
 	}
-	if promURL == "" {
-		return d, nil
-	}
+	return nil
+}
 
+// readPrices sets the cluster-wide price blend and, per workload, the blend of the nodes its
+// pods run on.
+func (d *clusterData) readPrices(ctx context.Context, deps Deps, inv Inventory, kubeContext string) error {
 	nodes, err := inv.ListNodes(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list nodes in %s: %w", fl.kubeContext, err)
+		return fmt.Errorf("list nodes in %s: %w", kubeContext, err)
 	}
 	if d.cpuRate, d.memRate, d.unknownTypes, err = deps.Rates(nodes); err != nil {
-		return nil, fmt.Errorf("pricing: %w", err)
+		return fmt.Errorf("pricing: %w", err)
 	}
-	if byRef, err := inv.NodesForWorkloads(ctx, d.workloads); err != nil {
-		return nil, fmt.Errorf("nodes for workloads: %w", err)
-	} else if len(byRef) > 0 {
-		d.ratesByRef = map[domain.WorkloadRef]recommender.Rates{}
-		for ref, wn := range byRef {
-			cpu, mem, unk, err := deps.Rates(wn)
-			if err != nil {
-				return nil, fmt.Errorf("pricing %s: %w", ref, err)
-			}
-			d.ratesByRef[ref] = recommender.Rates{CPUCoreHour: cpu, MemGiBHour: mem}
-			d.unknownTypes = append(d.unknownTypes, unk...)
+	byRef, err := inv.NodesForWorkloads(ctx, d.workloads)
+	if err != nil {
+		return fmt.Errorf("nodes for workloads: %w", err)
+	}
+	if len(byRef) == 0 {
+		return nil
+	}
+	d.ratesByRef = map[domain.WorkloadRef]recommender.Rates{}
+	for ref, wn := range byRef {
+		cpu, mem, unk, err := deps.Rates(wn)
+		if err != nil {
+			return fmt.Errorf("pricing %s: %w", ref, err)
 		}
+		d.ratesByRef[ref] = recommender.Rates{CPUCoreHour: cpu, MemGiBHour: mem}
+		d.unknownTypes = append(d.unknownTypes, unk...)
 	}
-	if d.rows, err = collectUsage(ctx, deps.NewMetrics(promURL), d.workloads, d.window); err != nil {
-		return nil, err
-	}
-	if fl.nodes && cfg.Consolidation.Enabled {
-		d.sched = readSnapshot(ctx, inv, deps.Rates) // errors make the estimate unavailable, not the command
-	}
-	return d, nil
+	return nil
 }
 
 func runScan(cmd *cobra.Command, deps Deps, fl *scanFlags, groupBy string) error {

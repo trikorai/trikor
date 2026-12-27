@@ -187,22 +187,10 @@ type edit struct {
 	text       string
 }
 
-// SetResources edits the resources mapping node res (found in src) from cur to prop.
-// Only changed values are touched. Zero in prop means "remove the key".
-func SetResources(src []byte, res *yaml.Node, cur, prop domain.Resources) ([]byte, error) {
-	if res == nil || res.Kind != yaml.MappingNode {
-		return nil, fmt.Errorf("resources is not a mapping: %w", ErrUnsupported)
-	}
-	if err := CheckLineBreaks(src); err != nil {
-		return nil, err
-	}
-	if err := checkNotAliased(src, res); err != nil {
-		return nil, err
-	}
-	lines := lineOffsets(src)
+// changeExisting replaces or deletes the keys that exist; keys to add are returned per group.
+func changeExisting(src []byte, lines []int, res *yaml.Node, cur, prop domain.Resources) ([]edit, map[string][]field, error) {
 	var edits []edit
 	pending := map[string][]field{} // group → keys to insert
-
 	for _, f := range fields(cur, prop) {
 		if f.cur == f.prop {
 			continue
@@ -217,22 +205,26 @@ func SetResources(src []byte, res *yaml.Node, cur, prop domain.Resources) ([]byt
 			}
 			e, err := replaceScalar(src, lines, val, text)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			edits = append(edits, e)
 		case val != nil && f.prop == 0:
 			e, err := deleteKey(src, lines, group, f.key)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			edits = append(edits, e)
 		case val == nil && f.prop != 0:
 			pending[f.group] = append(pending[f.group], f)
 		}
 	}
+	return edits, pending, nil
+}
 
-	// Keys for an existing group go before a new group: when the existing group is the last
-	// one, both inserts land at the same offset and apply keeps this order.
+// insertPending builds the inserts for the keys to add (and a final line ending when the file
+// has none). Keys for an existing group go before a new group: when the existing group is the
+// last one, both inserts land at the same offset and apply keeps this order.
+func insertPending(src []byte, res *yaml.Node, pending map[string][]field) ([]edit, error) {
 	groups := []string{"requests", "limits"}
 	slices.SortStableFunc(groups, func(a, b string) int {
 		return boolRank(Lookup(res, b) != nil) - boolRank(Lookup(res, a) != nil)
@@ -251,11 +243,36 @@ func SetResources(src []byte, res *yaml.Node, cur, prop domain.Resources) ([]byt
 		needEOL = needEOL || nl
 		inserts = append(inserts, e)
 	}
-	if needEOL { // the file's last line has no line ending: add one, once, before the inserts
-		if endsInBlockScalar(src) {
-			return nil, fmt.Errorf("file ends in a block scalar without a newline (adding one would change its value): %w", ErrUnsupported)
-		}
-		edits = append(edits, edit{len(src), len(src), EOL(src)})
+	if !needEOL {
+		return inserts, nil
+	}
+	// The file's last line has no line ending: add one, once, before the inserts.
+	if endsInBlockScalar(src) {
+		return nil, fmt.Errorf("file ends in a block scalar without a newline (adding one would change its value): %w", ErrUnsupported)
+	}
+	return append([]edit{{len(src), len(src), EOL(src)}}, inserts...), nil
+}
+
+// SetResources edits the resources mapping node res (found in src) from cur to prop.
+// Only changed values are touched. Zero in prop means "remove the key".
+func SetResources(src []byte, res *yaml.Node, cur, prop domain.Resources) ([]byte, error) {
+	if res == nil || res.Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("resources is not a mapping: %w", ErrUnsupported)
+	}
+	if err := CheckLineBreaks(src); err != nil {
+		return nil, err
+	}
+	if err := checkNotAliased(src, res); err != nil {
+		return nil, err
+	}
+	lines := lineOffsets(src)
+	edits, pending, err := changeExisting(src, lines, res, cur, prop)
+	if err != nil {
+		return nil, err
+	}
+	inserts, err := insertPending(src, res, pending)
+	if err != nil {
+		return nil, err
 	}
 	edits = append(edits, inserts...)
 

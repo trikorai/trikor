@@ -141,27 +141,7 @@ func evaluate(bw schema.BaselineWorkload, l Live, found bool, o Options) schema.
 		return w
 	}
 	w.Replicas = l.Replicas
-	deployed, notDeployed := true, true
-	var drift []string
-	for _, c := range bw.Containers {
-		lc, ok := l.Containers[c.Name]
-		if !ok {
-			deployed, notDeployed = false, false
-			drift = append(drift, fmt.Sprintf("container %q is gone", c.Name))
-			continue
-		}
-		live := schema.ResourcesOf(lc.Resources)
-		w.Containers = append(w.Containers, schema.VerifiedContainer{
-			Name: c.Name, Before: c.Before, Expected: c.Expected, Live: live,
-			UsageBefore: c.Usage, UsageAfter: schema.UsageOf(lc.Usage),
-		})
-		isExpected, isBefore := live == c.Expected, live == c.Before
-		deployed = deployed && isExpected
-		notDeployed = notDeployed && isBefore
-		if !isExpected && !isBefore {
-			drift = append(drift, fmt.Sprintf("container %q has %s (PR expected %s)", c.Name, show(live), show(c.Expected)))
-		}
-	}
+	deployed, notDeployed, drift := compareLive(&w, bw, l)
 	switch {
 	case deployed:
 	case notDeployed:
@@ -184,13 +164,8 @@ func evaluate(bw schema.BaselineWorkload, l Live, found bool, o Options) schema.
 	lowCoverage := ""
 	for _, c := range w.Containers {
 		w.Findings = append(w.Findings, findings(c, o)...)
-		if math.IsNaN(c.UsageAfter.CPUThrottledFraction) && lowCoverage == "" {
-			lowCoverage = fmt.Sprintf("container %q has no CPU throttling data (NaN)", c.Name)
-		}
-		if cov := c.UsageAfter.DataCoverage; math.IsNaN(cov) && lowCoverage == "" {
-			lowCoverage = fmt.Sprintf("container %q has no data coverage in the window, need %.0f%%", c.Name, o.MinCoverage*100)
-		} else if cov < o.MinCoverage && lowCoverage == "" {
-			lowCoverage = fmt.Sprintf("container %q has %.0f%% data coverage in the window, need %.0f%%", c.Name, cov*100, o.MinCoverage*100)
+		if lowCoverage == "" {
+			lowCoverage = dataGap(c, o.MinCoverage)
 		}
 	}
 	regressed := slices.ContainsFunc(w.Findings, func(f schema.VerifyFinding) bool { return f.Severity == "error" })
@@ -204,6 +179,47 @@ func evaluate(bw schema.BaselineWorkload, l Live, found bool, o Options) schema.
 		w.Status, w.Reason = Verified, "the change is live and no regression was seen in the window"
 	}
 	return w
+}
+
+// compareLive records each container's live values in w and reports whether all of them are the
+// PR's (deployed), all are the values before it (notDeployed), and what differs from both.
+func compareLive(w *schema.VerifiedWorkload, bw schema.BaselineWorkload, l Live) (deployed, notDeployed bool, drift []string) {
+	deployed, notDeployed = true, true
+	for _, c := range bw.Containers {
+		lc, ok := l.Containers[c.Name]
+		if !ok {
+			deployed, notDeployed = false, false
+			drift = append(drift, fmt.Sprintf("container %q is gone", c.Name))
+			continue
+		}
+		live := schema.ResourcesOf(lc.Resources)
+		w.Containers = append(w.Containers, schema.VerifiedContainer{
+			Name: c.Name, Before: c.Before, Expected: c.Expected, Live: live,
+			UsageBefore: c.Usage, UsageAfter: schema.UsageOf(lc.Usage),
+		})
+		isExpected, isBefore := live == c.Expected, live == c.Before
+		deployed = deployed && isExpected
+		notDeployed = notDeployed && isBefore
+		if !isExpected && !isBefore {
+			drift = append(drift, fmt.Sprintf("container %q has %s (PR expected %s)", c.Name, show(live), show(c.Expected)))
+		}
+	}
+	return deployed, notDeployed, drift
+}
+
+// dataGap says why c's usage after the change is not enough to call it verified ("" = enough):
+// no throttling data (NaN), no coverage (NaN), or coverage under minCoverage.
+func dataGap(c schema.VerifiedContainer, minCoverage float64) string {
+	if math.IsNaN(c.UsageAfter.CPUThrottledFraction) {
+		return fmt.Sprintf("container %q has no CPU throttling data (NaN)", c.Name)
+	}
+	switch cov := c.UsageAfter.DataCoverage; {
+	case math.IsNaN(cov):
+		return fmt.Sprintf("container %q has no data coverage in the window, need %.0f%%", c.Name, minCoverage*100)
+	case cov < minCoverage:
+		return fmt.Sprintf("container %q has %.0f%% data coverage in the window, need %.0f%%", c.Name, cov*100, minCoverage*100)
+	}
+	return ""
 }
 
 // findings applies the rules to one deployed container.
