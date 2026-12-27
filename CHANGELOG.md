@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Image: `apk upgrade` at build time takes the fixed Alpine package revisions (busybox, OpenSSL):
+  13 HIGH CVEs in the base packages go to 0 (Trivy).
 - **Security:** a repository file that is a symlink pointing outside the checkout could make
   `trikor pr` (even a dry run) overwrite that outside file. Repository reads and writes now go
   through `os.Root` (`internal/repofs`): paths that escape the checkout, by `..`, absolute path or

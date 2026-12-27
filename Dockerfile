@@ -41,7 +41,9 @@ LABEL org.opencontainers.image.title="trikor" \
       org.opencontainers.image.description="GitOps-native Kubernetes rightsizing: read-only scan, PRs to the file that owns each workload" \
       org.opencontainers.image.source="https://github.com/trikorai/trikor" \
       org.opencontainers.image.licenses="Apache-2.0"
-RUN apk add --no-cache git ca-certificates
+# apk upgrade: take the fixed revisions of the base packages (busybox, OpenSSL) at build time,
+# not only the ones in the base image's release.
+RUN apk upgrade --no-cache && apk add --no-cache git ca-certificates
 COPY --from=tools /kubectl /usr/local/bin/kubectl
 COPY --from=tools /helm /usr/local/bin/helm
 COPY --from=build /out/trikor /usr/local/bin/trikor
