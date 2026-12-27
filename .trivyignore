@@ -1,0 +1,15 @@
+# Known HIGH findings in the upstream helm and kubectl binaries bundled in the image (not in
+# trikor's own code). helm v3.22.2 and kubectl v1.38.0 are the newest releases; no upstream build
+# with the fixes exists yet. Each entry expires: after that date the CI scan fails again, so
+# they are re-checked. Details: SECURITY.md "Known issues in bundled tools".
+
+# helm v3.22.2, built with Go 1.26.11 (fixed in Go 1.26.12): reachable only during `helm pull`,
+# which runs only with helm.pullRemoteCharts (off by default).
+CVE-2026-97048 exp:2027-03-31
+CVE-2026-97049 exp:2027-03-31
+CVE-2026-97053 exp:2027-03-31
+# helm (golang.org/x/net v0.60.0): HTML parsing DoS; trikor's use of helm parses no HTML.
+CVE-2026-78661 exp:2027-03-31
+# helm and kubectl (golang.org/x/net idna): DoS on very long Unicode hostnames; the hosts come
+# from your own chart repositories and kube API.
+CVE-2026-97044 exp:2027-03-31

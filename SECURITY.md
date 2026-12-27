@@ -46,3 +46,21 @@ These are the properties we consider security bugs if broken:
 
 Tokens are read from environment variables (`GITHUB_TOKEN`, `GITLAB_TOKEN`, `ANTHROPIC_API_KEY`) and
 are never written to disk, logs or PR bodies.
+
+## Known issues in bundled tools
+
+The container image bundles the upstream `helm` and `kubectl` binaries, which trikor runs. Trivy
+reports HIGH findings in them that trikor cannot fix itself, because the newest upstream releases
+(helm v3.22.2, kubectl v1.38.0) still contain them. trikor's own binary has none.
+
+| CVE | Where | Reachable from trikor |
+|---|---|---|
+| CVE-2026-97048, CVE-2026-97049, CVE-2026-97053 | helm (Go 1.26.11 stdlib: header parsing DoS, HTTPS-proxy exposure) | Only during `helm pull`, which runs only with `helm.pullRemoteCharts: true` (off by default) |
+| CVE-2026-78661 | helm (`golang.org/x/net/html`: DoS on crafted HTML) | No: trikor's use of helm parses no HTML |
+| CVE-2026-97044 | helm and kubectl (`golang.org/x/net` idna: DoS on very long Unicode hostnames) | Low: the hostnames are your own chart repositories and Kubernetes API |
+
+They are listed, with an expiry date, in `.trivyignore`, so the CI image scan stays strict for
+everything else and fails again if upstream is still unpatched at the expiry. We will update the
+image as soon as patched helm and kubectl releases ship. The CLI installed with Homebrew, `go
+install` or the release archives does not include these binaries.
+

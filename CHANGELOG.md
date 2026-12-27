@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- SECURITY.md documents the HIGH findings in the bundled upstream helm and kubectl binaries (no
+  fixed upstream release yet) and how far each is reachable; `.trivyignore` lists them with an expiry.
 - Image: `apk upgrade` at build time takes the fixed Alpine package revisions (busybox, OpenSSL):
   13 HIGH CVEs in the base packages go to 0 (Trivy).
 - **Security:** a repository file that is a symlink pointing outside the checkout could make
