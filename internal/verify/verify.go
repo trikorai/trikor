@@ -187,7 +187,9 @@ func evaluate(bw schema.BaselineWorkload, l Live, found bool, o Options) schema.
 		if math.IsNaN(c.UsageAfter.CPUThrottledFraction) && lowCoverage == "" {
 			lowCoverage = fmt.Sprintf("container %q has no CPU throttling data (NaN)", c.Name)
 		}
-		if cov := c.UsageAfter.DataCoverage; !(cov >= o.MinCoverage) && lowCoverage == "" {
+		if cov := c.UsageAfter.DataCoverage; math.IsNaN(cov) && lowCoverage == "" {
+			lowCoverage = fmt.Sprintf("container %q has no data coverage in the window, need %.0f%%", c.Name, o.MinCoverage*100)
+		} else if cov < o.MinCoverage && lowCoverage == "" {
 			lowCoverage = fmt.Sprintf("container %q has %.0f%% data coverage in the window, need %.0f%%", c.Name, cov*100, o.MinCoverage*100)
 		}
 	}

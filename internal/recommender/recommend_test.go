@@ -473,6 +473,19 @@ func TestRecommendNaNThrottleNoLiteralNaN(t *testing.T) {
 	}
 }
 
+func TestRecommendNaNCoverageNoLiteralNaN(t *testing.T) {
+	w, u := base()
+	setUsage(u, func(s *domain.UsageStats) { s.DataCoverage = math.NaN() })
+	got := Recommend(w, u, DefaultPolicy(), testRates)
+	if !got.Skipped {
+		t.Fatalf("expected skip for NaN coverage")
+	}
+	all := strings.Join(got.Rejections, "\n")
+	if strings.Contains(all, "NaN%") {
+		t.Errorf("literal NaN%% leaked into rejections:\n%s", all)
+	}
+}
+
 func TestRecommendIsDeterministic(t *testing.T) {
 	w, u := base()
 	a := Recommend(w, u, DefaultPolicy(), testRates)

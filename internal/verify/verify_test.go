@@ -123,6 +123,9 @@ func TestEvaluate(t *testing.T) {
 			if !strings.Contains(w.Reason, tt.reason) {
 				t.Errorf("reason = %q, want %q", w.Reason, tt.reason)
 			}
+			if strings.Contains(w.Reason, "NaN%") {
+				t.Errorf("literal NaN%% leaked into reason = %q", w.Reason)
+			}
 			if (w.Rollback != nil) != (w.Status == Regressed) {
 				t.Errorf("rollback = %+v for status %s", w.Rollback, w.Status)
 			}

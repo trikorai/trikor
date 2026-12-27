@@ -139,7 +139,9 @@ func Recommend(w domain.Workload, usage map[string]domain.UsageStats, p Policy, 
 		switch {
 		case !ok:
 			reject("no usage data for container %q", c.Name)
-		case !(u.DataCoverage >= p.MinCoverage): // also catches NaN
+		case math.IsNaN(u.DataCoverage):
+			reject("not enough data: container %q has no data coverage, need %.0f%%", c.Name, p.MinCoverage*100)
+		case u.DataCoverage < p.MinCoverage:
 			reject("not enough data: container %q has %.0f%% coverage, need %.0f%%", c.Name, u.DataCoverage*100, p.MinCoverage*100)
 		default:
 			outs = append(outs, recommendContainer(c, u, p, w))
