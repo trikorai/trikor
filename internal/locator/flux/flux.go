@@ -251,6 +251,9 @@ func (l *Locator) locateKustomization(ctx context.Context, k *unstructured.Unstr
 }
 
 func (l *Locator) locateHelmRelease(ctx context.Context, hr *unstructured.Unstructured, w domain.Workload) (*domain.SourceLocation, error) {
+	if pr, _, _ := unstructured.NestedSlice(hr.Object, "spec", "postRenderers"); len(pr) > 0 {
+		return nil, fmt.Errorf("%s: spec.postRenderers can change the rendered resources, which trikor does not model: %w", describe(hr), yamledit.ErrUnsupported)
+	}
 	chart, _, _ := unstructured.NestedMap(hr.Object, "spec", "chart", "spec")
 	if chart == nil {
 		return l.locateInline(ctx, hr, w, "the chart comes from spec.chartRef, not this repo")

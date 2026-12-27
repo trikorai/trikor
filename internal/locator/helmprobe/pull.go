@@ -124,6 +124,9 @@ func (p *ExecPuller) anonymousEnv() ([]string, error) {
 	return env, nil
 }
 
+// ExactVersion reports a full semantic version (optionally v-prefixed), never a range.
+func ExactVersion(v string) bool { return exactVersion.MatchString(v) }
+
 // ValidateChartRef applies Pull's input checks without pulling: callers check before they
 // depend on any Puller implementation.
 func ValidateChartRef(repoURL, name, version string) error {

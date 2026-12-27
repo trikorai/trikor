@@ -495,9 +495,11 @@ helm:
 - **Flux:** a HelmRelease whose chart comes from an `OCIRepository` (`spec.chartRef`) or a
   `HelmRepository` uses the same switch. Many single-app charts read one top-level `resources:`;
   without the chart, trikor can't tell which container that controls, so it renders the chart to
-  find out. The version is the pinned tag or version, else the one Flux reports as deployed. The PR
-  edits the HelmRelease's `spec.values`. Refused: `spec.valuesFrom` (values trikor doesn't read),
-  `${...}` substitution in `spec.values`, digest-only OCI refs, and values files inside the chart.
+  find out. The version is the pinned tag or version, else the one Flux reports as deployed (the
+  `deployed` entry of `status.history`, never a failed attempt). The PR edits the HelmRelease's
+  `spec.values`. Refused: `spec.valuesFrom` (values trikor doesn't read), `spec.postRenderers` (they
+  can change the rendered resources), `${...}` substitution in `spec.values`, OCI refs pinned by
+  digest (a tag pull can't prove the digest), and values files inside the chart.
 
 ### Containers without requests (opt-in)
 

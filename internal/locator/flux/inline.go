@@ -87,6 +87,13 @@ func (l *Locator) locateInline(ctx context.Context, hr *unstructured.Unstructure
 			loc.YAMLPaths[c.Name] = paths[0]
 		}
 	}
+	if n := len(loc.YAMLPaths); n > 0 && n < len(w.Containers) && l.Pull != nil {
+		// Some containers have a keyed block and some do not: render the chart for all of them.
+		if c, err := l.chartOf(ctx, hr); err == nil && c != nil {
+			loc.YAMLPaths = map[string]string{}
+			return l.probeRemote(ctx, hr, c, hit, loc, w, fail)
+		}
+	}
 	if len(loc.YAMLPaths) == 0 {
 		// No block is keyed by a container's name. With the chart itself (pulled when
 		// helm.pullRemoteCharts is on), rendering proves which key controls each container.

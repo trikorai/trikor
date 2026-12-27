@@ -50,11 +50,24 @@ func (l *Locator) chartOf(ctx context.Context, hr *unstructured.Unstructured) (*
 	}
 	url, _, _ := unstructured.NestedString(repo.Object, "spec", "url")
 	c := &remoteChart{repoURL: url, name: str(spec, "chart"), version: str(spec, "version")}
-	if helmprobe.ValidateChartRef(c.repoURL, c.name, c.version) != nil {
-		deployed, _, _ := unstructured.NestedString(hr.Object, "status", "lastAttemptedRevision")
-		c.version = cmp.Or(deployed, c.version)
+	if !helmprobe.ExactVersion(c.version) {
+		c.version = cmp.Or(deployedVersion(hr), c.version)
 	}
 	return c, nil
+}
+
+// deployedVersion is the chart version Flux reports as running: the deployed entry of
+// status.history (v2), else status.lastAppliedRevision (v2beta). Never the last attempt, which
+// may have failed.
+func deployedVersion(hr *unstructured.Unstructured) string {
+	history, _, _ := unstructured.NestedSlice(hr.Object, "status", "history")
+	for _, h := range history {
+		if e, _ := h.(map[string]any); str(e, "status") == "deployed" {
+			return str(e, "chartVersion")
+		}
+	}
+	v, _, _ := unstructured.NestedString(hr.Object, "status", "lastAppliedRevision")
+	return v
 }
 
 func (l *Locator) ociChart(ctx context.Context, hr *unstructured.Unstructured, ref map[string]any) (*remoteChart, error) {
@@ -70,14 +83,18 @@ func (l *Locator) ociChart(ctx context.Context, hr *unstructured.Unstructured, r
 	if repo == nil {
 		return nil, fmt.Errorf("OCIRepository %s/%s not found", ns, name)
 	}
+	if digest, _, _ := unstructured.NestedString(repo.Object, "spec", "ref", "digest"); digest != "" {
+		return nil, fmt.Errorf("OCIRepository %s/%s is pinned by digest (spec.ref.digest); trikor pulls by tag and cannot prove the digest", ns, name)
+	}
 	url, _, _ := unstructured.NestedString(repo.Object, "spec", "url")
+	url = strings.TrimSuffix(url, "/")
 	i := strings.LastIndex(url, "/")
 	if i < 0 {
 		return nil, fmt.Errorf("OCIRepository %s/%s: url %q has no chart name", ns, name, url)
 	}
 	c := &remoteChart{repoURL: url[:i], name: url[i+1:]}
 	c.version, _, _ = unstructured.NestedString(repo.Object, "spec", "ref", "tag")
-	if helmprobe.ValidateChartRef(c.repoURL, c.name, c.version) != nil {
+	if !helmprobe.ExactVersion(c.version) {
 		// A semver range or digest: the artifact revision is "<tag>@sha256:…" (or a bare digest).
 		rev, _, _ := unstructured.NestedString(repo.Object, "status", "artifact", "revision")
 		if tag, _, ok := strings.Cut(rev, "@"); ok {

@@ -101,7 +101,7 @@ func TestLocateHelmReleaseRemoteChart(t *testing.T) {
 		{
 			name: "OCIRepository by digest only: refused", chart: ociChartRef, spec: chartRef(),
 			sources: []runtime.Object{oci(map[string]any{"digest": "sha256:abc"}, map[string]any{"artifact": map[string]any{"revision": "sha256:abc"}})},
-			wantErr: "not an exact version",
+			wantErr: "pinned by digest",
 		},
 		{
 			name: "HelmRepository (https) with an exact version", chart: helmRepoSpec,
@@ -109,11 +109,41 @@ func TestLocateHelmReleaseRemoteChart(t *testing.T) {
 			sources: []runtime.Object{https}, wantPull: "https://charts.example.com echo 2.0.0",
 		},
 		{
-			name: "HelmRepository version range: the deployed version from status", chart: helmRepoSpec,
-			spec:     chartSpec("echo", "HelmRepository", map[string]any{"version": "^2.0.0", "sourceRef": map[string]any{"kind": "HelmRepository", "name": "charts", "namespace": "flux-system"}}),
-			status:   map[string]any{"lastAttemptedRevision": "2.3.1"},
+			// A failed upgrade attempt is not what runs: the deployed entry of status.history is.
+			name: "HelmRepository version range: the deployed version, not the last attempt", chart: helmRepoSpec,
+			spec: chartSpec("echo", "HelmRepository", map[string]any{"version": "^2.0.0", "sourceRef": map[string]any{"kind": "HelmRepository", "name": "charts", "namespace": "flux-system"}}),
+			status: map[string]any{"lastAttemptedRevision": "2.9.0", "history": []any{
+				map[string]any{"chartVersion": "2.9.0", "status": "failed"},
+				map[string]any{"chartVersion": "2.3.1", "status": "deployed"},
+			}},
 			sources:  []runtime.Object{https},
 			wantPull: "https://charts.example.com echo 2.3.1",
+		},
+		{
+			name: "HelmRepository version range, nothing deployed yet: refused", chart: helmRepoSpec,
+			spec:    chartSpec("echo", "HelmRepository", map[string]any{"version": "^2.0.0", "sourceRef": map[string]any{"kind": "HelmRepository", "name": "charts", "namespace": "flux-system"}}),
+			status:  map[string]any{"lastAttemptedRevision": "2.9.0"},
+			sources: []runtime.Object{https}, wantErr: "not an exact version",
+		},
+		{
+			name: "post-renderers can change the rendered resources: refused", chart: ociChartRef,
+			spec:    mergeSpec(chartRef(), map[string]any{"postRenderers": []any{map[string]any{"kustomize": map[string]any{"patches": []any{}}}}}),
+			sources: []runtime.Object{oci(map[string]any{"tag": "1.4.0"}, nil)}, wantErr: "spec.postRenderers",
+		},
+		{
+			name: "OCIRepository pinned by digest (with a tag): refused, a tag pull cannot prove the digest", chart: ociChartRef, spec: chartRef(),
+			sources: []runtime.Object{oci(map[string]any{"tag": "1.4.0", "digest": "sha256:abc"}, nil)}, wantErr: "digest",
+		},
+		{
+			name: "OCIRepository url with a trailing slash", chart: ociChartRef, spec: chartRef(),
+			sources:  []runtime.Object{ociRepo("default", "echo", map[string]any{"url": "oci://ghcr.io/home-operations/charts/echo/", "ref": map[string]any{"tag": "1.4.0"}}, nil)},
+			wantPull: "oci://ghcr.io/home-operations/charts echo 1.4.0",
+		},
+		{
+			// An invalid repository must be reported as such, not masked by a version from status.
+			name: "invalid repository URL is reported, not masked", chart: ociChartRef, spec: chartRef(),
+			sources: []runtime.Object{ociRepo("default", "echo", map[string]any{"url": "http://insecure.example.com/charts/echo", "ref": map[string]any{"tag": "1.4.0"}}, map[string]any{"artifact": map[string]any{"revision": "1.4.0@sha256:x"}})},
+			wantErr: "https:// or oci://",
 		},
 		{
 			name: "HelmRepository of type oci", chart: helmRepoSpec,
@@ -282,3 +312,37 @@ func TestRemoteChartPatchesAndValidatesWithRealHelm(t *testing.T) {
 type chartAt string
 
 func (c chartAt) Pull(context.Context, string, string, string) (string, error) { return string(c), nil }
+
+// Two containers, one with a keyed block and one without: with pulling on, the chart is rendered
+// for both instead of locating only one of them.
+func TestLocateHelmReleasePartialMatchRendersAll(t *testing.T) {
+	ks := kustomization("flux-system", "echo", "./"+echoDir, gitSource("flux-system"), nil)
+	ours := gitRepo("flux-system", "flux-system", repoURL, map[string]any{"branch": "main"})
+	oci := ociRepo("default", "echo", map[string]any{"url": "oci://ghcr.io/x/charts/echo", "ref": map[string]any{"tag": "1.4.0"}}, nil)
+	content := "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: echo\nspec:\n" + ociChartRef +
+		"  values:\n    app:\n      resources:\n        requests:\n          cpu: 10m\n          memory: 64Mi\n        limits:\n          memory: 128Mi\n"
+	w := echo(echoCur)
+	w.Containers = append(w.Containers, domain.Container{Name: "sidecar", Current: domain.Resources{CPURequestMilli: 5}})
+	p := &fakePuller{}
+	l := &Locator{Client: client(ks, ours, oci, echoRelease(chartRef(), nil)), RepoDir: repo(t, map[string]string{topLevelFile: content}),
+		RepoURL: repoURL, Helm: twoContainerHelm{}, Pull: p}
+	got, err := l.Locate(context.Background(), w)
+	if err != nil || got == nil || len(p.pulls) != 1 || got.YAMLPaths["app"] != "spec.values.app.resources" || got.YAMLPaths["sidecar"] != "spec.values.sidecar.resources" {
+		t.Fatalf("got %+v, %v; pulls %q", got, err, p.pulls)
+	}
+}
+
+// twoContainerHelm: <container>.resources reaches that container of Deployment echo.
+type twoContainerHelm struct{}
+
+func (twoContainerHelm) Render(_ context.Context, _, _ string, _ []string, extra []byte) ([]byte, error) {
+	cpu := map[string]string{"app": "1m", "sidecar": "1m"}
+	for c := range cpu {
+		if strings.HasPrefix(string(extra), c+":\n  resources:") {
+			cpu[c] = "777m"
+		}
+	}
+	return []byte("kind: Deployment\nmetadata:\n  name: echo\nspec:\n  template:\n    spec:\n      containers:\n" +
+		"      - name: app\n        resources:\n          requests:\n            cpu: " + cpu["app"] + "\n" +
+		"      - name: sidecar\n        resources:\n          requests:\n            cpu: " + cpu["sidecar"] + "\n"), nil
+}
