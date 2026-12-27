@@ -7,6 +7,8 @@ each workload. No runtime mutation. No ArgoCD drift. Every change is a reviewabl
 
 ![trikor demo: recommend with reasons and a node estimate, a colored PR diff, a QoS warning, and verify](docs/media/demo.gif)
 
+<sub>46-second demo on a live kind cluster, trikor v0.3.1 · [MP4 version](docs/media/demo.mp4)</sub>
+
 > **Status: pre-alpha, under active development.** Interfaces and flags will change.
 
 ---
