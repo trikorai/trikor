@@ -147,3 +147,43 @@ func TestEditInsertGolden(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+// Values files and inline-values manifests that are symlinks out of the repository are refused.
+func TestApplyRefusesSymlinkOutsideRepo(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		p    interface {
+			Apply(string, domain.SourceLocation, domain.Recommendation) ([]string, error)
+		}
+		in  []byte
+		loc domain.SourceLocation
+	}{
+		{"values file", Patcher{}, testutil.ReadGolden(t, "helm/values.in.yaml"),
+			domain.SourceLocation{FilePath: "values-prod.yaml", Format: domain.HelmValues, YAMLPaths: map[string]string{"api": "api.resources"}}},
+		{"inline values", InlinePatcher{}, []byte("kind: Application\nmetadata:\n  name: shop\nspec:\n  source:\n    helm:\n      values: |\n        api:\n          resources: {}\n"),
+			inlineLoc(domain.HelmValuesInline, 0, "spec.source.helm.values", "api.resources")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.loc.FilePath == "" {
+				tt.loc.FilePath = "apps/shop.yaml"
+			}
+			base := t.TempDir()
+			dir, outside := filepath.Join(base, "repo"), filepath.Join(base, "outside.yaml")
+			if err := os.WriteFile(outside, tt.in, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(tt.loc.FilePath)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outside, filepath.Join(dir, tt.loc.FilePath)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tt.p.Apply(dir, tt.loc, apiRec); err == nil || !strings.Contains(err.Error(), "outside the repository") {
+				t.Fatalf("err = %v, want a refusal", err)
+			}
+			if b, _ := os.ReadFile(outside); string(b) != string(tt.in) {
+				t.Fatal("the file outside the repository was modified")
+			}
+		})
+	}
+}

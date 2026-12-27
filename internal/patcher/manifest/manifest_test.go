@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/trikorai/trikor/internal/domain"
@@ -127,5 +128,29 @@ func change(container string) domain.ContainerRec {
 		Container: container,
 		Current:   domain.Resources{CPURequestMilli: 1000, CPULimitMilli: 2000, MemRequestBytes: 2 * gi, MemLimitBytes: 2 * gi},
 		Proposed:  domain.Resources{CPURequestMilli: 500, CPULimitMilli: 1000, MemRequestBytes: gi, MemLimitBytes: gi},
+	}
+}
+
+// A manifest that is a symlink to a file outside the repository is refused, and that file is
+// left untouched, even though this is the dry-run path (the edit happens in the clone).
+func TestApplyRefusesSymlinkOutsideRepo(t *testing.T) {
+	base := t.TempDir()
+	dir, outside := filepath.Join(base, "repo"), filepath.Join(base, "outside.yaml")
+	in := testutil.ReadGolden(t, "manifest/deployment.in.yaml")
+	if err := os.WriteFile(outside, in, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "apps"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "apps", "checkout.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Patcher{}.Apply(dir, domain.SourceLocation{FilePath: "apps/checkout.yaml", Format: domain.Manifest}, rec(domain.Deployment, "shop", "checkout", change("api")))
+	if err == nil || !strings.Contains(err.Error(), "outside the repository") {
+		t.Fatalf("err = %v, want a refusal", err)
+	}
+	if b, _ := os.ReadFile(outside); string(b) != string(in) {
+		t.Fatal("the file outside the repository was modified")
 	}
 }

@@ -105,8 +105,8 @@ func Walk(root string, fn func(path string) error) error {
 			}
 			return nil
 		}
-		if !IsManifest(d.Name()) {
-			return nil
+		if d.Type()&fs.ModeSymlink != 0 || !IsManifest(d.Name()) {
+			return nil // a symlink is not a file of this repository (it may point anywhere)
 		}
 		return fn(path)
 	})

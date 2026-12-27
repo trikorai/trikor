@@ -16,6 +16,7 @@ import (
 	"github.com/trikorai/trikor/internal/domain"
 	"github.com/trikorai/trikor/internal/patcher/manifest"
 	"github.com/trikorai/trikor/internal/patcher/yamledit"
+	"github.com/trikorai/trikor/internal/repofs"
 )
 
 // KustomizationNames are the file names kustomize accepts, in lookup order.
@@ -29,8 +30,7 @@ func (Patcher) Supports(f domain.SourceFormat) bool { return f == domain.Kustomi
 
 // Apply edits an existing patch or creates one, returning changed files (repo-relative).
 func (Patcher) Apply(repoDir string, loc domain.SourceLocation, rec domain.Recommendation) ([]string, error) {
-	dir := filepath.Join(repoDir, loc.FilePath)
-	kName, kSrc, err := readKustomization(dir)
+	kName, kSrc, err := readKustomizationIn(repoDir, loc.FilePath)
 	if err != nil {
 		return nil, err
 	}
@@ -46,7 +46,7 @@ func (Patcher) Apply(repoDir string, loc domain.SourceLocation, rec domain.Recom
 		if !filepath.IsLocal(pf) {
 			continue // ../shared patches are used by other overlays: never edit them
 		}
-		src, err := os.ReadFile(filepath.Join(dir, pf))
+		src, err := repofs.ReadFile(repoDir, filepath.Join(loc.FilePath, pf))
 		if err != nil {
 			continue // remote or generated paths are not ours to edit
 		}
@@ -57,7 +57,7 @@ func (Patcher) Apply(repoDir string, loc domain.SourceLocation, rec domain.Recom
 		if err != nil {
 			return nil, fmt.Errorf("edit patch %s: %w", pf, err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, pf), out, 0o644); err != nil {
+		if err := repofs.WriteFile(repoDir, filepath.Join(loc.FilePath, pf), out); err != nil {
 			return nil, fmt.Errorf("write %s: %w", pf, err)
 		}
 		return []string{filepath.Join(loc.FilePath, pf)}, nil
@@ -65,17 +65,17 @@ func (Patcher) Apply(repoDir string, loc domain.SourceLocation, rec domain.Recom
 
 	// 2. Otherwise add a new strategic-merge patch file.
 	name := PatchFileName(rec.Workload)
-	if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+	if ok, _ := repofs.Exists(repoDir, filepath.Join(loc.FilePath, name)); ok {
 		return nil, fmt.Errorf("%s exists but does not cover all containers: %w", name, yamledit.ErrUnsupported)
 	}
 	kOut, err := AddPatch(kSrc, name, string(rec.Workload.Kind), rec.Workload.Name) // before any write: a failure leaves no stray file
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", kName, err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, name), NewPatch(rec), 0o644); err != nil {
+	if err := repofs.WriteFile(repoDir, filepath.Join(loc.FilePath, name), NewPatch(rec)); err != nil {
 		return nil, fmt.Errorf("write %s: %w", name, err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, kName), kOut, 0o644); err != nil {
+	if err := repofs.WriteFile(repoDir, filepath.Join(loc.FilePath, kName), kOut); err != nil {
 		return nil, fmt.Errorf("write %s: %w", kName, err)
 	}
 	return []string{filepath.Join(loc.FilePath, name), filepath.Join(loc.FilePath, kName)}, nil
@@ -85,6 +85,20 @@ func (Patcher) Apply(repoDir string, loc domain.SourceLocation, rec domain.Recom
 func IsOverlayDir(dir string) bool {
 	_, _, err := readKustomization(dir)
 	return err == nil
+}
+
+// readKustomizationIn reads the overlay's kustomization file inside the repository only.
+func readKustomizationIn(repoDir, rel string) (string, []byte, error) {
+	for _, n := range KustomizationNames {
+		b, err := repofs.ReadFile(repoDir, filepath.Join(rel, n))
+		if err == nil {
+			return n, b, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", nil, fmt.Errorf("read %s: %w", n, err)
+		}
+	}
+	return "", nil, fmt.Errorf("no kustomization file in %s", rel)
 }
 
 func readKustomization(dir string) (string, []byte, error) {

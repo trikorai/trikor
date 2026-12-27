@@ -209,3 +209,24 @@ func TestManifestPredicates(t *testing.T) {
 		t.Errorf("Walk = %v", got)
 	}
 }
+
+// A manifest that is a symlink (to anywhere) is never a candidate: the search only proposes files
+// that are really in the repository.
+func TestLocateSkipsSymlinks(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "repo")
+	if err := os.MkdirAll(filepath.Join(root, "apps"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(base, "checkout.yaml")
+	if err := os.WriteFile(outside, []byte(deploy("checkout", "")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "apps", "checkout.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	loc, err := Locator{RepoDir: root}.Locate(context.Background(), workload("shop", "checkout"))
+	if err != nil || loc != nil {
+		t.Fatalf("Locate = %+v, %v; want nil (a symlink is not a candidate)", loc, err)
+	}
+}

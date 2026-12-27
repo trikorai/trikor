@@ -3,6 +3,8 @@ package prflow
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -69,12 +71,18 @@ func TestPlan(t *testing.T) {
 }
 
 type fakeRepo struct {
+	dir       string // "" = an empty temp dir
 	log       []string
 	failPush  bool
 	dirtyDiff string
 }
 
-func (f *fakeRepo) Dir() string { return "/repo" }
+func (f *fakeRepo) Dir() string {
+	if f.dir == "" {
+		f.dir = os.TempDir()
+	}
+	return f.dir
+}
 func (f *fakeRepo) Checkout(_ context.Context, b, base string) error {
 	f.log = append(f.log, "checkout "+b+" "+base)
 	return nil
@@ -329,6 +337,55 @@ func TestRunRefusesPathOutsideRepo(t *testing.T) {
 			g.Loc.FilePath, g.Locs[0].FilePath = path, path
 			p := &fakePatcher{}
 			res := Runner{Repo: &fakeRepo{}, Base: "main", Patchers: []Patcher{p}, Validator: fakeValidator{}}.Run(context.Background(), []Group{g})
+			if res[0].Err == nil || !strings.Contains(res[0].Err.Error(), "outside the repository") || p.applied != 0 {
+				t.Fatalf("err = %v, applied = %d", res[0].Err, p.applied)
+			}
+		})
+	}
+}
+
+// A location (or a values file it renders) that is a symlink out of the clone is refused before
+// any patcher runs: the patchers write through the path, even in a dry run.
+func TestRunRefusesSymlinkOutOfRepo(t *testing.T) {
+	base := t.TempDir()
+	dir, outside := filepath.Join(base, "repo"), filepath.Join(base, "outside")
+	for _, d := range []string{filepath.Join(dir, "apps"), outside} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(outside, "x.yaml"), []byte("a: 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "apps", "values.yaml"), []byte("a: 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range []string{"apps/shop.yaml", "apps/prod.yaml"} {
+		if err := os.Symlink(filepath.Join(outside, "x.yaml"), filepath.Join(dir, l)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	for name, mutate := range map[string]func(*domain.SourceLocation){
+		"the file itself":      func(l *domain.SourceLocation) { l.FilePath = "apps/shop.yaml" },
+		"through a linked dir": func(l *domain.SourceLocation) { l.FilePath = "linked/x.yaml" },
+		"a values file it renders": func(l *domain.SourceLocation) {
+			l.FilePath = "apps/values.yaml"
+			l.Chart = &domain.ChartRef{Dir: "apps", ValueFiles: []string{"apps/prod.yaml"}}
+		},
+		"the chart dir it renders": func(l *domain.SourceLocation) {
+			l.FilePath = "apps/values.yaml"
+			l.Chart = &domain.ChartRef{Dir: "linked"}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := group(rec("checkout", 24.8, domain.High))
+			mutate(&g.Loc)
+			g.Locs[0] = g.Loc
+			p := &fakePatcher{}
+			res := Runner{Repo: &fakeRepo{dir: dir}, Base: "main", Patchers: []Patcher{p}, Validator: fakeValidator{}}.Run(context.Background(), []Group{g})
 			if res[0].Err == nil || !strings.Contains(res[0].Err.Error(), "outside the repository") || p.applied != 0 {
 				t.Fatalf("err = %v, applied = %d", res[0].Err, p.applied)
 			}

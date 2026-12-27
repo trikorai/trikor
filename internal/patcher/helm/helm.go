@@ -5,13 +5,12 @@ package helm
 import (
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 
 	"sigs.k8s.io/kustomize/kyaml/yaml"
 
 	"github.com/trikorai/trikor/internal/domain"
 	"github.com/trikorai/trikor/internal/patcher/yamledit"
+	"github.com/trikorai/trikor/internal/repofs"
 )
 
 // Patcher edits loc.FilePath (a values file) at loc.YAMLPaths[container].
@@ -22,8 +21,7 @@ func (Patcher) Supports(f domain.SourceFormat) bool { return f == domain.HelmVal
 
 // Apply edits the values file for every changed container in rec.
 func (Patcher) Apply(repoDir string, loc domain.SourceLocation, rec domain.Recommendation) ([]string, error) {
-	path := filepath.Join(repoDir, loc.FilePath)
-	src, err := os.ReadFile(path)
+	src, err := repofs.ReadFile(repoDir, loc.FilePath)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", loc.FilePath, err)
 	}
@@ -35,11 +33,7 @@ func (Patcher) Apply(repoDir string, loc domain.SourceLocation, rec domain.Recom
 	if err != nil {
 		return nil, fmt.Errorf("patch %s: %w", loc.FilePath, err)
 	}
-	mode := os.FileMode(0o644)
-	if st, err := os.Stat(path); err == nil {
-		mode = st.Mode().Perm()
-	}
-	if err := os.WriteFile(path, out, mode); err != nil {
+	if err := repofs.WriteFile(repoDir, loc.FilePath, out); err != nil {
 		return nil, fmt.Errorf("write %s: %w", loc.FilePath, err)
 	}
 	return []string{loc.FilePath}, nil

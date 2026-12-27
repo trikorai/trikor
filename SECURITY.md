@@ -29,6 +29,9 @@ These are the properties we consider security bugs if broken:
   to be listed.
 - **Git is the only write path**, and only with `--create-pr` (or `prs.createPR=true` in the chart).
   Patches may change only `resources` fields; anything else fails validation and no PR is opened.
+- **Writes stay inside the clone.** Every repository read and write goes through `os.Root`: a path
+  or symlink that leads outside the checkout is refused, so a repository cannot make trikor touch
+  other files on the machine.
 - **No flag injection** from cluster-supplied values (release names, chart paths, values files)
   into `helm` or `git`.
 - **Numbers are deterministic.** The optional LLM explainer only rephrases values the recommender

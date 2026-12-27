@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -18,6 +17,7 @@ import (
 
 	"github.com/trikorai/trikor/internal/domain"
 	qty "github.com/trikorai/trikor/internal/quantity"
+	"github.com/trikorai/trikor/internal/repofs"
 )
 
 // Validator snapshots the rendered state of a location before and after patching.
@@ -43,7 +43,7 @@ func (v Validator) Snapshot(ctx context.Context, repoDir string, loc domain.Sour
 		}
 		return build(ctx, path)
 	case domain.Manifest, domain.HelmValues, domain.HelmValuesInline:
-		b, err := os.ReadFile(path)
+		b, err := repofs.ReadFile(repoDir, loc.FilePath)
 		if err != nil {
 			return nil, fmt.Errorf("snapshot %s: %w", loc.FilePath, err)
 		}

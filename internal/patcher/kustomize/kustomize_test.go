@@ -303,3 +303,23 @@ func TestApplyBuildsWithRealKustomize(t *testing.T) {
 		})
 	}
 }
+
+// A kustomization or an existing patch that links out of the repository is never written.
+func TestApplyRefusesSymlinkOutsideRepo(t *testing.T) {
+	base := t.TempDir()
+	outside := filepath.Join(base, "outside.yaml")
+	body := "resources:\n- ../base\npatchesStrategicMerge:\n- resources.yaml\n"
+	if err := os.WriteFile(outside, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root := overlay(t, map[string]string{"prod/.keep": ""})
+	if err := os.Symlink(outside, filepath.Join(root, "prod", "kustomization.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (Patcher{}).Apply(root, domain.SourceLocation{FilePath: "prod", Format: domain.Kustomize}, checkoutRec); err == nil || !strings.Contains(err.Error(), "outside the repository") {
+		t.Fatalf("err = %v, want a refusal", err)
+	}
+	if b, _ := os.ReadFile(outside); string(b) != body {
+		t.Fatal("the file outside the repository was modified")
+	}
+}

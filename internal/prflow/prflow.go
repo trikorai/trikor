@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/trikorai/trikor/internal/domain"
+	"github.com/trikorai/trikor/internal/repofs"
 	"github.com/trikorai/trikor/internal/schema"
 )
 
@@ -219,6 +220,9 @@ func (r Runner) applyOne(ctx context.Context, p Patcher, loc domain.SourceLocati
 	if !filepath.IsLocal(loc.FilePath) {
 		return fmt.Errorf("location %q is outside the repository", loc.FilePath)
 	}
+	if err := insideRepo(r.Repo.Dir(), loc); err != nil {
+		return err
+	}
 	before, err := r.Validator.Snapshot(ctx, r.Repo.Dir(), loc)
 	if err != nil {
 		return fmt.Errorf("render before: %w", err)
@@ -302,4 +306,22 @@ func Labels(g Group) []string {
 		return []string{"trikor", "rollback"}
 	}
 	return []string{"trikor", "cost-optimization", "confidence:" + string(conf)}
+}
+
+// insideRepo refuses a location whose file, or a chart dir or values file it renders, resolves
+// outside the clone through a symlink: patchers write through the path, even in a dry run.
+func insideRepo(dir string, loc domain.SourceLocation) error {
+	paths := []string{loc.FilePath}
+	if c := loc.Chart; c != nil {
+		if c.Dir != "" {
+			paths = append(paths, c.Dir)
+		}
+		paths = append(paths, c.ValueFiles...)
+	}
+	for _, p := range paths {
+		if err := repofs.Check(dir, p); err != nil {
+			return fmt.Errorf("location %q: %w", loc.FilePath, err)
+		}
+	}
+	return nil
 }

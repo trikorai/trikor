@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Security:** a repository file that is a symlink pointing outside the checkout could make
+  `trikor pr` (even a dry run) overwrite that outside file. Repository reads and writes now go
+  through `os.Root` (`internal/repofs`): paths that escape the checkout, by `..`, absolute path or
+  symlink, are refused; the search skips symlinked files; every path a location names is checked
+  before any patcher runs. Symlinks that stay inside the repository keep working.
 - **Security:** `helm pull` (only with `helm.pullRemoteCharts`) now runs with an empty registry
   config, repository list and Docker config inside trikor's temp cache. Before, helm read the user's
   own registry logins, Docker credential store and saved repository passwords, so the documented

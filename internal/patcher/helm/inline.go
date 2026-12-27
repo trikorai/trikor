@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 	"reflect"
 	"regexp"
 	"strings"
@@ -15,6 +13,7 @@ import (
 
 	"github.com/trikorai/trikor/internal/domain"
 	"github.com/trikorai/trikor/internal/patcher/yamledit"
+	"github.com/trikorai/trikor/internal/repofs"
 )
 
 // InlinePatcher edits Helm values held in a literal block string inside a manifest (ArgoCD
@@ -30,8 +29,7 @@ func (InlinePatcher) Apply(repoDir string, loc domain.SourceLocation, rec domain
 	if loc.Chart == nil || loc.Chart.Inline == nil {
 		return nil, errors.New("inline values location without Chart.Inline")
 	}
-	path := filepath.Join(repoDir, loc.FilePath)
-	src, err := os.ReadFile(path)
+	src, err := repofs.ReadFile(repoDir, loc.FilePath)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", loc.FilePath, err)
 	}
@@ -39,11 +37,7 @@ func (InlinePatcher) Apply(repoDir string, loc domain.SourceLocation, rec domain
 	if err != nil {
 		return nil, fmt.Errorf("patch %s: %w", loc.FilePath, err)
 	}
-	mode := os.FileMode(0o644)
-	if st, err := os.Stat(path); err == nil {
-		mode = st.Mode().Perm()
-	}
-	if err := os.WriteFile(path, out, mode); err != nil {
+	if err := repofs.WriteFile(repoDir, loc.FilePath, out); err != nil {
 		return nil, fmt.Errorf("write %s: %w", loc.FilePath, err)
 	}
 	return []string{loc.FilePath}, nil
