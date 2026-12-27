@@ -117,7 +117,7 @@ func Recommend(w domain.Workload, usage map[string]domain.UsageStats, p Policy, 
 		return skip()
 	}
 	for _, gap := range w.DetectionGaps {
-		reject("cannot tell whether an autoscaler manages this workload: %s", gap)
+		reject("autoscaler not checked or not modeled: %s", gap)
 	}
 	if young, age := tooYoung(w, p); young {
 		reject("workload is younger than the usage window: created %s ago, window %s", shortDuration(age), shortDuration(p.Window))
@@ -408,6 +408,21 @@ func hpaReplicas(w domain.Workload, outs []containerOutcome, p Policy) (oldR, ne
 		oldCPU, newCPU = oldCPU+o.rec.Current.CPURequestMilli, newCPU+o.rec.Proposed.CPURequestMilli
 		oldMem, newMem = oldMem+o.rec.Current.MemRequestBytes, newMem+o.rec.Proposed.MemRequestBytes
 	}
+	// Kubernetes computes CPU utilization only when every container has a CPU request (the
+	// admitted one counts: LimitRange defaults); otherwise the HPA does not act on CPU.
+	oldMissing, newMissing := missingCPURequest(outs, false), missingCPURequest(outs, true)
+	if cpuT > 0 && oldMissing != "" {
+		if newMissing != "" {
+			if memT == 0 {
+				return oldR, newR, fmt.Sprintf("hpa: CPU utilization is undefined (container %q has no CPU request), so the HPA does not scale on CPU; replicas stay %d", oldMissing, w.Replicas)
+			}
+			cpuT = 0
+		} else {
+			// Proposed requests switch the HPA on: today's replicas are what it runs at now.
+			newR = hpaSteady(w, cpuT, 0, cpuUse, memUse, newCPU, newMem)
+			return oldR, newR, fmt.Sprintf("hpa: the proposed CPU request for container %q makes CPU utilization defined: the HPA starts scaling on CPU (target %d%%) → expected replicas %d → %d", oldMissing, *w.HPA.CPUTargetPct, oldR, newR)
+		}
+	}
 	if cpuT == 0 || oldCPU == 0 || newCPU == 0 {
 		cpuT = 0 // no CPU target, or no CPU request: utilization is undefined
 	}
@@ -417,18 +432,7 @@ func hpaReplicas(w domain.Workload, outs []containerOutcome, p Policy) (oldR, ne
 	if (cpuT == 0 || oldCPU == newCPU) && (memT == 0 || oldMem == newMem) {
 		return oldR, newR, "" // nothing the HPA scales on changes
 	}
-	pods := float64(max(1, w.Replicas))
-	steady := func(cpuReq, memReq int64) int32 {
-		var n int32 = 1
-		if cpuT > 0 {
-			n = max(n, int32(math.Ceil(float64(cpuUse)*pods/(float64(cpuReq)*cpuT))))
-		}
-		if memT > 0 {
-			n = max(n, int32(math.Ceil(float64(memUse)*pods/(float64(memReq)*memT))))
-		}
-		return min(max(n, w.HPA.MinReplicas), max(w.HPA.MaxReplicas, w.HPA.MinReplicas, 1))
-	}
-	oldR, newR = steady(oldCPU, oldMem), steady(newCPU, newMem)
+	oldR, newR = hpaSteady(w, cpuT, memT, cpuUse, memUse, oldCPU, oldMem), hpaSteady(w, cpuT, memT, cpuUse, memUse, newCPU, newMem)
 	var targets []string
 	if cpuT > 0 {
 		targets = append(targets, fmt.Sprintf("CPU target %d%%", *w.HPA.CPUTargetPct))
@@ -437,6 +441,35 @@ func hpaReplicas(w domain.Workload, outs []containerOutcome, p Policy) (oldR, ne
 		targets = append(targets, fmt.Sprintf("memory target %d%%", *w.HPA.MemTargetPct))
 	}
 	return oldR, newR, fmt.Sprintf("hpa: %s → expected replicas %d → %d", strings.Join(targets, ", "), oldR, newR)
+}
+
+// hpaSteady is the HPA's steady state for per-pod requests: for each target,
+// ceil(total usage / (request × target)), the largest of them, clamped to [min, max].
+func hpaSteady(w domain.Workload, cpuT, memT float64, cpuUse, memUse, cpuReq, memReq int64) int32 {
+	pods := float64(max(1, w.Replicas))
+	var n int32 = 1
+	if cpuT > 0 && cpuReq > 0 {
+		n = max(n, int32(math.Ceil(float64(cpuUse)*pods/(float64(cpuReq)*cpuT))))
+	}
+	if memT > 0 && memReq > 0 {
+		n = max(n, int32(math.Ceil(float64(memUse)*pods/(float64(memReq)*memT))))
+	}
+	return min(max(n, w.HPA.MinReplicas), max(w.HPA.MaxReplicas, w.HPA.MinReplicas, 1))
+}
+
+// missingCPURequest names the first container without a CPU request today (or, with proposed,
+// after the change), counting what the running pod was admitted with; "" when all have one.
+func missingCPURequest(outs []containerOutcome, proposed bool) string {
+	for _, o := range outs {
+		req := o.rec.Current.CPURequestMilli
+		if proposed {
+			req = o.rec.Proposed.CPURequestMilli
+		}
+		if req == 0 && o.admitted.CPURequestMilli == 0 {
+			return o.rec.Container
+		}
+	}
+	return ""
 }
 
 func targetFrac(pct *int32) float64 {

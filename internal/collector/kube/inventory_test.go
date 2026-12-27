@@ -3,6 +3,7 @@ package kube
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -205,6 +206,51 @@ func TestListWorkloadsCreatedAt(t *testing.T) {
 	for _, w := range ws {
 		if !w.CreatedAt.Equal(created.Time) {
 			t.Errorf("%s CreatedAt = %v, want %v", w.Ref.Name, w.CreatedAt, created.Time)
+		}
+	}
+}
+
+// An HPA whose utilization target is one container's CPU or memory (ContainerResource) depends
+// on that container's request, and trikor does not model it per container: fail closed with a
+// gap. An AverageValue target does not depend on requests and needs no gap.
+func TestAttachHPAsContainerResource(t *testing.T) {
+	hpa := func(name string, typ autoscalingv2.MetricTargetType, res corev1.ResourceName) autoscalingv2.HorizontalPodAutoscaler {
+		target := autoscalingv2.MetricTarget{Type: typ}
+		if typ == autoscalingv2.UtilizationMetricType {
+			target.AverageUtilization = ptr[int32](60)
+		} else {
+			target.AverageValue = ptr(resource.MustParse("200m"))
+		}
+		return autoscalingv2.HorizontalPodAutoscaler{ObjectMeta: meta("shop", name+"-hpa", nil),
+			Spec: autoscalingv2.HorizontalPodAutoscalerSpec{
+				ScaleTargetRef: autoscalingv2.CrossVersionObjectReference{Kind: "Deployment", Name: name},
+				MaxReplicas:    5,
+				Metrics: []autoscalingv2.MetricSpec{{
+					Type:              autoscalingv2.ContainerResourceMetricSourceType,
+					ContainerResource: &autoscalingv2.ContainerResourceMetricSource{Name: res, Container: "api", Target: target},
+				}},
+			}}
+	}
+	w := func(name string) domain.Workload {
+		return domain.Workload{Ref: domain.WorkloadRef{Namespace: "shop", Kind: domain.Deployment, Name: name}}
+	}
+	ws := []domain.Workload{w("cpu"), w("mem"), w("value")}
+	attachHPAs(ws, []autoscalingv2.HorizontalPodAutoscaler{
+		hpa("cpu", autoscalingv2.UtilizationMetricType, corev1.ResourceCPU),
+		hpa("mem", autoscalingv2.UtilizationMetricType, corev1.ResourceMemory),
+		hpa("value", autoscalingv2.AverageValueMetricType, corev1.ResourceCPU),
+	})
+	for i, want := range []string{
+		`hpa cpu-hpa scales on container "api" cpu utilization (ContainerResource metric), which trikor does not model per container`,
+		`hpa mem-hpa scales on container "api" memory utilization (ContainerResource metric), which trikor does not model per container`,
+		"",
+	} {
+		got := strings.Join(ws[i].DetectionGaps, "; ")
+		if got != want {
+			t.Errorf("%s: gaps = %q, want %q", ws[i].Ref.Name, got, want)
+		}
+		if !ws[i].HPA.Enabled {
+			t.Errorf("%s: HPA must still be recorded", ws[i].Ref.Name)
 		}
 	}
 }

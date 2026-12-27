@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- HPA model, validated against the real controller: when a container has no CPU request the HPA
+  cannot compute CPU utilization and does not scale on CPU; trikor no longer models a CPU-driven
+  replica change then, and says when proposed requests (`missingRequests: propose`) switch the
+  HPA on. An HPA with a `ContainerResource` utilization target (one container's CPU or memory) is
+  not modeled per container: the workload is skipped instead of guessed (fails closed).
+- The autoscaler skip reason reads "autoscaler not checked or not modeled: …" (it was "cannot tell
+  whether an autoscaler manages this workload", which was wrong for a known but unmodeled HPA).
 - A local `--repo` checkout passes its `origin` URL to ArgoCD/Flux, so they can say which file is
   deployed when the same workload appears in several files (before, only `--repo-url` or a URL
   `--repo` did). `--repo-url` still wins.

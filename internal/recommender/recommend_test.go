@@ -378,7 +378,7 @@ func TestRecommend(t *testing.T) {
 			mutate: func(w *domain.Workload, _ map[string]domain.UsageStats, _ *Policy) {
 				w.DetectionGaps = []string{"no permission to list verticalpodautoscalers.autoscaling.k8s.io"}
 			},
-			wantSkip: "cannot tell whether an autoscaler manages this workload: no permission to list verticalpodautoscalers",
+			wantSkip: "autoscaler not checked or not modeled: no permission to list verticalpodautoscalers",
 		},
 		{
 			name: "HPA on memory: memory request and limit are not reduced",
@@ -778,5 +778,53 @@ func TestShortDuration(t *testing.T) {
 		if got := shortDuration(tt.in); got != tt.want {
 			t.Errorf("shortDuration(%v) = %q, want %q", tt.in, got, tt.want)
 		}
+	}
+}
+
+// Kubernetes computes a Resource CPU utilization only when every container in the pod has a CPU
+// request; otherwise the HPA does not act on CPU. trikor must not model a CPU-driven replica
+// change then, and must say when proposed requests switch the HPA on.
+func TestHPAUndefinedCPUUtilization(t *testing.T) {
+	setup := func() (domain.Workload, map[string]domain.UsageStats) {
+		w, u := base()
+		w.Replicas = 4
+		w.HPA = domain.HPAInfo{Enabled: true, MinReplicas: 1, MaxReplicas: 10, CPUTargetPct: ptr[int32](70)}
+		w.Containers = append(w.Containers, domain.Container{Name: "sidecar", Current: domain.Resources{MemRequestBytes: 64 * mi}})
+		u["sidecar"] = domain.UsageStats{DataCoverage: 1, CPUP50Milli: 20, CPUP95Milli: 40, CPUP99Milli: 50, CPUMaxMilli: 60,
+			MemP95Bytes: 40 * mi, MemP99Bytes: 45 * mi, MemMaxBytes: 50 * mi}
+		return w, u
+	}
+	reasons := func(r domain.Recommendation) string {
+		var all []string
+		for _, c := range r.Containers {
+			all = append(all, c.Reasons...)
+		}
+		return strings.Join(all, "\n")
+	}
+
+	// Leave: the sidecar keeps no CPU request, so the HPA never scales on CPU: replicas stay 4.
+	w, u := setup()
+	rec := Recommend(w, u, DefaultPolicy(), testRates)
+	if got := reasons(rec); !strings.Contains(got, `hpa: CPU utilization is undefined (container "sidecar" has no CPU request), so the HPA does not scale on CPU; replicas stay 4`) {
+		t.Errorf("reasons:\n%s", got)
+	}
+	if rec.CPURequestChangeMilli != (500-1000)*4 {
+		t.Errorf("request change = %dm, want %dm at the same 4 replicas", rec.CPURequestChangeMilli, (500-1000)*4)
+	}
+
+	// A LimitRange default gives the running pods a CPU request: utilization is defined.
+	w, u = setup()
+	w.Containers[1].PodRequests = domain.Resources{CPURequestMilli: 100}
+	if got := reasons(Recommend(w, u, DefaultPolicy(), testRates)); strings.Contains(got, "undefined") {
+		t.Errorf("admitted request: utilization is defined:\n%s", got)
+	}
+
+	// Propose: the sidecar gets a CPU request, which switches the HPA on.
+	w, u = setup()
+	p := DefaultPolicy()
+	p.MissingRequests = "propose"
+	got := reasons(Recommend(w, u, p, testRates))
+	if !strings.Contains(got, `hpa: the proposed CPU request for container "sidecar" makes CPU utilization defined: the HPA starts scaling on CPU (target 70%)`) {
+		t.Errorf("propose must say the HPA switches on:\n%s", got)
 	}
 }

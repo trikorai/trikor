@@ -7,7 +7,8 @@ import "testing"
 func TestRejectionCategory(t *testing.T) {
 	tests := []struct{ reason, want string }{
 		{"opted out via annotation trikor.io/skip", "opted_out"},
-		{"cannot tell whether an autoscaler manages this workload: list hpa: forbidden", "autoscaler_unknown"},
+		{"autoscaler not checked or not modeled: list hpa: forbidden", "autoscaler_unknown"},
+		{`autoscaler not checked or not modeled: hpa web scales on container "api" cpu utilization (ContainerResource metric), which trikor does not model per container`, "autoscaler_unknown"},
 		{"VerticalPodAutoscaler web (updateMode Auto) manages this workload's requests; trikor never fights it", "vpa_active"},
 		{"no containers", "no_containers"},
 		{`no usage data for container "api"`, "no_usage_data"},

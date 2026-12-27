@@ -221,8 +221,24 @@ func attachHPAs(ws []domain.Workload, hpas []autoscalingv2.HorizontalPodAutoscal
 				CPUTargetPct: utilizationTarget(h.Spec.Metrics, corev1.ResourceCPU),
 				MemTargetPct: utilizationTarget(h.Spec.Metrics, corev1.ResourceMemory),
 			}
+			w.DetectionGaps = append(w.DetectionGaps, containerResourceGaps(h)...)
 		}
 	}
+}
+
+// containerResourceGaps: a ContainerResource utilization target depends on one container's
+// request, and the replica model is per pod. Changing that request could make the HPA scale,
+// so the workload fails closed instead of being modeled wrong.
+func containerResourceGaps(h autoscalingv2.HorizontalPodAutoscaler) []string {
+	var gaps []string
+	for _, m := range h.Spec.Metrics {
+		c := m.ContainerResource
+		if m.Type != autoscalingv2.ContainerResourceMetricSourceType || c == nil || c.Target.Type != autoscalingv2.UtilizationMetricType {
+			continue
+		}
+		gaps = append(gaps, fmt.Sprintf("hpa %s scales on container %q %s utilization (ContainerResource metric), which trikor does not model per container", h.Name, c.Container, c.Name))
+	}
+	return gaps
 }
 
 func utilizationTarget(metrics []autoscalingv2.MetricSpec, name corev1.ResourceName) *int32 {

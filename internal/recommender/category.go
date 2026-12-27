@@ -7,7 +7,7 @@ import "strings"
 // the reject(...) calls; TestRejectionCategory covers every one.
 var categories = []struct{ prefix, category string }{
 	{"opted out via annotation", "opted_out"},
-	{"cannot tell whether an autoscaler", "autoscaler_unknown"},
+	{"autoscaler not checked or not modeled", "autoscaler_unknown"},
 	{"VerticalPodAutoscaler ", "vpa_active"},
 	{"no containers", "no_containers"},
 	{"no usage data", "no_usage_data"},
