@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -224,7 +225,8 @@ func TestVerifyWindow(t *testing.T) {
 		{"", "2026-12-10T12:00:00Z", 24 * time.Hour, "", ""},
 		{"2d", "2026-12-10T12:00:00Z", 48 * time.Hour, "", ""},
 		{"24h", "2026-12-20T06:30:20Z", 5*time.Hour + 29*time.Minute, "window cut to 5h29m0s", ""},
-		{"", "2026-12-20T11:59:30Z", 0, "", "less than a minute ago"},
+		{"", "2026-12-20T11:59:30Z", 0, "", "try again after 12:04 UTC"},
+		{"", "2026-12-20T11:57:00Z", 0, "", "verify needs at least 5m0s of usage after it"},
 		{"", "yesterday", 0, "", "recorded_at"},
 		{"0h", "2026-12-10T12:00:00Z", 0, "", "must be > 0"},
 	}
@@ -234,10 +236,32 @@ func TestVerifyWindow(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Errorf("%s/%s: err = %v, want %q", tt.flag, tt.recorded, err, tt.wantErr)
 			}
+			if strings.HasPrefix(tt.recorded, "2026-12-20T11:5") && !errors.Is(err, errBaselineTooNew) {
+				t.Errorf("%s: a too-new baseline must be errBaselineTooNew (exit 3, inconclusive): %v", tt.recorded, err)
+			}
 			continue
 		}
 		if err != nil || w != tt.want || (tt.note != "" && !strings.Contains(strings.Join(notes, ";"), tt.note)) {
 			t.Errorf("%s/%s = %v %v %v", tt.flag, tt.recorded, w, notes, err)
 		}
+	}
+}
+
+// countingMetrics records which workloads Prometheus was asked about.
+type countingMetrics struct{ asked map[string]bool }
+
+func (m countingMetrics) Usage(_ context.Context, w domain.WorkloadRef, _ string, window time.Duration) (domain.UsageStats, error) {
+	m.asked[w.Name] = true
+	return domain.UsageStats{Window: window, DataCoverage: 1, CPUP95Milli: 200, MemMaxBytes: 1 << 30}, nil
+}
+
+// verify reads usage only for the PR's workloads, not every workload in their namespaces.
+func TestVerifyQueriesOnlyBaselineWorkloads(t *testing.T) {
+	t.Chdir(t.TempDir())
+	asked := map[string]bool{}
+	deps := Deps{NewMetrics: func(string) MetricsSource { return countingMetrics{asked} }}
+	_, _ = runWith(t, deps, "verify", "--context", "kind-gitsize", "--prometheus", "http://p", "--baseline", verifyBaseline(t, beforeRes, liveRes))
+	if !asked["checkout"] || asked["frontend"] {
+		t.Errorf("Prometheus asked about %v; want checkout only (frontend is not in the PR)", asked)
 	}
 }

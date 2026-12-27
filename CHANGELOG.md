@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- `verify` reads usage only for the PR's workloads (it used to read every workload in their
+  namespaces, which was slower and could fail on unrelated workloads).
+- `verify` on a baseline younger than 5 minutes says when to try again and exits 3
+  (inconclusive), instead of failing with "window … shorter than the 5m0s step" (exit 2).
+- ArgoCD values files outside the chart directory but inside the repo work again
+  (`../../envs/prod/values.yaml`); paths that leave the repo are refused as unsupported.
+
 ## v0.2.2 (2026-12-27)
 
 - Output reads cleanly in a terminal: a shorter `-o explain` summary line, the PR body's QoS

@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/trikorai/trikor/internal/collector/prom"
 	"github.com/trikorai/trikor/internal/config"
 	"github.com/trikorai/trikor/internal/domain"
 	"github.com/trikorai/trikor/internal/prflow"
@@ -103,6 +104,9 @@ func runVerify(cmd *cobra.Command, deps Deps, fl *verifyFlags) error {
 		return fmt.Errorf("read --config flag: %w", err)
 	}
 	v, d, policies, err := verifyDoc(cmd.Context(), deps, fl.scanFlags, cfgPath, cmd.Flags().Changed("config"), src, time.Now())
+	if errors.Is(err, errBaselineTooNew) {
+		return &ExitError{Code: ExitInconclusive, Err: fmt.Errorf("baseline %s: %w", fl.baseline, err)}
+	}
 	if err != nil {
 		return fmt.Errorf("baseline %s: %w", fl.baseline, err)
 	}
@@ -157,6 +161,10 @@ func verifyDoc(ctx context.Context, deps Deps, sf scanFlags, configPath string, 
 		return schema.Verification{}, nil, policySet{}, err
 	}
 	sf.window = window.String()
+	sf.only = map[string]bool{} // read usage for the PR's workloads only
+	for _, w := range b.Workloads {
+		sf.only[w.Workload.Namespace+"/"+w.Workload.Kind+"/"+w.Workload.Name] = true
+	}
 	if len(sf.namespaces) == 0 {
 		for _, w := range b.Workloads {
 			if !slices.Contains(sf.namespaces, w.Workload.Namespace) {
@@ -179,6 +187,10 @@ func verifyDoc(ctx context.Context, deps Deps, sf scanFlags, configPath string, 
 	return v, d, policies, nil
 }
 
+// errBaselineTooNew: less than one usage step (5m) has passed since the PR was recorded, so
+// there is nothing to measure yet. It is inconclusive (exit 3), not a failure to run.
+var errBaselineTooNew = errors.New("nothing to verify yet")
+
 // verifyWindow is --window (default 24h), cut to the time since the baseline was recorded:
 // data from before the PR existed cannot show its effect.
 func verifyWindow(flag, recordedAt string, now time.Time) (time.Duration, []string, error) {
@@ -198,10 +210,11 @@ func verifyWindow(flag, recordedAt string, now time.Time) (time.Duration, []stri
 	if err != nil {
 		return 0, nil, fmt.Errorf("baseline recorded_at %q: %w", recordedAt, err)
 	}
-	since := now.Sub(at).Truncate(time.Minute)
-	if since < time.Minute {
-		return 0, nil, fmt.Errorf("the baseline was recorded at %s, less than a minute ago: nothing to verify yet", recordedAt)
+	if age := now.Sub(at); age < prom.Step {
+		return 0, nil, fmt.Errorf("%w: the baseline was recorded at %s, %s ago; verify needs at least %s of usage after it — try again after %s UTC",
+			errBaselineTooNew, recordedAt, age.Round(time.Second), prom.Step, at.Add(prom.Step).UTC().Format("15:04"))
 	}
+	since := now.Sub(at).Truncate(time.Minute)
 	if since < window {
 		window = since
 		notes = append(notes, fmt.Sprintf("window cut to %s (time since the baseline was recorded)", since))

@@ -51,6 +51,9 @@ type scanFlags struct {
 	kubeconfig, kubeContext, selector, promURL, window string
 	namespaces                                         []string
 	missingRequests                                    string // --missing-requests ("" = config)
+	// only, when set, keeps just these workloads ("ns/Kind/name") before any usage is read:
+	// verify needs the PR's workloads, not every workload in their namespaces.
+	only map[string]bool
 }
 
 func newScanCommand(deps Deps) *cobra.Command {
@@ -145,6 +148,11 @@ func gatherCtx(ctx context.Context, deps Deps, fl *scanFlags, configPath string,
 	}
 	if d.workloads, err = inv.ListWorkloads(ctx, filter); err != nil {
 		return nil, fmt.Errorf("list workloads in %s: %w", fl.kubeContext, err)
+	}
+	if fl.only != nil {
+		d.workloads = slices.DeleteFunc(d.workloads, func(w domain.Workload) bool {
+			return !fl.only[w.Ref.Namespace+"/"+string(w.Ref.Kind)+"/"+w.Ref.Name]
+		})
 	}
 	d.scannedAt = time.Now()
 	if proposesMissing(cfg.Policy, fl.missingRequests) {
