@@ -101,20 +101,6 @@ func (l *Locator) remoteInline(ctx context.Context, live *unstructured.Unstructu
 	if err != nil {
 		return nil, err
 	}
-	tmp, err := os.MkdirTemp("", "trikor-inline-*")
-	if err != nil {
-		return nil, fmt.Errorf("argocd app %s: %w", name, err)
-	}
-	defer func() { _ = os.RemoveAll(tmp) }()
-	inlineFile := filepath.Join(tmp, "inline-values.yaml")
-	if err := os.WriteFile(inlineFile, []byte(inline), 0o600); err != nil {
-		return nil, fmt.Errorf("argocd app %s: %w", name, err)
-	}
-	rel, err := filepath.Rel(chartDir, inlineFile)
-	if err != nil {
-		return nil, fmt.Errorf("argocd app %s: %w", name, err)
-	}
-
 	valuesPath, format := "spec.source.helm.valuesObject", domain.HelmValues
 	if hasStr {
 		valuesPath, format = "spec.source.helm.values", domain.HelmValuesInline
@@ -124,19 +110,23 @@ func (l *Locator) remoteInline(ctx context.Context, live *unstructured.Unstructu
 		Chart: &domain.ChartRef{RepoURL: c.repoURL, Name: c.name, Version: c.version, Release: c.release,
 			Namespace: releaseNamespace(live, w), Inline: &domain.InlineValues{Document: doc, Path: valuesPath}},
 	}
-	for _, ct := range w.Containers {
-		res, err := helmprobe.FindIn(ctx, l.Helm, c.release, chartDir, []string{rel}, func(f string) bool { return f == rel }, w.Ref, ct.Name)
-		if err != nil {
-			return nil, fmt.Errorf("argocd app %s: %w", name, err)
-		}
-		if err := checkParameters(name, c.helm, res.Path); err != nil {
-			return nil, err
+	var paramErr error // checkParameters' refusal is returned as is, not wrapped
+	err = helmprobe.FindInline(ctx, l.Helm, c.release, chartDir, []byte(inline), w.Ref, containerNames(w), func(ct, path string) error {
+		if paramErr = checkParameters(name, c.helm, path); paramErr != nil {
+			return paramErr
 		}
 		if format == domain.HelmValues {
-			loc.YAMLPaths[ct.Name] = valuesPath + "." + res.Path
+			loc.YAMLPaths[ct] = valuesPath + "." + path
 		} else {
-			loc.YAMLPaths[ct.Name] = res.Path
+			loc.YAMLPaths[ct] = path
 		}
+		return nil
+	})
+	if paramErr != nil {
+		return nil, paramErr
+	}
+	if err != nil {
+		return nil, fmt.Errorf("argocd app %s: %w", name, err)
 	}
 	return loc, nil
 }
@@ -312,4 +302,12 @@ func (l *Locator) findManifest(name, namespace string) (file string, doc int, no
 		return "", 0, nil, unsupported(name, "the Application manifest is ambiguous: committed in %v", files)
 	}
 	return found[0].file, found[0].doc, found[0].node, nil
+}
+
+func containerNames(w domain.Workload) []string {
+	out := make([]string, 0, len(w.Containers))
+	for _, c := range w.Containers {
+		out = append(out, c.Name)
+	}
+	return out
 }

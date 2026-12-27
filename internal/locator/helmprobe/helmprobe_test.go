@@ -2,6 +2,7 @@ package helmprobe
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -260,5 +261,32 @@ func TestFindInEditable(t *testing.T) {
 				t.Errorf("FindIn = %+v, %v; want %+v", got, err, tt.want)
 			}
 		})
+	}
+}
+
+// FindInline probes with the inline values as the only editable file and reports each
+// container's key in order; a callback error stops it; the temp values file is removed.
+func TestFindInline(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp) // os.MkdirTemp uses it: no other test's temp dirs in the way
+	dir := chart(t)
+	w := domain.WorkloadRef{Kind: domain.Deployment, Name: "shop-api"}
+	var got []string
+	err := FindInline(context.Background(), &fakeRenderer{}, "shop", dir, []byte("backend:\n  api:\n    resources: {}\n"), w, []string{"api"},
+		func(c, path string) error { got = append(got, c+"="+path); return nil })
+	if err != nil || len(got) != 1 || got[0] != "api=backend.api.resources" {
+		t.Fatalf("FindInline = %v, %v", got, err)
+	}
+	stop := errors.New("stop")
+	if err := FindInline(context.Background(), &fakeRenderer{}, "shop", dir, nil, w, []string{"api"},
+		func(string, string) error { return stop }); !errors.Is(err, stop) {
+		t.Errorf("callback error must be returned: %v", err)
+	}
+	if err := FindInline(context.Background(), &fakeRenderer{}, "shop", dir, nil, w, []string{"worker"},
+		func(string, string) error { return nil }); err == nil || !strings.Contains(err.Error(), "no values key controls") {
+		t.Errorf("a container no key reaches: %v", err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(tmp, "trikor-inline-*")); len(left) > 0 {
+		t.Errorf("temp values dirs left behind: %v", left)
 	}
 }

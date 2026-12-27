@@ -4,8 +4,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -131,26 +129,17 @@ func (l *Locator) probeRemote(ctx context.Context, hr *unstructured.Unstructured
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe(hr), err)
 	}
-	tmp, err := os.MkdirTemp("", "trikor-flux-values-*")
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", describe(hr), err)
-	}
-	defer func() { _ = os.RemoveAll(tmp) }()
-	file := filepath.Join(tmp, "values.yaml")
-	if err := os.WriteFile(file, b, 0o600); err != nil {
-		return nil, fmt.Errorf("%s: %w", describe(hr), err)
-	}
-	rel, err := filepath.Rel(chartDir, file)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", describe(hr), err)
-	}
 	release := releaseName(hr)
+	names := make([]string, 0, len(w.Containers))
 	for _, ct := range w.Containers {
-		res, err := helmprobe.FindIn(ctx, l.Helm, release, chartDir, []string{rel}, func(f string) bool { return f == rel }, w.Ref, ct.Name)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", describe(hr), err)
-		}
-		loc.YAMLPaths[ct.Name] = "spec.values." + res.Path
+		names = append(names, ct.Name)
+	}
+	err = helmprobe.FindInline(ctx, l.Helm, release, chartDir, b, w.Ref, names, func(ct, path string) error {
+		loc.YAMLPaths[ct] = "spec.values." + path
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", describe(hr), err)
 	}
 	ns, _, _ := unstructured.NestedString(hr.Object, "spec", "targetNamespace")
 	loc.Chart = &domain.ChartRef{RepoURL: c.repoURL, Name: c.name, Version: c.version, Release: release,

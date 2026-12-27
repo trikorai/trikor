@@ -167,6 +167,37 @@ func FindIn(ctx context.Context, r Renderer, release, chartDir string, valueFile
 		w, container, Candidates(chartDir, container), yamledit.ErrUnsupported)
 }
 
+// FindInline probes chartDir with inline values (a release's values that live inside a manifest,
+// written to a temp file that is the only editable values file) and calls each with every
+// container's key, relative to those inline values, in container order. Used for remote charts
+// (ArgoCD inline values, Flux spec.values).
+func FindInline(ctx context.Context, r Renderer, release, chartDir string, inline []byte, w domain.WorkloadRef,
+	containers []string, each func(container, path string) error) error {
+	tmp, err := os.MkdirTemp("", "trikor-inline-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(tmp) }()
+	file := filepath.Join(tmp, "inline-values.yaml")
+	if err := os.WriteFile(file, inline, 0o600); err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(chartDir, file)
+	if err != nil {
+		return err
+	}
+	for _, c := range containers {
+		res, err := FindIn(ctx, r, release, chartDir, []string{rel}, func(f string) bool { return f == rel }, w, c)
+		if err != nil {
+			return err
+		}
+		if err := each(c, res.Path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // sentinelValues builds YAML setting <path>.requests.cpu = Sentinel.
 func sentinelValues(path string) []byte {
 	var b strings.Builder
