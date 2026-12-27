@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Security (review follow-ups):** `helm pull` runs with an allowlisted environment (`PATH`,
+  temp dirs, proxy and CA variables; helm homes and HOME in trikor's cache), so tokens, kubeconfig,
+  cloud credentials and helm plugins never reach it; chart repository URLs with a query or fragment
+  are refused. Repository walks skip symlinks, ArgoCD/Flux source paths must stay inside the repo,
+  and helm/kustomize never render a tree with a symlink out of it. Flux remote charts use the
+  deployed version from `status.history`, and refuse `postRenderers` and digest-pinned OCI refs.
 - `trikor check` accepts absolute paths inside `--repo` (reported repo-relative, as before) and
   refuses ones outside it with a clear message; before, `/var/x` was read as `<repo>/var/x`.
 - KEDA `minReplicaCount`/`maxReplicaCount` outside the int32 range are clamped instead of wrapping,

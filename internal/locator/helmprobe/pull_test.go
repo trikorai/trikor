@@ -88,6 +88,8 @@ func TestPullRefusals(t *testing.T) {
 		{"flag as version", "https://c.example.com", "x", "--devel", "exact version"},
 		{"no host", "https://", "x", "1.0.0", "host"},
 		{"credentials in URL", "https://user:pw@c.example.com", "x", "1.0.0", "credentials"},
+		{"token in a query string", "https://c.example.com/charts?token=abc", "x", "1.0.0", "query"},
+		{"fragment", "https://c.example.com/charts#x", "x", "1.0.0", "query"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -246,5 +248,58 @@ func TestRenderRefusesChartWithEscapingSymlink(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(argsFile); len(b) > 0 {
 		t.Errorf("helm must not run on such a chart:\n%s", b)
+	}
+}
+
+// helm pull gets only an allowlisted environment: no tokens, kubeconfig or helm plugin paths from
+// the user's shell; proxy and CA settings pass so the network still works.
+func TestPullEnvironmentIsAllowlisted(t *testing.T) {
+	dir := t.TempDir()
+	envFile := filepath.Join(dir, "env")
+	bin := filepath.Join(dir, "helm")
+	script := `#!/bin/sh
+env > "` + envFile + `"
+dest=""; name=""
+while [ $# -gt 0 ]; do case "$1" in --untardir) dest="$2"; shift ;; pull) name="$2"; shift ;; esac; shift; done
+name="${name##*/}"; mkdir -p "$dest/$name" && printf 'apiVersion: v2\nname: %s\nversion: 1.0.0\n' "$name" > "$dest/$name/Chart.yaml"
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range map[string]string{
+		"GITHUB_TOKEN": "gh-secret", "GITLAB_TOKEN": "gl-secret", "ANTHROPIC_API_KEY": "sk-secret",
+		"KUBECONFIG": "/home/me/.kube/config", "HELM_PLUGINS": "/home/me/plugins", "AWS_SECRET_ACCESS_KEY": "aws-secret",
+		"HTTPS_PROXY": "http://proxy.corp:3128", "SSL_CERT_FILE": "/etc/corp-ca.pem",
+	} {
+		t.Setenv(k, v)
+	}
+	cache := t.TempDir()
+	if _, err := (&ExecPuller{Bin: bin, CacheDir: cache}).Pull(context.Background(), "oci://ghcr.io/acme/charts", "api", "1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(envFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(b)
+	for _, leak := range []string{"gh-secret", "gl-secret", "sk-secret", "aws-secret", "/home/me/.kube/config", "/home/me/plugins"} {
+		if strings.Contains(got, leak) {
+			t.Errorf("%q reached helm pull:\n%s", leak, got)
+		}
+	}
+	for _, keep := range []string{"HTTPS_PROXY=http://proxy.corp:3128", "SSL_CERT_FILE=/etc/corp-ca.pem", "PATH="} {
+		if !strings.Contains(got, keep) {
+			t.Errorf("%s must pass (network settings):\n%s", keep, got)
+		}
+	}
+	for _, key := range []string{"HELM_CONFIG_HOME=", "HELM_CACHE_HOME=", "HELM_DATA_HOME=", "HOME="} {
+		i := strings.Index(got, "\n"+key)
+		if i < 0 {
+			t.Errorf("%s not set", key)
+			continue
+		}
+		if v := strings.SplitN(got[i+1+len(key):], "\n", 2)[0]; !strings.HasPrefix(v, cache) {
+			t.Errorf("%s%s is outside the cache", key, v)
+		}
 	}
 }

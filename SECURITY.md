@@ -40,7 +40,9 @@ These are the properties we consider security bugs if broken:
   enabled, your LLM provider.
 - **No other outbound network by default.** With `helm.pullRemoteCharts: true` (off by default),
   trikor also downloads the charts your ArgoCD Applications and Flux HelmReleases name, with `helm pull`, from `https://`
-  or `oci://` repositories only, for an exact version only, and without credentials. The repository,
+  or `oci://` repositories only, for an exact version only, and without credentials: `helm pull` gets
+  only `PATH`, temp-dir, proxy and CA variables from your environment (no tokens, kubeconfig or
+  plugins), and empty helm and Docker configs. The repository,
   chart name and version come from cluster objects or the GitOps repo, so they're validated before helm runs (no
   leading `-`, no paths, no ranges). The charts go to a temp directory removed when the command ends.
 

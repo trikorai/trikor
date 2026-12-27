@@ -86,10 +86,19 @@ func (p *ExecPuller) Pull(ctx context.Context, repoURL, name, version string) (s
 	return dir, nil
 }
 
-// anonymousEnv is the environment for helm pull: the process's, with helm's registry login,
-// repository list and cache, and Docker's config pointed at empty files inside CacheDir. Without
-// this, helm uses the user's own registry credentials and saved repository passwords, and the
-// "no credentials" guarantee would not hold for a logged-in user.
+// pullEnvKeep is what helm pull inherits from the user's environment: how to find programs and
+// temp space, and the network settings (proxy, CA bundle) without which the pull cannot work.
+var pullEnvKeep = map[string]bool{
+	"PATH": true, "TMPDIR": true, "TMP": true, "TEMP": true, "SystemRoot": true,
+	"HTTP_PROXY": true, "HTTPS_PROXY": true, "NO_PROXY": true, "http_proxy": true, "https_proxy": true, "no_proxy": true,
+	"SSL_CERT_FILE": true, "SSL_CERT_DIR": true,
+}
+
+// anonymousEnv is the environment for helm pull: an allowlist of the process's variables (no
+// tokens, kubeconfig, cloud credentials or helm plugin paths), with HOME, helm's config, cache
+// and data homes, its registry login, repository list and repository cache, and Docker's config
+// all pointed at empty locations inside CacheDir. Without this, helm would use the user's own
+// registry credentials and saved repository passwords, and see every secret in the shell.
 func (p *ExecPuller) anonymousEnv() ([]string, error) {
 	base := filepath.Join(p.CacheDir, "helm-anon")
 	docker := filepath.Join(base, "docker")
@@ -106,20 +115,20 @@ func (p *ExecPuller) anonymousEnv() ([]string, error) {
 			return nil, fmt.Errorf("helm pull: %w", err)
 		}
 	}
-	override := map[string]string{
-		"HELM_REGISTRY_CONFIG":   filepath.Join(base, "registry.json"),
-		"HELM_REPOSITORY_CONFIG": filepath.Join(base, "repositories.yaml"),
-		"HELM_REPOSITORY_CACHE":  filepath.Join(base, "repo-cache"),
-		"DOCKER_CONFIG":          docker,
+	env := []string{
+		"HOME=" + base,
+		"HELM_CONFIG_HOME=" + filepath.Join(base, "config"),
+		"HELM_CACHE_HOME=" + filepath.Join(base, "cache"),
+		"HELM_DATA_HOME=" + filepath.Join(base, "data"),
+		"HELM_REGISTRY_CONFIG=" + filepath.Join(base, "registry.json"),
+		"HELM_REPOSITORY_CONFIG=" + filepath.Join(base, "repositories.yaml"),
+		"HELM_REPOSITORY_CACHE=" + filepath.Join(base, "repo-cache"),
+		"DOCKER_CONFIG=" + docker,
 	}
-	env := make([]string, 0, len(os.Environ())+len(override))
 	for _, kv := range os.Environ() {
-		if k, _, _ := strings.Cut(kv, "="); override[k] == "" {
+		if k, _, _ := strings.Cut(kv, "="); pullEnvKeep[k] {
 			env = append(env, kv)
 		}
-	}
-	for k, v := range override {
-		env = append(env, k+"="+v)
 	}
 	return env, nil
 }
@@ -156,6 +165,9 @@ func (p *ExecPuller) chartRef(repoURL, name, version string) ([]string, error) {
 	}
 	if u.User != nil {
 		return nil, fmt.Errorf("chart repository %q carries credentials; trikor never sends them", u.Redacted())
+	}
+	if u.RawQuery != "" || u.Fragment != "" || u.ForceQuery {
+		return nil, fmt.Errorf("chart repository %s%s must not carry a query or fragment (they can hold tokens)", u.Host, u.Path)
 	}
 	if scheme == "oci" {
 		return []string{strings.TrimSuffix(repoURL, "/") + "/" + name}, nil
