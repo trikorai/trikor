@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `trikor check` accepts absolute paths inside `--repo` (reported repo-relative, as before) and
+  refuses ones outside it with a clear message; before, `/var/x` was read as `<repo>/var/x`.
+- KEDA `minReplicaCount`/`maxReplicaCount` outside the int32 range are clamped instead of wrapping,
+  and `check.daemonSetNodes` is bounded to the int32 range.
 - CI scans the built image with Trivy (pinned action and Trivy version) and fails on any fixable
   HIGH/CRITICAL finding not documented in `.trivyignore`.
 - SECURITY.md documents the HIGH findings in the bundled upstream helm and kubectl binaries (no

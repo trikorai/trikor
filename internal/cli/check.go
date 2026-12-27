@@ -112,6 +112,9 @@ func runCheck(cmd *cobra.Command, deps Deps, fl *checkFlags, args []string) erro
 	if len(args) == 0 {
 		args = []string{"."}
 	}
+	if args, err = repoRelative(fl.repo, args); err != nil {
+		return err
+	}
 	in := checkInput{base: fl.base, before: fl.before, failOn: fl.failOn, paths: args, files: osFiles{dir: fl.repo}, repo: fl.repo}
 	doc, err := checkDoc(cmd.Context(), deps, cfg, in)
 	if err != nil {
@@ -515,4 +518,26 @@ func signedUSD(v float64) string {
 		return fmt.Sprintf("-$%.2f", -v)
 	}
 	return fmt.Sprintf("+$%.2f", v)
+}
+
+// repoRelative turns absolute path arguments into paths relative to --repo (reports and
+// annotations name files relative to the repo); an absolute path outside --repo is refused.
+func repoRelative(repo string, paths []string) ([]string, error) {
+	root, err := filepath.Abs(repo)
+	if err != nil {
+		return nil, fmt.Errorf("--repo %s: %w", repo, err)
+	}
+	out := make([]string, len(paths))
+	for i, p := range paths {
+		out[i] = p
+		if !filepath.IsAbs(p) {
+			continue
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil || (rel != "." && !filepath.IsLocal(rel)) {
+			return nil, fmt.Errorf("path %s is outside --repo %s: pass paths inside the repository", p, repo)
+		}
+		out[i] = rel
+	}
+	return out, nil
 }

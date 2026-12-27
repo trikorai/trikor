@@ -104,6 +104,7 @@ func TestLoad(t *testing.T) {
 				}
 			},
 		},
+		{name: "check.daemonSetNodes beyond int32", yaml: "check:\n  daemonSetNodes: 3000000000\n", wantErr: "check.daemonSetNodes"},
 		{name: "consolidation threshold 0", yaml: "consolidation:\n  utilizationThreshold: 0\n", wantErr: "consolidation.utilizationThreshold"},
 		{name: "consolidation threshold over 1", yaml: "consolidation:\n  utilizationThreshold: 50\n", wantErr: "consolidation.utilizationThreshold"},
 		{

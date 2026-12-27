@@ -2,6 +2,7 @@ package kube
 
 import (
 	"context"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -200,6 +201,19 @@ func TestActiveVPAWins(t *testing.T) {
 			if w.Ref.Name == "frontend" && (w.VPA == nil || w.VPA.UpdateMode != "Auto" || w.VPA.Name != names[1]) {
 				t.Errorf("order %v: VPA = %+v, want the active one", names, w.VPA)
 			}
+		}
+	}
+}
+
+// KEDA replica counts come from a CR as int64: out-of-range values are clamped, never wrapped
+// into a negative or tiny int32.
+func TestReplicaCount(t *testing.T) {
+	for _, tt := range []struct {
+		in   int64
+		want int32
+	}{{0, 0}, {5, 5}, {-3, 0}, {math.MaxInt32, math.MaxInt32}, {math.MaxInt32 + 1, math.MaxInt32}, {1 << 40, math.MaxInt32}} {
+		if got := replicaCount(tt.in); got != tt.want {
+			t.Errorf("replicaCount(%d) = %d, want %d", tt.in, got, tt.want)
 		}
 	}
 }

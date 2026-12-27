@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
 	"os"
 	"strconv"
@@ -372,6 +373,7 @@ func validateCheck(c Check, check func(bool, string, ...any)) {
 		check(b.v == nil || *b.v >= 0, "check.%s must be >= 0, got %v", b.name, deref(b.v))
 	}
 	check(c.DaemonSetNodes >= 1, "check.daemonSetNodes must be >= 1, got %d", c.DaemonSetNodes)
+	check(c.DaemonSetNodes <= math.MaxInt32, "check.daemonSetNodes must be <= %d, got %d", math.MaxInt32, c.DaemonSetNodes)
 	p := c.Pricing
 	check(p.CPUCoreHour >= 0 && p.MemGiBHour >= 0, "check.pricing rates must be >= 0")
 	check((p.CPUCoreHour == 0) == (p.MemGiBHour == 0), "check.pricing: set both cpuCoreHour and memGiBHour, or neither")

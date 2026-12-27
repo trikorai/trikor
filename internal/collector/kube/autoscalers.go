@@ -3,6 +3,7 @@ package kube
 import (
 	"context"
 	"fmt"
+	"math"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -75,10 +76,10 @@ func (i *Inventory) attachAutoscalers(ctx context.Context, ns string, ws []domai
 		}
 		k := &domain.KEDAInfo{Name: so.GetName(), MinReplicas: 0, MaxReplicas: 100} // KEDA defaults
 		if v, ok, _ := unstructured.NestedInt64(so.Object, "spec", "minReplicaCount"); ok {
-			k.MinReplicas = int32(v)
+			k.MinReplicas = replicaCount(v)
 		}
 		if v, ok, _ := unstructured.NestedInt64(so.Object, "spec", "maxReplicaCount"); ok {
-			k.MaxReplicas = int32(v)
+			k.MaxReplicas = replicaCount(v)
 		}
 		triggers, _, _ := unstructured.NestedSlice(so.Object, "spec", "triggers")
 		for _, t := range triggers {
@@ -91,6 +92,11 @@ func (i *Inventory) attachAutoscalers(ctx context.Context, ns string, ws []domai
 		w.KEDA = k
 	}
 	return nil
+}
+
+// replicaCount converts a CR's int64 replica count, clamped to [0, MaxInt32] (never wrapped).
+func replicaCount(v int64) int32 {
+	return int32(min(max(v, 0), math.MaxInt32)) // #nosec G115 -- clamped to the int32 range
 }
 
 func addGap(ws []domain.Workload, gap string) {

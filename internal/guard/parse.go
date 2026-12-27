@@ -126,7 +126,7 @@ func parseWorkload(file, kind string, root *yaml.Node, daemonSetNodes int) (work
 	}
 	switch domain.WorkloadKind(kind) {
 	case domain.DaemonSet:
-		w.perNode, w.replicas = true, int32(daemonSetNodes)
+		w.perNode, w.replicas = true, int32(daemonSetNodes) // #nosec G115 -- config bounds it to int32
 		w.notes = append(w.notes, fmt.Sprintf("DaemonSet: priced on %d node(s) (check.daemonSetNodes)", daemonSetNodes))
 	case domain.CronJob, domain.Job:
 		w.transient = true

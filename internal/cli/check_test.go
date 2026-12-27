@@ -268,3 +268,24 @@ func TestGitHubEscaping(t *testing.T) {
 		t.Errorf("ghProp = %q", got)
 	}
 }
+
+// An absolute path inside --repo means the same as its repo-relative form (reports name files
+// relative to the repo); one outside --repo is refused with a clear message, not a stripped "/".
+func TestCheckAbsolutePaths(t *testing.T) {
+	dir, cfg := checkRepo(t, "", map[string]string{"base/api.yaml": deployWith("2"), "head/api.yaml": deployWith("4")})
+	run := func(paths ...string) (string, error) {
+		return runWith(t, checkDeps(nil), append([]string{"check", "--config", cfg, "--repo", dir, "--before", filepath.Join(dir, "base"), "-o", "github", "--fail-on", "none"}, paths...)...)
+	}
+	rel, err := run("head")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, rel)
+	}
+	abs, err := run(filepath.Join(dir, "head"))
+	if err != nil || abs != rel {
+		t.Fatalf("absolute inside --repo must match the relative form: %v\n--- abs\n%s\n--- rel\n%s", err, abs, rel)
+	}
+	outside := t.TempDir()
+	if _, err := run(outside); err == nil || !strings.Contains(err.Error(), "outside --repo") {
+		t.Errorf("absolute path outside --repo: err = %v", err)
+	}
+}
