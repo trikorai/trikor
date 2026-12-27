@@ -46,12 +46,13 @@ func main() {
 		InstanceRates: instanceRates,
 		GitChanges:    gitChanges,
 		PR: cli.PRDeps{
-			CloneRepo:  cloneRepo,
-			NewLocator: newLocator,
-			NewOpener:  newOpener,
-			NewExplain: newExplain,
-			Patchers:   []prflow.Patcher{manifest.Patcher{}, helm.Patcher{}, helm.InlinePatcher{}, kustomize.Patcher{}},
-			Validator:  validate.Validator{HelmRender: helmRender, ChartPull: charts.pull},
+			CloneRepo:    cloneRepo,
+			NewLocator:   newLocator,
+			NewOpener:    newOpener,
+			NewExplain:   newExplain,
+			Patchers:     []prflow.Patcher{manifest.Patcher{}, helm.Patcher{}, helm.InlinePatcher{}, kustomize.Patcher{}},
+			Validator:    validate.Validator{HelmRender: helmRender, ChartPull: charts.pull},
+			SourceOrigin: gitops.SourceOrigin,
 		},
 	}
 	info := cli.WithModuleInfo(cli.BuildInfo{Version: version, Commit: commit, Date: date}, debug.ReadBuildInfo)

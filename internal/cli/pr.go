@@ -34,6 +34,9 @@ type PRDeps struct {
 	NewExplain func(model string, redact bool) (prflow.Explainer, error)      // nil factory = explain disabled
 	Patchers   []prflow.Patcher
 	Validator  prflow.Validator
+	// SourceOrigin returns a local checkout's remote origin URL ("" if none), so a local --repo
+	// still lets ArgoCD/Flux say which file is deployed. nil = not used.
+	SourceOrigin func(ctx context.Context, dir string) string
 }
 
 type prFlags struct {
@@ -187,6 +190,9 @@ func executePR(ctx context.Context, pd PRDeps, d *clusterData, recs []domain.Rec
 	repoURL := p.repoURL
 	if repoURL == "" && isURL(p.repo) {
 		repoURL = p.repo
+	}
+	if repoURL == "" && pd.SourceOrigin != nil {
+		repoURL = pd.SourceOrigin(ctx, p.repo) // a local checkout: its origin
 	}
 	loc, err := pd.NewLocator(ctx, repo.Dir(), repoURL, p.kubeconfig, p.kubeContext, d.cfg.Kube.AllowedContexts, d.cfg.Helm.PullRemoteCharts)
 	if err != nil {

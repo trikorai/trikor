@@ -214,3 +214,31 @@ func TestPRErrors(t *testing.T) {
 		})
 	}
 }
+
+// A local --repo checkout's origin is the repo URL for ArgoCD/Flux (so they can say which file
+// is deployed); --repo-url still wins.
+func TestPRLocalRepoOriginReachesLocator(t *testing.T) {
+	t.Chdir(t.TempDir())
+	metricsErr = nil
+	origin := gitOrigin(t)
+	if out, err := exec.Command("git", "-C", origin, "remote", "add", "origin", "https://github.com/acme/gitops.git").CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	var gotURL []string
+	var opened []openCall
+	deps := prDeps(&opened)
+	deps.PR.SourceOrigin = gitops.SourceOrigin
+	deps.PR.NewLocator = func(_ context.Context, repoDir, repoURL, _, _ string, _ []string, _ bool) (prflow.Locator, error) {
+		gotURL = append(gotURL, repoURL)
+		return search.Locator{RepoDir: repoDir}, nil
+	}
+	if out, err := runWith(t, deps, "pr", "--context", "kind-gitsize", "--prometheus", "http://p", "--repo", origin, "--confidence", "low"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if out, err := runWith(t, deps, "pr", "--context", "kind-gitsize", "--prometheus", "http://p", "--repo", origin, "--repo-url", "https://gitlab.com/x/y", "--confidence", "low"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if len(gotURL) != 2 || gotURL[0] != "https://github.com/acme/gitops.git" || gotURL[1] != "https://gitlab.com/x/y" {
+		t.Errorf("repo URLs given to the locator = %q", gotURL)
+	}
+}

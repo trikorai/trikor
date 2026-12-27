@@ -25,6 +25,13 @@ type Locator struct {
 // Name implements locator.Locator.
 func (l Locator) Name() string { return "search" }
 
+// refused is an unsupported case (errors.Is ErrUnsupported) with its own short reason: the
+// files are valid YAML, the search just cannot pick one safely.
+type refused string
+
+func (r refused) Error() string { return string(r) }
+func (refused) Unwrap() error   { return yamledit.ErrUnsupported }
+
 type match struct {
 	rel        string
 	namespaced bool // document sets metadata.namespace equal to the workload's
@@ -61,7 +68,7 @@ func (l Locator) Locate(_ context.Context, w domain.Workload) (*domain.SourceLoc
 			for _, m := range matches {
 				names = append(names, m.rel)
 			}
-			return nil, fmt.Errorf("%s found in %d files %v; cannot tell which one owns it: %w", w.Ref, len(matches), names, yamledit.ErrUnsupported)
+			return nil, fmt.Errorf("%s found in %d files %v; cannot tell which one owns it (with --repo-url, or --repo as a URL, ArgoCD/Flux can say which file is deployed): %w", w.Ref, len(matches), names, refused("ambiguous source"))
 		}
 		matches = exact
 	}
@@ -72,7 +79,7 @@ func (l Locator) Locate(_ context.Context, w domain.Workload) (*domain.SourceLoc
 		return nil, err
 	}
 	if overlay := sharedBaseOverlay(l.RepoDir, file, kustomizations); overlay != "" {
-		return nil, fmt.Errorf("%s is defined in a kustomize base used by %s; patch the overlay instead: %w", w.Ref, overlay, yamledit.ErrUnsupported)
+		return nil, fmt.Errorf("%s is defined in a kustomize base used by %s; patch the overlay instead: %w", w.Ref, overlay, refused("shared base"))
 	}
 	paths := map[string]string{}
 	for _, c := range w.Containers {

@@ -105,7 +105,7 @@ The living checklist. Agents should update it when they finish a task. § number
 - [x] `trikor serve`: rescan every `--interval`, `/metrics` (stdlib exposition, bounded labels via `recommender.RejectionCategory`), `/healthz`, `/readyz`; keeps the last result on a failed scan. Tested live against the lab (197 series, 12 workloads) natively and in the container.
 - [x] Chart installed on the kind lab: pod Ready via `in-cluster`, ServiceMonitor scraped (`up{job="trikor"}=1`), 4 alert rules healthy, Grafana sidecar loaded the dashboard (reload 200), all 21 panel queries return data. Also installed anonymously from `oci://ghcr.io/trikorai/charts/trikor:0.1.0` with the published image. Still open: a visual check of the dashboard in the Grafana UI.
 - [x] `prs` CronJob in a pod (published chart + image 0.1.2, `in-cluster`): cloned the GitHub test repo, located via Flux, patched and validated in the image, dry run. Real `--create-pr` is proven from the CLI; in-cluster `createPR: true` only adds the token Secret.
-- [ ] Demo video / install docs polish — HUMAN.
+- [x] Demo video / install docs polish (v0.3.1 demo GIF + MP4 in the README, 2026-12-27).
 
 ## Handoff (for the next agent)
 
@@ -130,7 +130,7 @@ product decision (e.g. propose unset requests).
 - [x] Flux `HelmRelease` inline `spec.values` (2026-12-14, "match by values", see Decisions). Corpus onedr0p/home-ops: 26 pass, 14 unsupported (top-level `spec.values.resources`), 0 broken.
 - [ ] Open: top-level `spec.values.resources` (single-workload charts: echo, recyclarr, cloudnative-pg …, 14 in onedr0p) and per-component maps (`resources.osd`, rook-ceph). Would need a rule for which container a top-level block controls; decide if wanted.
 - [x] ArgoCD remote charts (v0.2 item 3b, opt-in `helm.pullRemoteCharts`): inline `valuesObject` / `values: |` in the committed Application (`ChartRef.Inline`, approved; `HelmValuesInline` + `helm.InlinePatcher`) and multi-source `$values` files; chart pulled once per run (`helmprobe.ExecPuller`, exact versions, https/oci, inputs validated); validated by a full render with the pulled chart.
-- [ ] Open: 123 of 137 corpus "unsupported" are search ambiguity (same Deployment in several files, e.g. `*-all-in-one.yaml` + `kustomize/base`). In a real run ArgoCD/Flux usually scope the search to the app path; worth checking on the lab.
+- [x] 123 of 137 corpus "unsupported" are search ambiguity (same Deployment in several files, e.g. `*-all-in-one.yaml` + `kustomize/base`). Checked on the lab (2026-12-27): with a duplicate of `besteffort/worker.yaml` in `legacy/`, the ArgoCD locator picks the deployed file (`found via argocd`); search alone refuses. A local `--repo` checkout now passes its `origin` URL to ArgoCD/Flux (`gitops.SourceOrigin`), so that case resolves without `--repo-url`; the search refusal now says how to resolve it. The corpus has no cluster, so its count is unchanged by design.
 - [ ] Open: the drift check (validate) refuses a PR when the file declares a value the cluster isn't running. On the lab it fired 0 times across 10 workloads (cluster applied from the repo). Revisit on a real cluster with manual edits before deciding whether it should only warn.
 
 ## Later

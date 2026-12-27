@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- A local `--repo` checkout passes its `origin` URL to ArgoCD/Flux, so they can say which file is
+  deployed when the same workload appears in several files (before, only `--repo-url` or a URL
+  `--repo` did). `--repo-url` still wins.
+- The search's refusals say how to resolve them ("with --repo-url … ArgoCD/Flux can say which
+  file is deployed") instead of ending in "unsupported yaml shape".
+
 ## v0.3.1 (2026-12-27)
 
 - `pr` colors its diff on a terminal (green additions, red removals, like `git diff --color`).

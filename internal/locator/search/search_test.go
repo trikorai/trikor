@@ -63,10 +63,11 @@ func TestLocate(t *testing.T) {
 			w:     workload("prod", "checkout"), wantFile: "prod/c.yaml",
 		},
 		{
+			// The refusal says how to resolve it: let ArgoCD/Flux say which file is deployed.
 			name:    "ambiguous without namespaces",
 			files:   map[string]string{"a/c.yaml": deploy("checkout", ""), "b/c.yml": deploy("checkout", "")},
 			w:       workload("prod", "checkout"),
-			wantErr: "found in 2 files",
+			wantErr: "found in 2 files [a/c.yaml b/c.yml]; cannot tell which one owns it (with --repo-url, or --repo as a URL, ArgoCD/Flux can say which file is deployed)",
 		},
 		{
 			name:  "not found",
@@ -105,6 +106,9 @@ func TestLocate(t *testing.T) {
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("err = %v, want %q", err, tt.wantErr)
+				}
+				if !errors.Is(err, yamledit.ErrUnsupported) || strings.Contains(err.Error(), "yaml shape") {
+					t.Errorf("an ambiguous match is unsupported (counted as such) without the misleading yaml-shape text: %v", err)
 				}
 				return
 			}

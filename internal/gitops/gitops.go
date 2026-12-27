@@ -138,3 +138,22 @@ func isDir(p string) bool {
 	st, err := os.Stat(p)
 	return err == nil && st.IsDir()
 }
+
+// SourceOrigin returns the origin URL of a local checkout src, so the PR flow can ask
+// ArgoCD/Flux which file in it is deployed. It is "" when src is not a local directory, has no
+// origin, or the origin is not a remote Git URL (a path or file://).
+func SourceOrigin(ctx context.Context, src string) string {
+	if strings.HasPrefix(src, "-") || !isDir(src) {
+		return ""
+	}
+	out, err := exec.CommandContext(ctx, "git", "-C", src, "remote", "get-url", "origin").Output()
+	if err != nil {
+		return ""
+	}
+	u := strings.TrimSpace(string(out))
+	switch {
+	case strings.HasPrefix(u, "https://"), strings.HasPrefix(u, "ssh://"), strings.HasPrefix(u, "git@"):
+		return u
+	}
+	return ""
+}

@@ -180,3 +180,39 @@ func TestIgnoredPathsAreHandled(t *testing.T) {
 		t.Errorf("ignored file not committed: %q %v", out, err)
 	}
 }
+
+// SourceOrigin reads a local checkout's origin URL so ArgoCD/Flux can be asked which file is
+// deployed; anything that is not a remote Git URL (no origin, a local path, file://) is "".
+func TestSourceOrigin(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	gitIn := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	gitIn("init", "-q")
+	if got := SourceOrigin(ctx, dir); got != "" {
+		t.Errorf("no origin: got %q", got)
+	}
+	for _, tt := range []struct{ origin, want string }{
+		{"https://github.com/acme/gitops.git", "https://github.com/acme/gitops.git"},
+		{"git@github.com:acme/gitops.git", "git@github.com:acme/gitops.git"},
+		{"ssh://git@gitlab.com/acme/gitops", "ssh://git@gitlab.com/acme/gitops"},
+		{"/srv/git/gitops", ""},
+		{"file:///srv/git/gitops", ""},
+	} {
+		_ = exec.Command("git", "-C", dir, "remote", "remove", "origin").Run() // none the first time
+		gitIn("remote", "add", "origin", tt.origin)
+		if got := SourceOrigin(ctx, dir); got != tt.want {
+			t.Errorf("origin %q: got %q, want %q", tt.origin, got, tt.want)
+		}
+	}
+	if got := SourceOrigin(ctx, "https://github.com/acme/gitops"); got != "" {
+		t.Errorf("a URL is not a local checkout: got %q", got)
+	}
+	if got := SourceOrigin(ctx, "--upload-pack=x"); got != "" {
+		t.Errorf("flag-like source: got %q", got)
+	}
+}
