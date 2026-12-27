@@ -246,7 +246,7 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with: {fetch-depth: 0}   # check compares with the merge base
       - uses: trikorai/trikor@v0.3.0
         with:
