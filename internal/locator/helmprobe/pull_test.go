@@ -228,3 +228,23 @@ name="${name##*/}"; mkdir -p "$dest/$name" && printf 'apiVersion: v2\nname: %s\n
 		t.Errorf("the registry config must be an empty JSON object:\n%s", got)
 	}
 }
+
+// helm template follows symlinks: a chart holding one that leads outside the chart is refused
+// before helm runs (probe-rendering and validation both go through RenderIn).
+func TestRenderRefusesChartWithEscapingSymlink(t *testing.T) {
+	bin, argsFile := fakeHelm(t)
+	chart := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(chart, "templates"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(t.TempDir(), "secret.yaml"), filepath.Join(chart, "templates", "x.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ExecRenderer{Bin: bin}.RenderIn(context.Background(), "shop", "shop", chart, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "outside") {
+		t.Fatalf("err = %v, want a refusal", err)
+	}
+	if b, _ := os.ReadFile(argsFile); len(b) > 0 {
+		t.Errorf("helm must not run on such a chart:\n%s", b)
+	}
+}

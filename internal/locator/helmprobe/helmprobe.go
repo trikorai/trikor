@@ -56,6 +56,10 @@ func (r ExecRenderer) RenderIn(ctx context.Context, release, namespace, chartDir
 			return nil, fmt.Errorf("helm values file %q must be relative and not start with '-'", f)
 		}
 	}
+	// helm follows symlinks inside the chart: none may lead outside it.
+	if err := repofs.CheckTree(chartDir); err != nil {
+		return nil, fmt.Errorf("helm chart %s: %w", chartDir, err)
+	}
 	tmp, err := os.CreateTemp("", "trikor-probe-*.yaml")
 	if err != nil {
 		return nil, fmt.Errorf("probe values file: %w", err)

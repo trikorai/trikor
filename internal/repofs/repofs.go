@@ -109,3 +109,33 @@ func Check(root, rel string) error {
 // IsSymlink reports a directory entry that is a symlink. Walks of a repository skip them: a
 // symlink is not a file of the repository and may point anywhere.
 func IsSymlink(d fs.DirEntry) bool { return d.Type()&fs.ModeSymlink != 0 }
+
+// CheckTree refuses dir when a symlink anywhere under it resolves outside dir. Tools that read a
+// whole directory (helm template, kubectl kustomize) follow symlinks themselves, so they run
+// only on a tree that cannot lead them out. Links that dangle are not an escape.
+func CheckTree(dir string) error {
+	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
+		return nil // nothing to walk: the tool reports the missing directory itself
+	}
+	r, err := open(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = r.Close() }()
+	return filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !IsSymlink(d) {
+			return nil
+		}
+		rel, err := filepath.Rel(dir, p)
+		if err != nil {
+			return err
+		}
+		if _, err := r.Stat(rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("symlink %s leads %w", rel, errOutside)
+		}
+		return nil
+	})
+}

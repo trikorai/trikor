@@ -103,7 +103,9 @@ func (f *fakeRepo) Push(_ context.Context, b string) error {
 
 type fakePatcher struct{ applied int }
 
-func (*fakePatcher) Supports(f domain.SourceFormat) bool { return f == domain.Manifest }
+func (*fakePatcher) Supports(f domain.SourceFormat) bool {
+	return f == domain.Manifest || f == domain.Kustomize
+}
 func (p *fakePatcher) Apply(string, domain.SourceLocation, domain.Recommendation) ([]string, error) {
 	p.applied++
 	return []string{"f"}, nil
@@ -369,6 +371,8 @@ func TestRunRefusesSymlinkOutOfRepo(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, mutate := range map[string]func(*domain.SourceLocation){
+		// kubectl kustomize follows symlinks anywhere in the repo (bases live outside the overlay).
+		"a kustomize overlay in a repo with an escaping link": func(l *domain.SourceLocation) { l.FilePath, l.Format = "apps", domain.Kustomize },
 		"the file itself":      func(l *domain.SourceLocation) { l.FilePath = "apps/shop.yaml" },
 		"through a linked dir": func(l *domain.SourceLocation) { l.FilePath = "linked/x.yaml" },
 		"a values file it renders": func(l *domain.SourceLocation) {

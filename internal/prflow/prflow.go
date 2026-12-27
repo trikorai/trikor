@@ -323,5 +323,11 @@ func insideRepo(dir string, loc domain.SourceLocation) error {
 			return fmt.Errorf("location %q: %w", loc.FilePath, err)
 		}
 	}
+	if loc.Format == domain.Kustomize {
+		// kubectl kustomize follows symlinks, and bases can be anywhere in the repo.
+		if err := repofs.CheckTree(dir); err != nil {
+			return fmt.Errorf("location %q: the repository has a %w", loc.FilePath, err)
+		}
+	}
 	return nil
 }

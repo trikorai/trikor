@@ -102,3 +102,28 @@ func TestIsSymlink(t *testing.T) {
 		t.Errorf("IsSymlink = %v", got)
 	}
 }
+
+// CheckTree refuses a directory holding any symlink that leads outside it; links inside it and
+// dangling links are fine.
+func TestCheckTree(t *testing.T) {
+	root, _ := layout(t) // has inside.yaml (ok), out.yaml and outdir (escape)
+	if err := CheckTree(root); err == nil || !strings.Contains(err.Error(), "outside") {
+		t.Fatalf("err = %v, want a refusal naming the link", err)
+	}
+	clean := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(clean, "templates"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(clean, "values.yaml"), []byte("a: 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../values.yaml", filepath.Join(clean, "templates", "v.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("missing.yaml", filepath.Join(clean, "dangling.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckTree(clean); err != nil {
+		t.Errorf("links that stay inside (or dangle) are fine: %v", err)
+	}
+}

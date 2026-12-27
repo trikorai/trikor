@@ -65,7 +65,9 @@ func (Patcher) Apply(repoDir string, loc domain.SourceLocation, rec domain.Recom
 
 	// 2. Otherwise add a new strategic-merge patch file.
 	name := PatchFileName(rec.Workload)
-	if ok, _ := repofs.Exists(repoDir, filepath.Join(loc.FilePath, name)); ok {
+	if ok, err := repofs.Exists(repoDir, filepath.Join(loc.FilePath, name)); err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	} else if ok {
 		return nil, fmt.Errorf("%s exists but does not cover all containers: %w", name, yamledit.ErrUnsupported)
 	}
 	kOut, err := AddPatch(kSrc, name, string(rec.Workload.Kind), rec.Workload.Name) // before any write: a failure leaves no stray file
