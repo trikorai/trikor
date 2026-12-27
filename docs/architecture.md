@@ -100,6 +100,9 @@ trikor/
 │   ├── explain/                    # optional LLM explainer (Anthropic Messages API over net/http), redaction
 │   ├── report/                     # table, markdown, HTML, JSON outputs
 │   ├── quantity/                   # bounded Kubernetes quantity parsing for untrusted files
+│   ├── repofs/                     # repo reads/writes through os.Root: nothing outside the clone (symlinks)
+│   ├── repourl/                    # compare Git URLs (shared by the ArgoCD and Flux locators)
+│   ├── consolidate/                # node-consolidation estimate (after − before), pure functions
 │   ├── metrics/                    # Prometheus text exposition for `trikor serve` (stdlib only)
 │   └── mcpserver/                  # stdlib JSON-RPC MCP server (stdio), 7 tools
 ├── charts/trikor/                  # Helm chart: serve Deployment, ServiceMonitor, PrometheusRule,
