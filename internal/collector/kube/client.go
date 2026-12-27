@@ -24,7 +24,7 @@ var inClusterConfig = rest.InClusterConfig
 // current-context) and any context not in allowed.
 func CheckContext(kubeContext string, allowed []string) error {
 	if kubeContext == "" {
-		return fmt.Errorf("kube context is required: pass --context explicitly (current-context is never used)")
+		return fmt.Errorf("kube context is required: pass --context or set TRIKOR_CONTEXT (current-context is never used)")
 	}
 	if !slices.Contains(allowed, kubeContext) {
 		return fmt.Errorf("kube context %q is not allowed (allowed: %v)", kubeContext, allowed)

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -121,11 +122,11 @@ func runVerify(cmd *cobra.Command, deps Deps, fl *verifyFlags) error {
 	}
 	switch v.Result {
 	case verify.Regressed:
-		return &ExitError{Code: ExitRegressed, Err: fmt.Errorf("verify: %d workload(s) regressed", v.Counts.Regressed)}
+		return &ExitError{Code: ExitRegressed, Err: fmt.Errorf("verify: %d workload(s) regressed", v.Counts.Regressed), Quiet: true}
 	case verify.Verified:
 		return nil
 	default:
-		return &ExitError{Code: ExitInconclusive, Err: errors.New("verify: inconclusive (see each workload's status)")}
+		return &ExitError{Code: ExitInconclusive, Err: errors.New("verify: inconclusive (see each workload's status)"), Quiet: true}
 	}
 }
 
@@ -354,12 +355,12 @@ func renderVerify(w io.Writer, v schema.Verification, md bool) error {
 	}
 	fmt.Fprintf(&b, "%s%d workload(s): %d verified, %d regressed, %d not deployed, %d drifted, %d missing, %d insufficient data\n",
 		bullet, len(v.Workloads), c.Verified, c.Regressed, c.NotDeployed, c.Drifted, c.Missing, c.InsufficientData)
-	fmt.Fprintf(&b, "%sRequested-resource change at live replicas: expected %+.2f CPU cores, %+.2f GiB memory; live %+.2f CPU cores, %+.2f GiB memory\n",
+	fmt.Fprintf(&b, "%sRequests at live replicas: expected %+.2f CPU, %+.2f GiB; live %+.2f CPU, %+.2f GiB\n",
 		bullet, float64(r.ExpectedCPUChangeMillicores)/1000, float64(r.ExpectedMemoryChangeBytes)/(1<<30),
 		float64(r.LiveCPUChangeMillicores)/1000, float64(r.LiveMemoryChangeBytes)/(1<<30))
-	fmt.Fprintf(&b, "%sEstimated requested-resource saving of the live change: $%.2f/month at today's prices (the PR estimated $%.2f; not a billing figure)\n",
+	fmt.Fprintf(&b, "%sSaving of the live change: $%.2f/month at today's prices (the PR estimated $%.2f; not a bill)\n",
 		bullet, r.EstimatedMonthlySavingUSD, r.RecordedMonthlySavingUSD)
-	fmt.Fprintf(&b, "%sReclaimable / verified infrastructure savings: unavailable (%s)\n", bullet, v.VerifiedBilling.Reason)
+	fmt.Fprintf(&b, "%sVerified infrastructure savings: unavailable (%s)\n", bullet, v.VerifiedBilling.Reason)
 	for _, wl := range v.Workloads {
 		ref := refString(wl.Workload)
 		if md {
@@ -368,10 +369,10 @@ func renderVerify(w io.Writer, v schema.Verification, md bool) error {
 			fmt.Fprintf(&b, "\n%s: %s — %s\n", ref, strings.ToUpper(wl.Status), wl.Reason)
 		}
 		for _, f := range wl.Findings {
-			fmt.Fprintf(&b, "%s%s %s [%s] %s\n", bullet, strings.ToUpper(f.Severity), f.Rule, f.Container, f.Message)
+			b.WriteString(wrapLine(fmt.Sprintf("%s%s %s [%s] %s", bullet, strings.ToUpper(f.Severity), f.Rule, f.Container, f.Message), md))
 		}
 		if rb := wl.Rollback; rb != nil {
-			fmt.Fprintf(&b, "%sRollback: %s\n", bullet, rb.Advice)
+			b.WriteString(wrapLine(fmt.Sprintf("%sRollback: %s", bullet, rb.Advice), md))
 			for _, rc := range rb.Containers {
 				fmt.Fprintf(&b, "%s  restore %s: cpu %s request / %s limit, memory %s request / %s limit\n", bullet, rc.Name,
 					cpuStr(rc.Restore.CPURequestMillicores), cpuStr(rc.Restore.CPULimitMillicores), memStr(rc.Restore.MemoryRequestBytes), memStr(rc.Restore.MemoryLimitBytes))
@@ -381,12 +382,15 @@ func renderVerify(w io.Writer, v schema.Verification, md bool) error {
 	if len(v.WindowNotes) > 0 {
 		b.WriteString("\nNotes:\n")
 		for _, n := range v.WindowNotes {
-			fmt.Fprintf(&b, "%s%s\n", bullet, n)
+			b.WriteString(wrapLine(bullet+n, md))
 		}
 	}
 	t := v.Thresholds
-	fmt.Fprintf(&b, "\nThresholds: data coverage ≥ %.0f%%, CPU throttling > %.0f%% (and worse than before), memory peak ≥ %.0f%% of limit. Cost basis: %s.\n",
-		t.MinCoverage*100, t.ThrottleThreshold*100, t.MemoryNearLimitRatio*100, r.Basis)
+	fmt.Fprintf(&b, "\nThresholds: coverage ≥ %.0f%%, CPU throttling > %.0f%% and worse than before, memory peak ≥ %.0f%% of limit.\n",
+		t.MinCoverage*100, t.ThrottleThreshold*100, t.MemoryNearLimitRatio*100)
+	if md {
+		fmt.Fprintf(&b, "\nCost basis: %s.\n", r.Basis)
+	}
 	_, err := w.Write(b.Bytes())
 	return err
 }
@@ -403,4 +407,31 @@ func memStr(b int64) string {
 		return "unset"
 	}
 	return fmt.Sprintf("%dMi", (b+(1<<20)-1)>>20)
+}
+
+// tableWidth keeps verify's table output inside a common terminal width.
+const tableWidth = 100
+
+// wrapLine word-wraps a table line at tableWidth, indenting continuation lines past its
+// leading spaces; Markdown (md) is left to the renderer.
+func wrapLine(s string, md bool) string {
+	if md || utf8.RuneCountInString(s) <= tableWidth {
+		return s + "\n"
+	}
+	indent := strings.Repeat(" ", len(s)-len(strings.TrimLeft(s, " "))+2)
+	var b strings.Builder
+	line := ""
+	for _, w := range strings.Fields(s) {
+		switch {
+		case line == "":
+			line = strings.Repeat(" ", len(s)-len(strings.TrimLeft(s, " "))) + w
+		case utf8.RuneCountInString(line)+1+utf8.RuneCountInString(w) > tableWidth:
+			b.WriteString(line + "\n")
+			line = indent + w
+		default:
+			line += " " + w
+		}
+	}
+	b.WriteString(line + "\n")
+	return b.String()
 }

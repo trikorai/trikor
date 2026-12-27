@@ -59,8 +59,11 @@ func main() {
 	err := root.Execute()
 	charts.cleanup() // before os.Exit, which skips deferred calls
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
-		if e, ok := errors.AsType[*cli.ExitError](err); ok {
+		e, ok := errors.AsType[*cli.ExitError](err)
+		if !ok || !e.Quiet {
+			fmt.Fprintln(os.Stderr, "error:", err)
+		}
+		if ok {
 			os.Exit(e.Code)
 		}
 		os.Exit(1)

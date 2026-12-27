@@ -27,6 +27,9 @@ import (
 type ExitError struct {
 	Code int
 	Err  error
+	// Quiet: the output already states the result (verify regressed/inconclusive), so the
+	// caller should exit with Code without printing Err.
+	Quiet bool
 }
 
 func (e *ExitError) Error() string { return e.Err.Error() }

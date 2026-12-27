@@ -76,6 +76,8 @@ pricing ─────────────┘   (deterministic)  (ArgoCD/Fl
 ## Safety model
 
 - **Read-only cluster access.** The ClusterRole has only `get`/`list`/`watch`, and no access to secrets.
+- **Explicit cluster choice.** Pass `--context`, or set `TRIKOR_CONTEXT` once per shell. The
+  kubeconfig's current-context is never used, and the context must be in `kube.allowedContexts`.
 - **Dry run by default.** Nothing is written anywhere unless you pass `--create-pr`.
 - **Conservative rules:**
   - Memory is never set below its observed peak.

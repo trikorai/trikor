@@ -93,3 +93,15 @@ func TestRecommendNodes(t *testing.T) {
 		t.Errorf("disabled: no nodes line:\n%s", out)
 	}
 }
+
+// A node already freeable today is reported as such and never credited to the changes.
+func TestNodesLineAlreadyFreeable(t *testing.T) {
+	var b strings.Builder
+	c := &domain.Consolidation{Available: true, Pools: []domain.PoolConsolidation{{Pool: "p", Nodes: 3, FreeableBefore: 1, FreeableAfter: 1}}}
+	if err := writeNodesLine(&b, c); err != nil {
+		t.Fatal(err)
+	}
+	if want := "nodes: none freed by these changes (estimate; 1 already freeable today, not credited to them)\n"; b.String() != want {
+		t.Errorf("got %q, want %q", b.String(), want)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"text/tabwriter"
 	"time"
@@ -18,6 +19,9 @@ import (
 	"github.com/trikorai/trikor/internal/recommender"
 	"github.com/trikorai/trikor/internal/report"
 )
+
+// ContextEnv names the environment variable that sets --context's default.
+const ContextEnv = "TRIKOR_CONTEXT"
 
 // usageConcurrency bounds parallel Prometheus calls (one worker per slot).
 const usageConcurrency = 8
@@ -80,7 +84,8 @@ func newScanCommand(deps Deps) *cobra.Command {
 // addClusterFlags registers the flags shared by scan and recommend.
 func addClusterFlags(cmd *cobra.Command, fl *scanFlags) {
 	f := cmd.Flags()
-	f.StringVar(&fl.kubeContext, "context", "", "kube context to use (required; current-context is never used; \"in-cluster\" = the pod's service account, if allowlisted)")
+	// TRIKOR_CONTEXT is an explicit default (still allowlisted); current-context is never used.
+	f.StringVar(&fl.kubeContext, "context", os.Getenv(ContextEnv), "kube context to use (required, or set $TRIKOR_CONTEXT; current-context is never used; \"in-cluster\" = the pod's service account, if allowlisted)")
 	f.StringVar(&fl.kubeconfig, "kubeconfig", "", "path to kubeconfig (default: $KUBECONFIG or ~/.kube/config)")
 	f.StringSliceVarP(&fl.namespaces, "namespace", "n", nil, "namespaces to scan (default: all, minus config excludes)")
 	f.StringVarP(&fl.selector, "selector", "l", "", "label selector, e.g. team=payments")

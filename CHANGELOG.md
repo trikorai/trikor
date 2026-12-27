@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.3.1 (2026-12-27)
+
+- `pr` colors its diff on a terminal (green additions, red removals, like `git diff --color`).
+  Pipes, files and CI logs stay plain; `NO_COLOR` and `TERM=dumb` turn it off.
+- `TRIKOR_CONTEXT` sets `--context` once per shell. It is still checked against
+  `kube.allowedContexts`, and the kubeconfig's current-context is still never used.
+- `verify`'s table fits a terminal: shorter summary lines, long findings and notes wrapped at 100
+  columns (JSON and Markdown keep every field). Exit codes 1 (regressed) and 3 (inconclusive) no
+  longer add an `error:` line: the report already states the result.
+- The nodes line says when nodes were already freeable before the changes (never credited).
+
 ## v0.3.0 (2026-12-27)
 
 - **Will it actually free a node?** `recommend`, `pr` and `-o json-v1` estimate whether the

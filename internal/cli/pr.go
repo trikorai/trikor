@@ -260,6 +260,7 @@ func splitReportOnly(recs []domain.Recommendation) (pr []domain.Recommendation, 
 func printPRResults(out interface{ Write([]byte) (int, error) }, results []prflow.Result, skips []prflow.Skip, created bool) error {
 	var buf bytes.Buffer
 	failed := 0
+	color := useColor(out)
 	for _, r := range results {
 		fmt.Fprintf(&buf, "=== %s\n    file: %s (%s, found via %s)\n    branch: %s\n", r.Title, r.Group.Loc.FilePath, r.Group.Loc.Format, r.Group.Loc.Strategy, r.Branch)
 		switch {
@@ -269,7 +270,11 @@ func printPRResults(out interface{ Write([]byte) (int, error) }, results []prflo
 		case created:
 			fmt.Fprintf(&buf, "    PR: %s\n\n", r.PRURL)
 		default:
-			fmt.Fprintf(&buf, "%s\n\n", r.Diff)
+			d := r.Diff
+			if color {
+				d = colorDiff(d)
+			}
+			fmt.Fprintf(&buf, "%s\n\n", d)
 		}
 	}
 	if len(skips) > 0 {

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/trikorai/trikor/internal/domain"
 	"github.com/trikorai/trikor/internal/schema"
@@ -72,15 +73,15 @@ func TestVerify(t *testing.T) {
 			want: []string{
 				"trikor verify: VERIFIED — baseline abc123def456", "window 24h0m0s",
 				"1 workload(s): 1 verified, 0 regressed",
-				"expected -3.00 CPU cores, -6.00 GiB memory; live -3.00 CPU cores, -6.00 GiB memory",
-				"$83.22/month at today's prices (the PR estimated $40.00; not a billing figure)",
-				"Reclaimable / verified infrastructure savings: unavailable (no billing data)",
+				"Requests at live replicas: expected -3.00 CPU, -6.00 GiB; live -3.00 CPU, -6.00 GiB",
+				"Saving of the live change: $83.22/month at today's prices (the PR estimated $40.00; not a bill)",
+				"Verified infrastructure savings: unavailable (no billing data)",
 				"shop/Deployment/checkout: VERIFIED",
 			},
 		},
 		{
 			name: "not deployed yet", deps: withUsage(healthy), base: verifyBaseline(t, liveRes, domain.Resources{CPURequestMilli: 500, MemRequestBytes: 1 << 30, MemLimitBytes: 1 << 30}), wantCode: 3,
-			want: []string{"trikor verify: INCONCLUSIVE", "NOT-DEPLOYED — still the values from before the PR (not merged or synced yet)", "live +0.00 CPU cores"},
+			want: []string{"trikor verify: INCONCLUSIVE", "NOT-DEPLOYED — still the values from before the PR (not merged or synced yet)", "live +0.00 CPU"},
 		},
 		{
 			name: "regressed", deps: withUsage(oom), base: verifyBaseline(t, beforeRes, liveRes), wantCode: 1,
@@ -97,6 +98,18 @@ func TestVerify(t *testing.T) {
 			out, err := runWith(t, tt.deps, args...)
 			if code := exitCode(err); code != tt.wantCode {
 				t.Fatalf("exit %d (%v), want %d\n%s", code, err, tt.wantCode, out)
+			}
+			// Regressed (1) and inconclusive (3) are results the report already states: main
+			// must not add an "error:" line for them.
+			if e, ok := errors.AsType[*ExitError](err); ok && !e.Quiet {
+				t.Errorf("exit %d must be quiet (the report states it): %v", e.Code, e.Err)
+			}
+			if len(tt.args) == 0 {
+				for _, l := range strings.Split(out, "\n") {
+					if n := utf8.RuneCountInString(l); n > 110 {
+						t.Errorf("table line is %d characters (max 110, so it fits a terminal):\n%s", n, l)
+					}
+				}
 			}
 			for _, w := range tt.want {
 				if !strings.Contains(out, w) {

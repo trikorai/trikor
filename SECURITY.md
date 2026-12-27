@@ -24,8 +24,8 @@ These are the properties we consider security bugs if broken:
 - **Read-only cluster access.** trikor never creates, updates or deletes Kubernetes objects. Its
   ClusterRole (`deploy/rbac/`, `charts/trikor/templates/rbac.yaml`) is `get`/`list`/`watch` only and
   has no access to Secrets.
-- **Explicit cluster choice.** trikor never uses the kubeconfig's current-context; it refuses any
-  context not listed in `kube.allowedContexts`. `in-cluster` (the pod's service account) also has
+- **Explicit cluster choice.** trikor never uses the kubeconfig's current-context: the context comes
+  from `--context` or `$TRIKOR_CONTEXT`, and any context not listed in `kube.allowedContexts` is refused. `in-cluster` (the pod's service account) also has
   to be listed.
 - **Git is the only write path**, and only with `--create-pr` (or `prs.createPR=true` in the chart).
   Patches may change only `resources` fields; anything else fails validation and no PR is opened.

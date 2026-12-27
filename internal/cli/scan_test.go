@@ -213,3 +213,24 @@ func TestIdleCostUsesWorkloadRates(t *testing.T) {
 		t.Errorf("idle cost: cluster blend %v, workload blend %v (want 4×)", cluster, own)
 	}
 }
+
+// TRIKOR_CONTEXT is an explicit default for --context: still allowlisted, and the kubeconfig's
+// current-context is still never used.
+func TestContextFromEnv(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("TRIKOR_CONTEXT", "kind-gitsize")
+	if out, err := run(t, "scan", "-n", "shop"); err != nil {
+		t.Fatalf("TRIKOR_CONTEXT=kind-gitsize: %v\n%s", err, out)
+	}
+	if _, err := run(t, "scan", "--context", "prod", "-n", "shop"); err == nil || !strings.Contains(err.Error(), `"prod" is not allowed`) {
+		t.Errorf("--context must override the env var and stay allowlisted: %v", err)
+	}
+	t.Setenv("TRIKOR_CONTEXT", "prod")
+	if _, err := run(t, "scan", "-n", "shop"); err == nil || !strings.Contains(err.Error(), "not allowed") {
+		t.Errorf("an env context outside the allowlist must be refused: %v", err)
+	}
+	t.Setenv("TRIKOR_CONTEXT", "")
+	if _, err := run(t, "scan", "-n", "shop"); err == nil || !strings.Contains(err.Error(), "TRIKOR_CONTEXT") {
+		t.Errorf("no context: the error must name --context and TRIKOR_CONTEXT: %v", err)
+	}
+}

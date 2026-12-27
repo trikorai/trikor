@@ -103,7 +103,14 @@ func writeNodesLine(out io.Writer, c *domain.Consolidation) error {
 			where = append(where, fmt.Sprintf("pool %s: %s", p.Pool, strings.Join(p.FreedNodes, ", ")))
 		}
 		if n == 0 {
+			before := 0
+			for _, p := range c.Pools {
+				before += p.FreeableBefore
+			}
 			line = "nodes: none freed (estimate: the changes leave slack on existing nodes; -o json-v1 lists the assumptions)"
+			if before > 0 {
+				line = fmt.Sprintf("nodes: none freed by these changes (estimate; %d already freeable today, not credited to them)", before)
+			}
 			break
 		}
 		price := "unpriced"
