@@ -1,0 +1,12 @@
+# Baseline for the action's CI self-test (.github/workflows/ci.yml, job action).
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api, namespace: shop}
+spec:
+  replicas: 2
+  template:
+    spec:
+      containers:
+      - name: api
+        image: example/api:1.0
+        resources: {requests: {cpu: 500m, memory: 512Mi}, limits: {memory: 512Mi}}

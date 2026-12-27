@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **GitHub Action** (`uses: trikorai/trikor@v0.3.0`): runs `trikor check` on pull requests and
+  keeps one PR comment up to date with the cost change and findings, plus line annotations. No cluster
+  access. Forks (read-only token) get annotations and the job summary instead of a comment.
 - `verify` reads usage only for the PR's workloads (it used to read every workload in their
   namespaces, which was slower and could fail on unrelated workloads).
 - `verify` on a baseline younger than 5 minutes says when to try again and exits 3

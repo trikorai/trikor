@@ -227,12 +227,53 @@ helm template app ./chart -f values.yaml > head.yaml   # on the PR branch
 ./bin/trikor check --before base.yaml head.yaml -o json
 ```
 
+### GitHub Action
+
+The repo is also a GitHub Action. On every pull request it posts **one** comment with the cost
+change and the findings, and updates that comment on each push. It also adds annotations on the
+changed lines. It needs no cluster, no kubeconfig and no secrets.
+
 ```yaml
-# GitHub Actions: annotations on the PR's files
-- uses: actions/checkout@v4
-  with: {fetch-depth: 0}
-- run: trikor check --base origin/${{ github.base_ref }} deploy/ -o github
+# .github/workflows/trikor.yml
+name: trikor
+on:
+  pull_request:
+    paths: ["deploy/**", "**/*.yaml", "**/*.yml"]
+permissions:
+  contents: read
+  pull-requests: write   # for the comment
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}   # check compares with the merge base
+      - uses: trikorai/trikor@v0.3.0
+        with:
+          paths: deploy/
+          # fail-on: warn        # default: error (check.failOn in .trikor.yaml)
 ```
+
+- **Plain YAML only.** `check` reads the manifests as they are in Git. For **Helm or Kustomize**,
+  render both sides first, then pass them as `before` and `paths`:
+
+  ```yaml
+      - env: {BASE: "origin/${{ github.base_ref }}"}
+        run: |
+          git worktree add "$RUNNER_TEMP/base" "$BASE"
+          helm template app "$RUNNER_TEMP/base/chart" -f "$RUNNER_TEMP/base/chart/values-prod.yaml" > base.yaml
+          helm template app ./chart -f ./chart/values-prod.yaml > head.yaml
+      - uses: trikorai/trikor@v0.3.0
+        with: {before: base.yaml, paths: head.yaml}
+  ```
+- **Pull requests from forks** get a read-only token, so there is no comment. The annotations and the
+  job summary still show the report. Don't switch to `pull_request_target` for this: it runs with a
+  write token next to the fork's code.
+- The action downloads the trikor release that matches its tag and checks it against the
+  release's `checksums.txt`. Linux and macOS runners. Outputs: `exit-code` (0/1/2) and `report` (the
+  Markdown file).
+
+Without the action, it's one command: `trikor check --base origin/${{ github.base_ref }} deploy/ -o github`.
 
 ```yaml
 # .trikor.yaml

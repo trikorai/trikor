@@ -1,0 +1,84 @@
+name: trikor check
+description: Kubernetes cost and resource guardrail for pull requests. No cluster, no kubeconfig, no network calls besides the trikor download.
+author: trikorai
+branding:
+  icon: dollar-sign
+  color: green
+
+inputs:
+  paths:
+    description: Files or directories to check, one per line, relative to working-directory.
+    default: "."
+  base:
+    description: Git ref to compare against (its merge base with HEAD). Default on pull requests is origin/<base branch>.
+    default: ""
+  before:
+    description: A rendered baseline file or directory (helm template / kustomize build output). Use instead of base.
+    default: ""
+  fail-on:
+    description: Fail on error, warn or none. Default is check.failOn in .trikor.yaml (error).
+    default: ""
+  config:
+    description: Path to .trikor.yaml. Default is ./.trikor.yaml if present.
+    default: ""
+  comment:
+    description: Post or update one pull request comment with the report (needs pull-requests write).
+    default: "true"
+  working-directory:
+    description: Repository directory to run in.
+    default: "."
+  version:
+    description: trikor release to install (like 0.3.0). Default is the action's own tag.
+    default: ""
+  binary:
+    description: Use this trikor binary instead of downloading one.
+    default: ""
+  github-token:
+    description: Token used to post the comment.
+    default: ${{ github.token }}
+
+outputs:
+  exit-code:
+    description: "trikor check's exit code: 0 pass, 1 a rule failed, 2 could not run."
+    value: ${{ steps.run.outputs.exit-code }}
+  report:
+    description: Path to the Markdown report.
+    value: ${{ steps.run.outputs.report }}
+
+runs:
+  using: composite
+  steps:
+    - id: install
+      shell: bash
+      run: '"$GITHUB_ACTION_PATH/scripts/action/install.sh"'
+      env:
+        INPUT_BINARY: ${{ inputs.binary }}
+        INPUT_VERSION: ${{ inputs.version }}
+        ACTION_REF: ${{ github.action_ref }}
+
+    - id: run
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: '"$GITHUB_ACTION_PATH/scripts/action/run.sh"'
+      env:
+        TRIKOR_BIN: ${{ steps.install.outputs.bin }}
+        INPUT_PATHS: ${{ inputs.paths }}
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_BEFORE: ${{ inputs.before }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_CONFIG: ${{ inputs.config }}
+
+    - shell: bash
+      run: '"$GITHUB_ACTION_PATH/scripts/action/comment.sh"'
+      env:
+        INPUT_COMMENT: ${{ inputs.comment }}
+        REPORT: ${{ steps.run.outputs.report }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        GH_TOKEN: ${{ inputs.github-token }}
+
+    - shell: bash
+      run: exit "$CODE"
+      env:
+        CODE: ${{ steps.run.outputs.exit-code }}

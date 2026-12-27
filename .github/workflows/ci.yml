@@ -31,6 +31,44 @@ jobs:
         with:
           version: v2.15.0
 
+  # The GitHub Action (action.yml) against fixtures, with a binary built from this commit.
+  action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: make build
+      - run: shellcheck scripts/action/*.sh
+      - id: report
+        uses: ./
+        with:
+          binary: ./bin/trikor
+          before: test/fixtures/action/base.yaml
+          paths: test/fixtures/action/head.yaml
+          fail-on: none
+          comment: "false"
+      - id: gate
+        uses: ./
+        continue-on-error: true
+        with:
+          binary: ./bin/trikor
+          before: test/fixtures/action/base.yaml
+          paths: test/fixtures/action/head.yaml
+          comment: "false"
+      - name: Assert
+        env:
+          CODE: ${{ steps.report.outputs.exit-code }}
+          REPORT: ${{ steps.report.outputs.report }}
+          GATE: ${{ steps.gate.outcome }}
+        run: |
+          set -x
+          test "$CODE" = 0
+          grep -q 'missing-requests' "$REPORT"
+          grep -q 'cost-increase' "$REPORT"
+          test "$GATE" = failure
+
   # The image and chart must keep building; nothing is pushed from CI.
   image:
     runs-on: ubuntu-latest
