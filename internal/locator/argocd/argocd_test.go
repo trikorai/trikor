@@ -80,6 +80,7 @@ func TestLocate(t *testing.T) {
 		"charts/shop/Chart.yaml":           "apiVersion: v2\nname: shop\nversion: 0.1.0\n",
 		"charts/shop/values.yaml":          "api:\n  resources:\n    requests:\n      cpu: 1\n",
 		"charts/shop/values-prod.yaml":     "api:\n  resources:\n    requests:\n      cpu: 2\n",
+		"envs/prod/shop.yaml":              "api:\n  resources:\n    requests:\n      cpu: 3\n",
 	}
 	src := func(path string, extra map[string]any) map[string]any {
 		m := map[string]any{"repoURL": repoURL, "path": path, "targetRevision": "main"}
@@ -127,14 +128,21 @@ func TestLocate(t *testing.T) {
 			wantErr: "multi-source",
 		},
 		{
-			name:    "parent traversal in valueFiles refused",
-			app:     app("shop", src("charts/shop", map[string]any{"helm": map[string]any{"valueFiles": []any{"../secret.yaml"}}}), byStatus),
-			wantErr: "must stay inside the chart directory",
+			// ArgoCD resolves valueFiles against the source path; values outside the chart but in
+			// the repo are common (envs/prod/...) and must keep working.
+			name: "values file outside the chart dir but inside the repo",
+			app:  app("shop", src("charts/shop", map[string]any{"helm": map[string]any{"valueFiles": []any{"../../envs/prod/shop.yaml"}}}), byStatus),
+			want: &domain.SourceLocation{FilePath: "envs/prod/shop.yaml", Format: domain.HelmValues, Strategy: "argocd"},
+		},
+		{
+			name:    "parent traversal out of the repo refused",
+			app:     app("shop", src("charts/shop", map[string]any{"helm": map[string]any{"valueFiles": []any{"../../../secret.yaml"}}}), byStatus),
+			wantErr: "outside the repo",
 		},
 		{
 			name:    "absolute path in valueFiles refused",
 			app:     app("shop", src("charts/shop", map[string]any{"helm": map[string]any{"valueFiles": []any{"/etc/passwd"}}}), byStatus),
-			wantErr: "must stay inside the chart directory",
+			wantErr: "outside the repo",
 		},
 		{
 			name: "no matching app",
@@ -164,7 +172,7 @@ func TestLocate(t *testing.T) {
 				t.Fatalf("got %+v, want %+v", got, tt.want)
 			}
 			if tt.want.Format == domain.HelmValues {
-				want := &domain.ChartRef{Dir: "charts/shop", Release: "shop", Namespace: "shop", ValueFiles: []string{"charts/shop/values-prod.yaml"}}
+				want := &domain.ChartRef{Dir: "charts/shop", Release: "shop", Namespace: "shop", ValueFiles: []string{tt.want.FilePath}}
 				if !reflect.DeepEqual(got.Chart, want) {
 					t.Errorf("Chart = %+v, want %+v", got.Chart, want)
 				}

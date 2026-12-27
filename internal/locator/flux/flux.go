@@ -271,8 +271,9 @@ func (l *Locator) locateHelmRelease(ctx context.Context, hr *unstructured.Unstru
 	}
 	valueFiles, _, _ := unstructured.NestedStringSlice(chart, "valuesFiles")
 	for _, f := range valueFiles {
+		// Flux resolves valuesFiles against the source root: they must stay inside the repo.
 		if filepath.IsAbs(f) || !filepath.IsLocal(filepath.Clean(filepath.FromSlash(f))) {
-			return nil, fmt.Errorf("%s: helm values file %q must stay inside the chart directory", describe(hr), f)
+			return nil, fmt.Errorf("%s: helm values file %q is outside the repo: %w", describe(hr), f, yamledit.ErrUnsupported)
 		}
 	}
 	inline, _, _ := unstructured.NestedMap(hr.Object, "spec", "values")
