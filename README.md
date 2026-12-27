@@ -434,7 +434,37 @@ costAllocation:
   labels: [team]          # group costs by team (or any label keys, max 10)
 helm:
   pullRemoteCharts: false # true: download ArgoCD remote charts to find and validate the key
+consolidation:
+  enabled: true           # estimate whether recommendations free whole nodes
+  utilizationThreshold: 0.5 # Cluster Autoscaler's default; 1 for Karpenter consolidation
 ```
+
+### Will it actually free a node?
+
+Lower requests free capacity, but the bill only changes when a node goes away. `recommend` and
+`pr` therefore estimate, with a read-only snapshot of every node and scheduled pod, whether the
+recommendations let whole nodes be emptied:
+
+```
+nodes: 1 could be freed (estimate; pool ng-1: ip-10-0-3-17, ~$70.08/month list price; the autoscaler decides)
+```
+
+- trikor models the autoscaler's scale-down check. A node counts when its requested CPU and memory are
+  under `utilizationThreshold` of allocatable and all its pods fit on the other nodes of its pool. It
+  respects allocatable CPU, memory and pod count, `nodeSelector`, taints, cordoned nodes, and zones
+  for pods with volumes. DaemonSet pods don't move; bare and static pods keep their node.
+- **Only the difference is credited.** trikor counts the freeable nodes with today's requests and
+  again with the proposed ones, and reports `after − before`. A node that is already freeable today
+  is kept by something trikor can't see, so it's never claimed.
+- **It fails closed.** A node running pods with required affinity, anti-affinity or `DoNotSchedule`
+  topology spread is not counted, because trikor doesn't simulate those. PodDisruptionBudgets,
+  preferred affinity and local storage are listed as assumptions.
+- Each PR body has a **Nodes** section: what this PR frees alone, and what all current
+  recommendations free together. One PR often frees no node by itself.
+- `-o json-v1` puts it in `savings.reclaimable_infrastructure`, per pool, with the assumptions.
+  Without permission to list every node and pod, the estimate says `unavailable` and why; the
+  command still runs. Node prices are list prices from the embedded tables; unknown instance types
+  are `unpriced`.
 
 ### ArgoCD Applications with remote charts
 

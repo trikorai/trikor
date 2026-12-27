@@ -115,6 +115,8 @@ func TestPRCreate(t *testing.T) {
 	t.Chdir(t.TempDir())
 	t.Setenv(TokenEnv, "test-token")
 	metricsErr = nil
+	stubSched = twoNodeCluster // checkout's cut empties n2
+	t.Cleanup(func() { stubSched = nil })
 	origin := gitOrigin(t)
 	var opened []openCall
 	out, err := runWith(t, prDeps(&opened), "pr", "--context", "kind-gitsize", "--prometheus", "http://p", "--repo", origin, "--confidence", "low", "--min-saving", "1000", "--create-pr")
@@ -131,7 +133,9 @@ func TestPRCreate(t *testing.T) {
 		t.Fatalf("opened = %+v\n%s", opened, out)
 	}
 	// The PR body states the real assumptions (policy margins and the cluster price blend).
-	for _, want := range []string{"| +15% / +20% |", "$0.0300/core-hour", "Reclaimable / verified infrastructure savings | unavailable"} {
+	// It also carries the node estimate: this PR alone frees n2 (unpriced in the stub pricing).
+	for _, want := range []string{"| +15% / +20% |", "$0.0300/core-hour", "| Verified infrastructure savings | unavailable (no billing data) |",
+		"| Nodes freed (estimate) | **1** node (this PR alone) |", "## Nodes (estimate)", "| ng-1 | 2 | 0 | 1 | `n2` | unpriced |"} {
 		if !strings.Contains(opened[0].body, want) {
 			t.Errorf("PR body missing %q:\n%s", want, opened[0].body)
 		}

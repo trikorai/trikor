@@ -431,3 +431,34 @@ func TestBodyQoSChange(t *testing.T) {
 		t.Error("the QoS warning must come before the proposed changes")
 	}
 }
+
+// The node-consolidation estimate: this PR alone vs all current recommendations, per pool,
+// with the assumptions; the summary row says what is estimated and what is not verified.
+func TestBodyNodesGolden(t *testing.T) {
+	g := Group{Loc: domain.SourceLocation{FilePath: "apps/checkout/values.yaml", Format: domain.HelmValues, Strategy: "argocd"}, Recs: []domain.Recommendation{bodyRec()}}
+	g.Nodes = &domain.Consolidation{Available: true,
+		Pools:       []domain.PoolConsolidation{{Pool: "default-pool", Nodes: 4, FreeableBefore: 0, FreeableAfter: 0, Priced: true}},
+		Assumptions: []string{"PodDisruptionBudgets are not checked"},
+	}
+	g.NodesAll = &domain.Consolidation{Available: true,
+		Pools: []domain.PoolConsolidation{{Pool: "default-pool", Nodes: 4, FreeableBefore: 0, FreeableAfter: 1, FreedNodes: []string{"gke-a-3"}, MonthlyNodeUSD: 70.08, Priced: true}},
+	}
+	testutil.Golden(t, "prflow/body-nodes.md", []byte(Body(g, GroupID(g), bodyAssumptions)))
+}
+
+func TestBodyNodes(t *testing.T) {
+	g := Group{Loc: domain.SourceLocation{FilePath: "v.yaml"}, Recs: []domain.Recommendation{bodyRec()}}
+	if b := Body(g, "x", bodyAssumptions); strings.Contains(b, "## Nodes") || !strings.Contains(b, "unavailable (no billing data)") {
+		t.Errorf("without an estimate the body must stay as before:\n%s", b)
+	}
+	g.Nodes = &domain.Consolidation{Reason: "list pods in all namespaces: forbidden"}
+	if b := Body(g, "x", bodyAssumptions); !strings.Contains(b, "| Nodes freed (estimate) | unavailable: list pods in all namespaces: forbidden |") || strings.Contains(b, "## Nodes") {
+		t.Errorf("unavailable: one row with the reason, no section:\n%s", b)
+	}
+	g.Nodes = &domain.Consolidation{Available: true, Pools: []domain.PoolConsolidation{{Pool: "p", Nodes: 3, FreeableAfter: 1, FreedNodes: []string{"n2"}, Priced: false}}}
+	g.NodesAll = g.Nodes
+	b := Body(g, "x", bodyAssumptions)
+	if !strings.Contains(b, "| Nodes freed (estimate) | **1** node (this PR alone) |") || !strings.Contains(b, "unpriced") || strings.Contains(b, "Together with") {
+		t.Errorf("this PR frees n2 (unpriced); no 'together' line when it is the same estimate:\n%s", b)
+	}
+}

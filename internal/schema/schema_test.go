@@ -101,3 +101,66 @@ func TestRecommendationsEmptyListsAreNotNull(t *testing.T) {
 		}
 	}
 }
+
+// The node-consolidation estimate fills reclaimable_infrastructure additively: available,
+// with the after − before delta, per-pool detail and the assumptions; unavailable keeps only
+// available + reason (the v1 shape).
+func TestRecommendationsConsolidation(t *testing.T) {
+	doc := NewRecommendations(sample(), 14*24*time.Hour, assumptions)
+	doc.SetConsolidation(domain.Consolidation{
+		Available: true,
+		Pools: []domain.PoolConsolidation{
+			{Pool: "default-pool", Nodes: 4, FreeableBefore: 1, FreeableAfter: 2, FreedNodes: []string{"n3"}, MonthlyNodeUSD: 70.08, Priced: true},
+			{Pool: "gpu", Nodes: 2, FreeableBefore: 1, FreeableAfter: 0}, // a raise uses up slack: never negative credit
+		},
+		Assumptions: []string{"PodDisruptionBudgets are not checked"},
+	})
+	var b bytes.Buffer
+	if err := Encode(&b, doc); err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Savings struct {
+			Reclaimable map[string]any `json:"reclaimable_infrastructure"`
+		} `json:"savings"`
+	}
+	if err := json.Unmarshal(b.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	r := got.Savings.Reclaimable
+	for k, want := range map[string]any{
+		"available": true, "reason": "", "kind": "estimate",
+		"nodes_freeable_before": 2.0, "nodes_freeable_after": 2.0, "nodes_freed": 1.0,
+		"estimated_monthly_node_cost_usd": 70.08,
+	} {
+		if r[k] != want {
+			t.Errorf("%s = %v, want %v", k, r[k], want)
+		}
+	}
+	pools, _ := r["pools"].([]any)
+	if len(pools) != 2 {
+		t.Fatalf("pools = %v", r["pools"])
+	}
+	p0 := pools[0].(map[string]any)
+	if p0["pool"] != "default-pool" || p0["freed_nodes"].([]any)[0] != "n3" || p0["priced"] != true || p0["monthly_node_cost_usd"] != 70.08 {
+		t.Errorf("pool = %v", p0)
+	}
+	if p1 := pools[1].(map[string]any); len(p1["freed_nodes"].([]any)) != 0 {
+		t.Errorf("freed_nodes must be [] not null: %v", p1)
+	}
+	if a, _ := r["assumptions"].([]any); len(a) != 1 {
+		t.Errorf("assumptions = %v", r["assumptions"])
+	}
+
+	doc.SetConsolidation(domain.Consolidation{Reason: "list pods in all namespaces: forbidden"})
+	b.Reset()
+	if err := Encode(&b, doc); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), `"reclaimable_infrastructure": {
+      "available": false,
+      "reason": "node-consolidation estimate unavailable: list pods in all namespaces: forbidden"
+    }`) {
+		t.Errorf("unavailable must keep the v1 shape:\n%s", b.String())
+	}
+}

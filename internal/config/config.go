@@ -34,6 +34,17 @@ type Config struct {
 	// CostAllocation groups waste and savings by team (or any label) instead of only namespace.
 	CostAllocation CostAllocation `yaml:"costAllocation"`
 	Helm           Helm           `yaml:"helm"`
+	// Consolidation estimates whether recommendations free whole nodes (recommend, pr).
+	Consolidation Consolidation `yaml:"consolidation"`
+}
+
+// Consolidation configures the node-consolidation estimate. It lists every node and every
+// scheduled pod (read-only); without that permission the estimate says it is unavailable.
+type Consolidation struct {
+	Enabled bool `yaml:"enabled"` // default true
+	// UtilizationThreshold: a node is a candidate when its requested CPU and memory are both
+	// under this share of allocatable. 0.5 is Cluster Autoscaler's default; 1 = Karpenter-style.
+	UtilizationThreshold float64 `yaml:"utilizationThreshold"`
 }
 
 // Helm holds settings for Helm charts that are not in the GitOps repo.
@@ -215,6 +226,7 @@ func Default() Config {
 		},
 		Kube:           Kube{AllowedContexts: []string{"kind-gitsize"}},
 		CostAllocation: CostAllocation{NamespaceFallback: true},
+		Consolidation:  Consolidation{Enabled: true, UtilizationThreshold: 0.5},
 		Git:            Git{Provider: "github", Batch: "per-file"},
 		Explain:        Explain{Enabled: false, Redact: true},
 		Check: Check{
@@ -277,6 +289,8 @@ func (c Config) Validate() error {
 	check(ps.CronJob.ReportOnly == nil || *ps.CronJob.ReportOnly, "policy.profiles.cronjob.reportOnly: CronJobs and Jobs are always report-only in v0.1")
 	validateCheck(c.Check, check)
 	validateAllocation(c.CostAllocation, check)
+	check(c.Consolidation.UtilizationThreshold > 0 && c.Consolidation.UtilizationThreshold <= 1,
+		"consolidation.utilizationThreshold must be > 0 and <= 1 (0.5 = Cluster Autoscaler's default), got %v", c.Consolidation.UtilizationThreshold)
 	check(oneOf(c.Git.Provider, "github", "gitlab"), "git.provider must be github|gitlab, got %q", c.Git.Provider)
 	check(oneOf(c.Git.Batch, "per-file", "per-workload", "per-namespace"), "git.batch must be per-file|per-workload|per-namespace, got %q", c.Git.Batch)
 	check(len(c.Kube.AllowedContexts) > 0, "kube.allowedContexts must list at least one context")

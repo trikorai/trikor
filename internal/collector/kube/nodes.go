@@ -33,20 +33,25 @@ func (i *Inventory) ListNodes(ctx context.Context) ([]Node, error) {
 	}
 	out := make([]Node, 0, len(list.Items))
 	for _, n := range list.Items {
-		spot := false
-		for k, v := range spotLabels {
-			if n.Labels[k] == v {
-				spot = true
-			}
-		}
-		out = append(out, Node{
-			Name:         n.Name,
-			InstanceType: n.Labels[corev1.LabelInstanceTypeStable],
-			Region:       n.Labels[corev1.LabelTopologyRegion],
-			Spot:         spot,
-			CPUMilli:     n.Status.Capacity.Cpu().MilliValue(),
-			MemBytes:     n.Status.Capacity.Memory().Value(),
-		})
+		out = append(out, nodeOf(n))
 	}
 	return out, nil
+}
+
+// nodeOf is the pricing view of one node.
+func nodeOf(n corev1.Node) Node {
+	spot := false
+	for k, v := range spotLabels {
+		if n.Labels[k] == v {
+			spot = true
+		}
+	}
+	return Node{
+		Name:         n.Name,
+		InstanceType: n.Labels[corev1.LabelInstanceTypeStable],
+		Region:       n.Labels[corev1.LabelTopologyRegion],
+		Spot:         spot,
+		CPUMilli:     n.Status.Capacity.Cpu().MilliValue(),
+		MemBytes:     n.Status.Capacity.Memory().Value(),
+	}
 }

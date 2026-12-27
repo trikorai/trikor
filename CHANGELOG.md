@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Will it actually free a node?** `recommend`, `pr` and `-o json-v1` estimate whether the
+  recommendations let whole nodes go: a deterministic replay of the autoscaler's scale-down check on
+  a read-only snapshot of nodes and pods, run with today's requests and with the proposed ones. Only
+  `after − before` is credited, so nodes that are already freeable are never claimed. Pods with
+  required affinity or `DoNotSchedule` spread keep their node (not modeled, so it fails closed). PR
+  bodies get a Nodes section (this PR alone vs all recommendations); `-o json-v1` fills
+  `savings.reclaimable_infrastructure` additively. New config: `consolidation.enabled` (default
+  true) and `consolidation.utilizationThreshold` (default 0.5, Cluster Autoscaler's).
 - **GitHub Action** (`uses: trikorai/trikor@v0.3.0`): runs `trikor check` on pull requests and
   keeps one PR comment up to date with the cost change and findings, plus line annotations. No cluster
   access. Forks (read-only token) get annotations and the job summary instead of a comment.

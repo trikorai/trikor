@@ -63,7 +63,7 @@ type Savings struct {
 	// Totals across replicas, summed over shown recommendations; negative = less requested.
 	CPURequestChangeMillicores int64        `json:"cpu_request_change_millicores"`
 	MemoryRequestChangeBytes   int64        `json:"memory_request_change_bytes"`
-	ReclaimableInfrastructure  Availability `json:"reclaimable_infrastructure"`
+	ReclaimableInfrastructure  Reclaimable  `json:"reclaimable_infrastructure"`
 	VerifiedBilling            Availability `json:"verified_billing"`
 }
 
@@ -72,6 +72,55 @@ type RequestedCost struct {
 	EstimatedMonthlySavingUSD float64 `json:"estimated_monthly_saving_usd"` // positive = saving
 	Kind                      string  `json:"kind"`                         // always "estimate"
 	Basis                     string  `json:"basis"`
+}
+
+// Reclaimable is Availability plus, when available, the node-consolidation estimate (additive
+// to v1: unavailable keeps the {available, reason} shape).
+type Reclaimable struct {
+	Availability
+	*NodeEstimate
+}
+
+// NodeEstimate is the nodes that could be freed, credited only as after − before per pool.
+type NodeEstimate struct {
+	Kind                string     `json:"kind"` // always "estimate"
+	NodesFreeableBefore int        `json:"nodes_freeable_before"`
+	NodesFreeableAfter  int        `json:"nodes_freeable_after"`
+	NodesFreed          int        `json:"nodes_freed"` // Σ max(0, after − before) per pool
+	MonthlyNodeCostUSD  float64    `json:"estimated_monthly_node_cost_usd"`
+	Pools               []NodePool `json:"pools"`
+	Assumptions         []string   `json:"assumptions"`
+}
+
+// NodePool is one pool's estimate.
+type NodePool struct {
+	Pool               string   `json:"pool"`
+	Nodes              int      `json:"nodes"`
+	FreeableBefore     int      `json:"freeable_before"`
+	FreeableAfter      int      `json:"freeable_after"`
+	FreedNodes         []string `json:"freed_nodes"`
+	MonthlyNodeCostUSD float64  `json:"monthly_node_cost_usd"` // 0 unless priced
+	Priced             bool     `json:"priced"`
+}
+
+// SetConsolidation fills reclaimable_infrastructure from the node-consolidation estimate.
+func (d *Recommendations) SetConsolidation(c domain.Consolidation) {
+	if !c.Available {
+		d.Savings.ReclaimableInfrastructure = Reclaimable{Availability: Availability{Reason: "node-consolidation estimate unavailable: " + c.Reason}}
+		return
+	}
+	e := &NodeEstimate{Kind: "estimate", Pools: []NodePool{}, Assumptions: list(c.Assumptions)}
+	for _, p := range c.Pools {
+		e.NodesFreeableBefore += p.FreeableBefore
+		e.NodesFreeableAfter += p.FreeableAfter
+		e.NodesFreed += len(p.FreedNodes)
+		e.MonthlyNodeCostUSD += p.MonthlyNodeUSD
+		e.Pools = append(e.Pools, NodePool{
+			Pool: p.Pool, Nodes: p.Nodes, FreeableBefore: p.FreeableBefore, FreeableAfter: p.FreeableAfter,
+			FreedNodes: list(p.FreedNodes), MonthlyNodeCostUSD: p.MonthlyNodeUSD, Priced: p.Priced,
+		})
+	}
+	d.Savings.ReclaimableInfrastructure = Reclaimable{Availability: Availability{Available: true}, NodeEstimate: e}
 }
 
 // Availability says whether a figure is known, and why not.
@@ -186,7 +235,7 @@ func NewRecommendations(recs []domain.Recommendation, window time.Duration, a As
 	}
 	doc.Savings.RequestedResourceCost.Kind = "estimate"
 	doc.Savings.RequestedResourceCost.Basis = costBasis
-	doc.Savings.ReclaimableInfrastructure = Availability{Reason: noReclaimed}
+	doc.Savings.ReclaimableInfrastructure = Reclaimable{Availability: Availability{Reason: noReclaimed}}
 	doc.Savings.VerifiedBilling = Availability{Reason: noBilling}
 	return doc
 }

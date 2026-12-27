@@ -61,6 +61,9 @@ type Group struct {
 	// Purpose is "" for rightsizing or PurposeRollback for a PR restoring values from before a
 	// trikor PR (`trikor verify --rollback`). It changes the title, branch and id.
 	Purpose string
+	// Nodes estimates the nodes this PR alone frees; NodesAll, all current recommendations
+	// together (internal/consolidate). nil = not computed: the body keeps its old row.
+	Nodes, NodesAll *domain.Consolidation
 }
 
 // PurposeRollback marks a group that restores the values a regressed trikor PR replaced.

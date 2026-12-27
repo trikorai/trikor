@@ -21,3 +21,4 @@ shop/frontend · Deployment · confidence high · saves ~$1.09/month
     note: policy profile: stateless
 
 2 recommendations · estimate: saves ~$40.93/month (requests × price; not a bill)
+nodes: estimate unavailable (no nodes in the cluster snapshot)

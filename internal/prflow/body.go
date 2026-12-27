@@ -2,8 +2,10 @@ package prflow
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
+	"github.com/trikorai/trikor/internal/domain"
 	"github.com/trikorai/trikor/internal/schema"
 )
 
@@ -72,10 +74,11 @@ func Body(g Group, id string, a schema.Assumptions) string {
 	fmt.Fprintf(&b, "| Requested-resource change | **%+.2f CPU cores, %+.2f GiB memory** (requests × expected replicas; limits not counted) |\n",
 		float64(cpuChange)/1000, float64(memChange)/(1<<30))
 	fmt.Fprintf(&b, "| Estimated requested-resource cost change | **%s/month** (estimate: see pricing assumptions) |\n", cents(-totalSavings(g)))
-	b.WriteString("| Reclaimable / verified infrastructure savings | unavailable (no billing data) |\n\n")
+	writeNodesRow(&b, g.Nodes)
 	b.WriteString("Lower requests free cluster capacity; the bill changes only when nodes are removed (by the cluster autoscaler or by you).\n\n")
 
 	writeQoS(&b, g)
+	writeNodes(&b, g)
 	b.WriteString("## Proposed changes\n\n")
 	b.WriteString("| Workload | Container | CPU request | CPU limit | Memory request | Memory limit | Confidence |\n")
 	b.WriteString("|---|---|---|---|---|---|---|\n")
@@ -221,4 +224,105 @@ func writeQoS(b *strings.Builder, g Group) {
 	b.WriteString("This PR proposes requests for containers that had none\n(`policy.missingRequests: propose`), which changes the pods' QoS class:\n\n")
 	b.WriteString("| Workload | QoS class |\n|---|---|\n" + strings.Join(rows, "\n") + "\n\n")
 	b.WriteString("What changes: the scheduler reserves these requests, so new pods may stay Pending\nif no node has room for them; under node pressure these pods are no longer the first\nto be evicted. Check the requests against your nodes' free capacity before merging.\n\n")
+}
+
+// freed totals the nodes credited to a change and their list price (priced: every freed node).
+func freed(c *domain.Consolidation) (n int, usd float64, priced bool) {
+	priced = true
+	for _, p := range c.Pools {
+		n += len(p.FreedNodes)
+		usd += p.MonthlyNodeUSD
+		priced = priced && (p.Priced || len(p.FreedNodes) == 0)
+	}
+	return n, usd, priced
+}
+
+func nodeCount(n int) string {
+	if n == 1 {
+		return "**1** node"
+	}
+	return fmt.Sprintf("**%d** nodes", n)
+}
+
+// writeNodesRow ends the summary table. Without an estimate it keeps the original row.
+func writeNodesRow(b *strings.Builder, c *domain.Consolidation) {
+	switch {
+	case c == nil:
+		b.WriteString("| Reclaimable / verified infrastructure savings | unavailable (no billing data) |\n\n")
+		return
+	case !c.Available:
+		fmt.Fprintf(b, "| Nodes freed (estimate) | unavailable: %s |\n", c.Reason)
+	default:
+		n, usd, priced := freed(c)
+		price := ""
+		if n > 0 && priced {
+			price = ", ~" + usd2(usd) + "/month list price"
+		}
+		fmt.Fprintf(b, "| Nodes freed (estimate) | %s (this PR alone)%s |\n", nodeCount(n), price)
+	}
+	b.WriteString("| Verified infrastructure savings | unavailable (no billing data) |\n\n")
+}
+
+func usd2(v float64) string { return fmt.Sprintf("$%.2f", v) }
+
+// writeNodes is the per-pool estimate: this PR alone, and all current recommendations together.
+func writeNodes(b *strings.Builder, g Group) {
+	c := g.Nodes
+	if c == nil || !c.Available {
+		return
+	}
+	b.WriteString("## Nodes (estimate)\n\n")
+	b.WriteString("| Pool | Nodes | Freeable today | After this PR | Freed | List price |\n|---|---|---|---|---|---|\n")
+	for _, p := range c.Pools {
+		names, price := "–", "–"
+		if len(p.FreedNodes) > 0 {
+			names = "`" + strings.Join(p.FreedNodes, "`, `") + "`"
+			price = "unpriced"
+			if p.Priced {
+				price = usd2(p.MonthlyNodeUSD) + "/month"
+			}
+		}
+		fmt.Fprintf(b, "| %s | %d | %d | %d | %s | %s |\n", p.Pool, p.Nodes, p.FreeableBefore, p.FreeableAfter, names, price)
+	}
+	b.WriteString("\n")
+	alone, _, _ := freed(c)
+	if all := g.NodesAll; all != nil && all.Available && !samePools(c, all) {
+		n, usd, priced := freed(all)
+		var where []string
+		for _, p := range all.Pools {
+			if len(p.FreedNodes) > 0 {
+				where = append(where, fmt.Sprintf("`%s` (%s)", p.Pool, strings.Join(p.FreedNodes, ", ")))
+			}
+		}
+		line := fmt.Sprintf("Together with all current recommendations: %s", nodeCount(n))
+		if len(where) > 0 {
+			line += " in " + strings.Join(where, ", ")
+		}
+		if n > 0 && priced {
+			line += ", ~" + usd2(usd) + "/month list price"
+		}
+		b.WriteString(line + ".\n\n")
+	}
+	if alone == 0 {
+		b.WriteString("This PR alone frees no whole node: it leaves slack on the nodes its pods run on. Combining it with other recommendations in the same pool may be needed to free one.\n\n")
+	}
+	b.WriteString("Only nodes that become freeable are counted (after − before): a node that is already freeable today is kept by something this estimate cannot see. Your autoscaler (Cluster Autoscaler, Karpenter) or you decide whether a node is removed; trikor never drains nodes.\n\n")
+	for _, a := range c.Assumptions {
+		fmt.Fprintf(b, "- %s\n", a)
+	}
+	if len(c.Assumptions) > 0 {
+		b.WriteString("\n")
+	}
+}
+
+func samePools(a, b *domain.Consolidation) bool {
+	if len(a.Pools) != len(b.Pools) {
+		return false
+	}
+	for i := range a.Pools {
+		if a.Pools[i].FreeableAfter != b.Pools[i].FreeableAfter || !slices.Equal(a.Pools[i].FreedNodes, b.Pools[i].FreedNodes) {
+			return false
+		}
+	}
+	return true
 }

@@ -57,6 +57,7 @@ func runRecommend(cmd *cobra.Command, deps Deps, fl *recommendFlags) error {
 	if !ok && fl.output != jsonV1 {
 		return fmt.Errorf("--output must be table|explain|json|json-v1|md, got %q", fl.output)
 	}
+	fl.nodes = true
 	d, err := gather(cmd, deps, &fl.scanFlags)
 	if err != nil {
 		return err
@@ -71,11 +72,33 @@ func runRecommend(cmd *cobra.Command, deps Deps, fl *recommendFlags) error {
 	}
 	policies := policiesFromConfig(d.cfg.Policy).withMinSaving(fl.minSaving).withMissingRequests(fl.missingRequests)
 	shown, skipped := selectRecs(keepSelected(recommendAll(d, policies), sel), minConf, fl.showSkipped)
+	nodes := d.consolidation(applied(shown))
 	if fl.output == jsonV1 {
 		all := append(append([]domain.Recommendation{}, shown...), skipped...)
-		return schema.Encode(cmd.OutOrStdout(), schema.NewRecommendations(all, d.window, assumptions(d, deps.PricingSource, policies.base)))
+		doc := schema.NewRecommendations(all, d.window, assumptions(d, deps.PricingSource, policies.base))
+		if nodes != nil {
+			doc.SetConsolidation(*nodes)
+		}
+		return schema.Encode(cmd.OutOrStdout(), doc)
 	}
-	return render(cmd.OutOrStdout(), shown, skipped)
+	if err := render(cmd.OutOrStdout(), shown, skipped); err != nil {
+		return err
+	}
+	if fl.output == "json" { // the legacy list stays a bare JSON array
+		return nil
+	}
+	return writeNodesLine(cmd.OutOrStdout(), nodes)
+}
+
+// applied keeps the recommendations a PR would apply (not skipped, not report-only).
+func applied(recs []domain.Recommendation) []domain.Recommendation {
+	var out []domain.Recommendation
+	for _, r := range recs {
+		if !r.Skipped && r.ReportOnly == "" {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // jsonV1 is the versioned document (internal/schema); "json" stays the legacy list.

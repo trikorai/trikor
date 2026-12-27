@@ -53,6 +53,16 @@ func (stubInventory) NamespaceLabels(context.Context) (map[string]map[string]str
 	return map[string]map[string]string{"shop": {"team": "web"}}, nil
 }
 
+// stubSched, when set, is the scheduling snapshot (node-consolidation estimate); nil = empty.
+var stubSched func() ([]kube.SchedNode, []kube.SchedPod, error)
+
+func (stubInventory) SchedulingSnapshot(context.Context) ([]kube.SchedNode, []kube.SchedPod, error) {
+	if stubSched == nil {
+		return nil, nil, nil
+	}
+	return stubSched()
+}
+
 func (stubInventory) ListNodes(context.Context) ([]kube.Node, error) {
 	return []kube.Node{{Name: "n1", InstanceType: "m5.large"}}, nil
 }

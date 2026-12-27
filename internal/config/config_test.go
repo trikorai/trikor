@@ -87,6 +87,26 @@ func TestLoad(t *testing.T) {
 		{name: "costAllocation keys colliding as metric labels", yaml: "costAllocation:\n  labels: [app.tier, app_tier]\n", wantErr: "same metric label"},
 		{name: "costAllocation too many keys", yaml: "costAllocation:\n  labels: [a, b, c, d, e, f, g, h, i, j, k]\n", wantErr: "at most 10"},
 		{
+			name: "consolidation defaults: on, Cluster Autoscaler's 50% threshold",
+			yaml: "",
+			check: func(t *testing.T, c Config) {
+				if !c.Consolidation.Enabled || c.Consolidation.UtilizationThreshold != 0.5 {
+					t.Errorf("consolidation = %+v", c.Consolidation)
+				}
+			},
+		},
+		{
+			name: "consolidation for Karpenter, or off",
+			yaml: "consolidation:\n  enabled: false\n  utilizationThreshold: 1\n",
+			check: func(t *testing.T, c Config) {
+				if c.Consolidation.Enabled || c.Consolidation.UtilizationThreshold != 1 {
+					t.Errorf("consolidation = %+v", c.Consolidation)
+				}
+			},
+		},
+		{name: "consolidation threshold 0", yaml: "consolidation:\n  utilizationThreshold: 0\n", wantErr: "consolidation.utilizationThreshold"},
+		{name: "consolidation threshold over 1", yaml: "consolidation:\n  utilizationThreshold: 50\n", wantErr: "consolidation.utilizationThreshold"},
+		{
 			name: "helm.pullRemoteCharts is off by default (no outbound network)",
 			yaml: "",
 			check: func(t *testing.T, c Config) {

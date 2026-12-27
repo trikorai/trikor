@@ -816,6 +816,9 @@ costAllocation:               # group waste and savings by team (report/scan --g
   namespaceFallback: true     # workload label first, else the namespace's; max 10 keys
 helm:
   pullRemoteCharts: false     # opt-in: `helm pull` ArgoCD remote charts (exact versions, https/oci)
+consolidation:                # node-consolidation estimate in recommend/pr (internal/consolidate)
+  enabled: true               # lists every node and scheduled pod (read-only); unavailable if denied
+  utilizationThreshold: 0.5   # candidate when requests < this share of allocatable (1 = Karpenter)
 check:                       # trikor check (§8.2); no cluster needed
   failOn: error              # error | warn | none
   maxMonthlyIncrease: 50     # USD/month, net for the whole change; unset = no budget

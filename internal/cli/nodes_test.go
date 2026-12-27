@@ -1,0 +1,95 @@
+package cli
+
+import (
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/trikorai/trikor/internal/collector/kube"
+	"github.com/trikorai/trikor/internal/domain"
+)
+
+// twoNodeCluster: checkout's 3 pods (1000m, 2Gi) on n1 (2) and n2 (1). After the recommended
+// 500m, n2 (25% used) empties onto n1.
+func twoNodeCluster() ([]kube.SchedNode, []kube.SchedPod, error) {
+	n := func(name string) kube.SchedNode {
+		return kube.SchedNode{Node: kube.Node{Name: name, InstanceType: "m5.large", CPUMilli: 2000, MemBytes: 8 << 30},
+			AllocCPUMilli: 2000, AllocMemBytes: 8 << 30, AllocPods: 110,
+			Labels: map[string]string{"eks.amazonaws.com/nodegroup": "ng-1"}}
+	}
+	p := func(name, node string) kube.SchedPod {
+		return kube.SchedPod{Namespace: "shop", Name: name, Node: node, Controller: "ReplicaSet",
+			Workload:   domain.WorkloadRef{Namespace: "shop", Kind: domain.Deployment, Name: "checkout"},
+			Containers: []kube.PodContainer{{Name: "api", CPUMilli: 1000, MemBytes: 2 << 30}}}
+	}
+	return []kube.SchedNode{n("n1"), n("n2")}, []kube.SchedPod{p("checkout-1", "n1"), p("checkout-2", "n1"), p("checkout-3", "n2")}, nil
+}
+
+func TestRecommendNodes(t *testing.T) {
+	t.Chdir(t.TempDir())
+	metricsErr = nil
+	t.Cleanup(func() { stubSched = nil })
+	base := []string{"recommend", "--context", "kind-gitsize", "--prometheus", "http://p"}
+
+	stubSched = twoNodeCluster
+	out, err := run(t, base...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "nodes: 1 could be freed (estimate; pool ng-1: n2, unpriced; the autoscaler decides)") {
+		t.Errorf("table must name the freed node:\n%s", out)
+	}
+
+	out, err = run(t, append(base, "-o", "json-v1")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Savings struct {
+			R struct {
+				Available  bool   `json:"available"`
+				Kind       string `json:"kind"`
+				NodesFreed int    `json:"nodes_freed"`
+				Pools      []struct {
+					Pool       string   `json:"pool"`
+					FreedNodes []string `json:"freed_nodes"`
+				} `json:"pools"`
+				Assumptions []string `json:"assumptions"`
+			} `json:"reclaimable_infrastructure"`
+		} `json:"savings"`
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	r := doc.Savings.R
+	if !r.Available || r.Kind != "estimate" || r.NodesFreed != 1 || len(r.Pools) != 1 || r.Pools[0].FreedNodes[0] != "n2" || len(r.Assumptions) < 3 {
+		t.Errorf("json-v1 reclaimable = %+v", r)
+	}
+
+	// Fails safe: no permission to list pods → unavailable with the reason, the command still works.
+	stubSched = func() ([]kube.SchedNode, []kube.SchedPod, error) {
+		return nil, nil, errors.New(`pods is forbidden: User "x" cannot list resource "pods" at the cluster scope`)
+	}
+	out, err = run(t, base...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "nodes: estimate unavailable (") || !strings.Contains(out, "forbidden") || !strings.Contains(out, "1000m → 500m") {
+		t.Errorf("unavailable must be one line, recommendations unchanged:\n%s", out)
+	}
+
+	// consolidation.enabled: false → no snapshot read, no line.
+	stubSched = func() ([]kube.SchedNode, []kube.SchedPod, error) {
+		t.Error("snapshot read while disabled")
+		return twoNodeCluster()
+	}
+	writeFile(t, ".trikor.yaml", "consolidation:\n  enabled: false\n")
+	out, err = run(t, base...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "nodes:") {
+		t.Errorf("disabled: no nodes line:\n%s", out)
+	}
+}

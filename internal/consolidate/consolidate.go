@@ -1,0 +1,382 @@
+// Package consolidate estimates whether proposed requests let whole nodes go. It replays a
+// read-only snapshot of nodes and pods twice, with today's requests and with the proposed ones,
+// and credits a change only with the nodes that become freeable (after − before). It is a
+// deterministic model of the autoscaler's scale-down check, not a prediction: the autoscaler
+// decides, and the constraints the model cannot see are listed as assumptions.
+package consolidate
+
+import (
+	"cmp"
+	"fmt"
+	"maps"
+	"slices"
+
+	"github.com/trikorai/trikor/internal/domain"
+)
+
+// DefaultThreshold is Cluster Autoscaler's --scale-down-utilization-threshold.
+const DefaultThreshold = 0.5
+
+// Node is one node of the snapshot; CPU, memory and pods are allocatable, not capacity.
+type Node struct {
+	Name, Pool, Zone string
+	CPUMilli         int64
+	MemBytes         int64
+	Pods             int64 // 0 = no pod limit known
+	Labels           map[string]string
+	Taints           []Taint
+	Unschedulable    bool    // cordoned: neither removed by the model nor used as a target
+	MonthlyUSD       float64 // list price; used only when Priced
+	Priced           bool
+}
+
+// Taint is a node taint.
+type Taint struct{ Key, Value, Effect string }
+
+// Toleration is a pod toleration.
+type Toleration struct{ Key, Operator, Value, Effect string }
+
+// Container is one app container's requests.
+type Container struct {
+	Name     string
+	CPUMilli int64
+	MemBytes int64
+}
+
+// Pod is one scheduled pod.
+type Pod struct {
+	Namespace, Name, Node string
+	// Workload is the owning Deployment/StatefulSet/DaemonSet (Cluster ignored); zero when none.
+	Workload   domain.WorkloadRef
+	Controller string // controller owner kind ("" = a bare pod)
+	Mirror     bool   // a static pod
+	Containers []Container
+	// The largest init container and the RuntimeClass overhead, as the scheduler counts them.
+	InitCPUMilli, InitMemBytes         int64
+	OverheadCPUMilli, OverheadMemBytes int64
+	NodeSelector                       map[string]string
+	Tolerations                        []Toleration
+	// HardConstraints: required node/pod affinity, anti-affinity or DoNotSchedule topology
+	// spread. Not modeled, so its node is never counted as freeable (fails closed).
+	HardConstraints bool
+	Zonal           bool // has PersistentVolumeClaims: may only move within its zone
+}
+
+// Options tune the model.
+type Options struct {
+	// UtilizationThreshold: a node is a candidate only when its requested CPU and memory are
+	// both under this share of allocatable. 0 = DefaultThreshold; 1 = consolidate any node.
+	UtilizationThreshold float64
+}
+
+// poolLabels name a node's pool, most specific first.
+var poolLabels = []string{
+	"karpenter.sh/nodepool",
+	"cloud.google.com/gke-nodepool",
+	"eks.amazonaws.com/nodegroup",
+	"kubernetes.azure.com/agentpool",
+	"node.kubernetes.io/instance-type",
+}
+
+// PoolOf names the node pool from the node's labels ("default" when none is set).
+func PoolOf(labels map[string]string) string {
+	for _, k := range poolLabels {
+		if v := labels[k]; v != "" {
+			return v
+		}
+	}
+	return "default"
+}
+
+// Simulate runs the model before and after recs and reports, per pool, what the change frees.
+func Simulate(nodes []Node, pods []Pod, recs []domain.Recommendation, o Options) domain.Consolidation {
+	if len(nodes) == 0 {
+		return domain.Consolidation{Reason: "no nodes in the cluster snapshot"}
+	}
+	th := o.UtilizationThreshold
+	if th <= 0 {
+		th = DefaultThreshold
+	}
+	nodes = slices.SortedFunc(slices.Values(nodes), func(a, b Node) int { return cmp.Compare(a.Name, b.Name) })
+	pods = slices.SortedFunc(slices.Values(pods), func(a, b Pod) int {
+		return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name))
+	})
+	before := run(nodes, pods, th)
+	after := run(nodes, apply(pods, recs), th)
+
+	out := domain.Consolidation{Available: true}
+	byName := map[string]Node{}
+	pools := map[string]int{}
+	poolPriced := map[string]bool{} // priced only when every node of the pool has a price
+	for _, n := range nodes {
+		byName[n.Name] = n
+		pools[n.Pool]++
+		if _, seen := poolPriced[n.Pool]; !seen {
+			poolPriced[n.Pool] = true
+		}
+		poolPriced[n.Pool] = poolPriced[n.Pool] && n.Priced
+	}
+	for _, name := range slices.Sorted(maps.Keys(pools)) {
+		b, a := before.freeable[name], after.freeable[name]
+		pc := domain.PoolConsolidation{Pool: name, Nodes: pools[name], FreeableBefore: len(b), FreeableAfter: len(a), Priced: poolPriced[name]}
+		if gain := len(a) - len(b); gain > 0 {
+			for _, n := range a {
+				if !slices.Contains(b, n) && len(pc.FreedNodes) < gain {
+					pc.FreedNodes = append(pc.FreedNodes, n)
+				}
+			}
+			slices.Sort(pc.FreedNodes)
+		}
+		for _, n := range pc.FreedNodes {
+			pc.MonthlyNodeUSD += byName[n].MonthlyUSD
+		}
+		if !pc.Priced {
+			pc.MonthlyNodeUSD = 0
+		}
+		out.Pools = append(out.Pools, pc)
+	}
+	out.Assumptions = assumptions(th, after)
+	return out
+}
+
+func assumptions(th float64, r result) []string {
+	a := []string{
+		fmt.Sprintf("a node counts as freeable when its requested CPU and memory are under %.0f%% of allocatable (consolidation.utilizationThreshold; Cluster Autoscaler's default is 50%%) and its pods fit on the other nodes of its pool; the autoscaler decides whether it is removed", th*100),
+		"pods move only within their node pool, and pods with volumes stay in their zone",
+		"PodDisruptionBudgets, preferred affinity and local storage are not checked; replica counts are today's, and requests change only after the pods restart",
+	}
+	if r.hard > 0 {
+		a = append(a, fmt.Sprintf("%d node(s) not considered: they run pods with required affinity, anti-affinity or topology spread, which the model does not simulate", r.hard))
+	}
+	if r.pinned > 0 {
+		a = append(a, fmt.Sprintf("%d node(s) not considered: they run pods without a controller or static pods, which cannot move", r.pinned))
+	}
+	return a
+}
+
+// apply returns pods with each non-skipped recommendation's proposed requests.
+func apply(pods []Pod, recs []domain.Recommendation) []Pod {
+	out := make([]Pod, len(pods))
+	for i, p := range pods {
+		out[i] = p
+		out[i].Containers = slices.Clone(p.Containers)
+		for _, r := range recs {
+			if r.Skipped || !sameWorkload(p.Workload, r.Workload) {
+				continue
+			}
+			for _, cr := range r.Containers {
+				for j := range out[i].Containers {
+					c := &out[i].Containers[j]
+					if c.Name != cr.Container {
+						continue
+					}
+					if v := cr.Proposed.CPURequestMilli; v > 0 {
+						c.CPUMilli = v
+					}
+					if v := cr.Proposed.MemRequestBytes; v > 0 {
+						c.MemBytes = v
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+func sameWorkload(a, b domain.WorkloadRef) bool {
+	return a.Name != "" && a.Namespace == b.Namespace && a.Kind == b.Kind && a.Name == b.Name
+}
+
+// request is what the scheduler counts for a pod: max(app containers, largest init) + overhead.
+func request(p Pod) (cpu, mem int64) {
+	for _, c := range p.Containers {
+		cpu += c.CPUMilli
+		mem += c.MemBytes
+	}
+	return max(cpu, p.InitCPUMilli) + p.OverheadCPUMilli, max(mem, p.InitMemBytes) + p.OverheadMemBytes
+}
+
+type state struct {
+	node     Node
+	cpu, mem int64 // requested
+	pods     []Pod
+	removed  bool
+	failed   bool // tried and could not be emptied: removals only add load, so it stays failed
+}
+
+func (s *state) util() float64 {
+	u := func(used, alloc int64) float64 {
+		if alloc <= 0 {
+			return 1
+		}
+		return float64(used) / float64(alloc)
+	}
+	return max(u(s.cpu, s.node.CPUMilli), u(s.mem, s.node.MemBytes))
+}
+
+type result struct {
+	freeable     map[string][]string // pool → node names
+	hard, pinned int
+}
+
+// run removes, pool by pool and least-used first, every node whose pods all fit elsewhere.
+func run(nodes []Node, pods []Pod, th float64) result {
+	st := map[string]*state{}
+	for _, n := range nodes {
+		st[n.Name] = &state{node: n}
+	}
+	for _, p := range pods {
+		if s := st[p.Node]; s != nil {
+			cpu, mem := request(p)
+			s.cpu, s.mem = s.cpu+cpu, s.mem+mem
+			s.pods = append(s.pods, p)
+		}
+	}
+	r := result{freeable: map[string][]string{}}
+	byPool := map[string][]*state{}
+	for _, n := range nodes {
+		byPool[n.Pool] = append(byPool[n.Pool], st[n.Name])
+	}
+	for _, pool := range slices.Sorted(maps.Keys(byPool)) {
+		members := byPool[pool]
+		for {
+			cand := nextCandidate(members, th, &r)
+			if cand == nil {
+				break
+			}
+			r.freeable[pool] = append(r.freeable[pool], cand.node.Name)
+		}
+	}
+	return r
+}
+
+// nextCandidate finds and removes the least-used node that can be emptied; nil when none.
+func nextCandidate(members []*state, th float64, r *result) *state {
+	order := slices.Clone(members)
+	slices.SortStableFunc(order, func(a, b *state) int {
+		return cmp.Or(cmp.Compare(a.util(), b.util()), cmp.Compare(a.node.Name, b.node.Name))
+	})
+	for _, c := range order {
+		if c.removed || c.failed || c.node.Unschedulable || c.util() >= th {
+			continue
+		}
+		if blocked, hard := pinned(c); blocked {
+			if hard {
+				r.hard++
+			} else {
+				r.pinned++
+			}
+			c.failed = true
+			continue
+		}
+		if moves, ok := place(c, members); ok {
+			for _, m := range moves {
+				cpu, mem := request(m.pod)
+				m.to.cpu, m.to.mem = m.to.cpu+cpu, m.to.mem+mem
+				m.pod.Node = m.to.node.Name
+				m.to.pods = append(m.to.pods, m.pod)
+			}
+			c.removed, c.pods, c.cpu, c.mem = true, nil, 0, 0
+			return c
+		}
+		c.failed = true
+	}
+	return nil
+}
+
+// pinned: the node runs a pod that cannot be moved (bare, static) or that the model cannot
+// place correctly (hard constraints).
+func pinned(s *state) (blocked, hard bool) {
+	for _, p := range s.pods {
+		if p.Controller == "DaemonSet" {
+			continue
+		}
+		if p.HardConstraints {
+			return true, true
+		}
+		if p.Mirror || p.Controller == "" {
+			blocked = true
+		}
+	}
+	return blocked, false
+}
+
+type move struct {
+	pod Pod
+	to  *state
+}
+
+// place puts the node's movable pods, largest first, on the first other node they fit.
+func place(c *state, members []*state) ([]move, bool) {
+	var movers []Pod
+	for _, p := range c.pods {
+		if p.Controller != "DaemonSet" {
+			movers = append(movers, p)
+		}
+	}
+	slices.SortStableFunc(movers, func(a, b Pod) int {
+		ac, am := request(a)
+		bc, bm := request(b)
+		return cmp.Or(cmp.Compare(bc, ac), cmp.Compare(bm, am), cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name))
+	})
+	type extra struct{ cpu, mem, pods int64 }
+	added := map[*state]*extra{}
+	var moves []move
+	for _, p := range movers {
+		cpu, mem := request(p)
+		placed := false
+		for _, t := range members { // members are in node-name order
+			if t == c || t.removed || t.node.Unschedulable {
+				continue
+			}
+			e := added[t]
+			if e == nil {
+				e = &extra{}
+			}
+			if t.cpu+e.cpu+cpu > t.node.CPUMilli || t.mem+e.mem+mem > t.node.MemBytes ||
+				(t.node.Pods > 0 && int64(len(t.pods))+e.pods+1 > t.node.Pods) || !fits(p, c.node, t.node) {
+				continue
+			}
+			e.cpu, e.mem, e.pods = e.cpu+cpu, e.mem+mem, e.pods+1
+			added[t] = e
+			moves = append(moves, move{pod: p, to: t})
+			placed = true
+			break
+		}
+		if !placed {
+			return nil, false
+		}
+	}
+	return moves, true
+}
+
+// fits checks nodeSelector, NoSchedule/NoExecute taints and the zone of pods with volumes.
+func fits(p Pod, from, to Node) bool {
+	for k, v := range p.NodeSelector {
+		if to.Labels[k] != v {
+			return false
+		}
+	}
+	for _, t := range to.Taints {
+		if t.Effect != "NoSchedule" && t.Effect != "NoExecute" {
+			continue
+		}
+		if !slices.ContainsFunc(p.Tolerations, func(tol Toleration) bool { return tolerates(tol, t) }) {
+			return false
+		}
+	}
+	return !p.Zonal || from.Zone == to.Zone
+}
+
+func tolerates(tol Toleration, t Taint) bool {
+	if tol.Effect != "" && tol.Effect != t.Effect {
+		return false
+	}
+	if tol.Key == "" { // empty key with Exists tolerates everything
+		return tol.Operator == "Exists"
+	}
+	if tol.Key != t.Key {
+		return false
+	}
+	return tol.Operator == "Exists" || tol.Value == t.Value
+}

@@ -31,6 +31,8 @@ type Inventory interface {
 	AttachPodRequests(ctx context.Context, ws []domain.Workload) error
 	// NamespaceLabels returns labels per namespace (cost-allocation fallback).
 	NamespaceLabels(ctx context.Context) (map[string]map[string]string, error)
+	// SchedulingSnapshot lists every node and scheduled pod (node-consolidation estimate).
+	SchedulingSnapshot(ctx context.Context) ([]kube.SchedNode, []kube.SchedPod, error)
 }
 
 // InventoryFactory builds an Inventory for an explicit kubeconfig + context + allowlist. Wired in main.go.
@@ -54,6 +56,9 @@ type scanFlags struct {
 	// only, when set, keeps just these workloads ("ns/Kind/name") before any usage is read:
 	// verify needs the PR's workloads, not every workload in their namespaces.
 	only map[string]bool
+	// nodes reads the scheduling snapshot for the node-consolidation estimate (recommend, pr),
+	// unless consolidation.enabled is false.
+	nodes bool
 }
 
 func newScanCommand(deps Deps) *cobra.Command {
@@ -97,6 +102,8 @@ type clusterData struct {
 	nsLabels map[string]map[string]string
 	// scannedAt is when the workloads were listed: the age guard's "now".
 	scannedAt time.Time
+	// sched is the node/pod snapshot for the consolidation estimate; nil = not read.
+	sched *schedSnapshot
 }
 
 // ratesFor returns per-workload rates when known, otherwise the cluster-wide blend.
@@ -192,6 +199,9 @@ func gatherCtx(ctx context.Context, deps Deps, fl *scanFlags, configPath string,
 	}
 	if d.rows, err = collectUsage(ctx, deps.NewMetrics(promURL), d.workloads, d.window); err != nil {
 		return nil, err
+	}
+	if fl.nodes && cfg.Consolidation.Enabled {
+		d.sched = readSnapshot(ctx, inv, deps.Rates) // errors make the estimate unavailable, not the command
 	}
 	return d, nil
 }

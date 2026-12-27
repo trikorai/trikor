@@ -170,6 +170,28 @@ type Recommendation struct {
 	Allocation map[string]string
 }
 
+// Consolidation estimates whether proposed requests let whole nodes go: a node counts as
+// freeable when all its movable pods fit on the other nodes of its pool. It never says a
+// node WILL be removed: that is the autoscaler's decision.
+type Consolidation struct {
+	Available   bool
+	Reason      string // why unavailable ("" when available)
+	Pools       []PoolConsolidation
+	Assumptions []string // constraints not modeled: affinity, topology spread, PDBs, local storage
+}
+
+// PoolConsolidation is one node pool's estimate. Only FreeableAfter − FreeableBefore is credited
+// to a change: nodes already freeable today are kept by something the model cannot see.
+type PoolConsolidation struct {
+	Pool           string // karpenter.sh/nodepool, gke-nodepool, eks nodegroup, agentpool, else instance type
+	Nodes          int
+	FreeableBefore int      // with today's requests
+	FreeableAfter  int      // with the proposed requests
+	FreedNodes     []string // names: freeable after the change but not before
+	MonthlyNodeUSD float64  // list price of the freed nodes; 0 when Priced is false
+	Priced         bool
+}
+
 // SourceFormat is the kind of file that owns a workload's resources.
 type SourceFormat string
 

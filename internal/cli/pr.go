@@ -109,6 +109,7 @@ func runPR(cmd *cobra.Command, deps Deps, fl *prFlags) error {
 		}
 	}
 
+	fl.nodes = true
 	d, err := gather(cmd, deps, &fl.scanFlags)
 	if err != nil {
 		return err
@@ -193,8 +194,12 @@ func executePR(ctx context.Context, pd PRDeps, d *clusterData, recs []domain.Rec
 	}
 
 	groups, skips := prflow.Plan(ctx, loc, d.workloads, recs)
+	all := d.consolidation(applied(recs)) // nil unless the snapshot was read (recommend/pr)
 	for i := range groups {
 		groups[i].Purpose = p.purpose
+		if all != nil {
+			groups[i].Nodes, groups[i].NodesAll = d.consolidation(applied(groups[i].Recs)), all
+		}
 	}
 	runner := prflow.Runner{Repo: repo, Base: base, Patchers: pd.Patchers, Validator: pd.Validator, Assumptions: p.assumptions}
 	if p.createPR {
