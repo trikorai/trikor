@@ -19,6 +19,7 @@ import (
 	"github.com/trikorai/trikor/internal/locator/search"
 	"github.com/trikorai/trikor/internal/patcher/kustomize"
 	"github.com/trikorai/trikor/internal/patcher/yamledit"
+	"github.com/trikorai/trikor/internal/repourl"
 )
 
 // ApplicationGVR is argoproj.io/v1alpha1 applications.
@@ -148,7 +149,7 @@ func (l *Locator) pickSource(app *unstructured.Unstructured) (map[string]any, er
 		if !ok {
 			continue
 		}
-		if url, _ := m["repoURL"].(string); SameRepo(url, l.RepoURL) {
+		if url, _ := m["repoURL"].(string); repourl.Same(url, l.RepoURL) {
 			return m, nil
 		}
 	}
@@ -188,23 +189,6 @@ func (l *Locator) helmLocation(ctx context.Context, app *unstructured.Unstructur
 		loc.YAMLPaths[c.Name] = res.Path
 	}
 	return &loc, nil
-}
-
-// SameRepo compares Git URLs ignoring scheme, user, ".git", and trailing slashes:
-// "git@github.com:org/repo.git" == "https://github.com/org/repo".
-func SameRepo(a, b string) bool { return normalize(a) == normalize(b) && normalize(a) != "" }
-
-func normalize(u string) string {
-	u = strings.TrimSpace(strings.ToLower(u))
-	for _, p := range []string{"https://", "http://", "ssh://", "git://"} {
-		u = strings.TrimPrefix(u, p)
-	}
-	if at := strings.Index(u, "@"); at >= 0 {
-		u = u[at+1:]
-	}
-	u = strings.Replace(u, ":", "/", 1)
-	u = strings.TrimSuffix(strings.TrimSuffix(u, "/"), ".git")
-	return u
 }
 
 func fileExists(p string) bool {

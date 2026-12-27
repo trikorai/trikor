@@ -16,11 +16,11 @@ import (
 	"k8s.io/client-go/dynamic"
 
 	"github.com/trikorai/trikor/internal/domain"
-	"github.com/trikorai/trikor/internal/locator/argocd"
 	"github.com/trikorai/trikor/internal/locator/helmprobe"
 	"github.com/trikorai/trikor/internal/locator/search"
 	"github.com/trikorai/trikor/internal/patcher/kustomize"
 	"github.com/trikorai/trikor/internal/patcher/yamledit"
+	"github.com/trikorai/trikor/internal/repourl"
 )
 
 // Current Flux API versions. Older versions are tried when these are not served (see versions).
@@ -188,7 +188,7 @@ func (l *Locator) gitSource(ctx context.Context, owner *unstructured.Unstructure
 	for i := range items {
 		if items[i].GetName() == name && items[i].GetNamespace() == ns {
 			url, _, _ := unstructured.NestedString(items[i].Object, "spec", "url")
-			return &items[i], argocd.SameRepo(url, l.RepoURL), nil
+			return &items[i], repourl.Same(url, l.RepoURL), nil
 		}
 	}
 	return nil, false, fmt.Errorf("GitRepository %s/%s not found", ns, name)
