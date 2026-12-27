@@ -19,6 +19,7 @@ import (
 	"github.com/trikorai/trikor/internal/locator/search"
 	"github.com/trikorai/trikor/internal/patcher/kustomize"
 	"github.com/trikorai/trikor/internal/patcher/yamledit"
+	"github.com/trikorai/trikor/internal/repofs"
 	"github.com/trikorai/trikor/internal/repourl"
 )
 
@@ -75,12 +76,16 @@ func (l *Locator) Locate(ctx context.Context, w domain.Workload) (*domain.Source
 		}
 		return nil, fmt.Errorf("argocd app %s: source has no path or ref: %w", appName, yamledit.ErrUnsupported)
 	}
+	// spec.source.path comes from the cluster: it must stay inside this repo, symlinks included.
+	if filepath.IsAbs(path) || !filepath.IsLocal(filepath.Clean(filepath.FromSlash(path))) || repofs.Check(l.RepoDir, filepath.FromSlash(path)) != nil {
+		return nil, fmt.Errorf("argocd app %s: source path %q is outside the repo: %w", appName, path, yamledit.ErrUnsupported)
+	}
 	revision, _, _ := unstructured.NestedString(src, "targetRevision")
 	dir := filepath.Join(l.RepoDir, path)
 	base := domain.SourceLocation{RepoURL: l.RepoURL, Revision: revision, Strategy: "argocd"}
 
 	switch {
-	case kustomize.IsOverlayDir(dir):
+	case kustomize.IsOverlayIn(l.RepoDir, filepath.FromSlash(path)):
 		base.FilePath, base.Format = filepath.ToSlash(path), domain.Kustomize
 		return &base, nil
 	case fileExists(filepath.Join(dir, "Chart.yaml")):

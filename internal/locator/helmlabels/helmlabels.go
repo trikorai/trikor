@@ -16,6 +16,7 @@ import (
 	"github.com/trikorai/trikor/internal/domain"
 	"github.com/trikorai/trikor/internal/locator/helmprobe"
 	"github.com/trikorai/trikor/internal/patcher/yamledit"
+	"github.com/trikorai/trikor/internal/repofs"
 )
 
 // Keys Helm (and the app.kubernetes.io convention) put on the objects of a release.
@@ -115,6 +116,9 @@ func indexRepo(root string) (*repoIndex, error) {
 				return filepath.SkipDir
 			}
 			return nil
+		}
+		if repofs.IsSymlink(d) {
+			return nil // not a file of this repository (it may point anywhere)
 		}
 		if isValuesFile(d.Name()) {
 			idx.values = append(idx.values, rel)

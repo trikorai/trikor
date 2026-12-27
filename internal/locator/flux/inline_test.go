@@ -2,6 +2,8 @@ package flux
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -206,4 +208,19 @@ func TestInlineLocationPatchesAndValidates(t *testing.T) {
 		t.Fatal(err)
 	}
 	testutil.Golden(t, "helm/helmrelease-inline.out.yaml", after)
+}
+
+// A HelmRelease file reachable only through a symlink is not in the repo.
+func TestFindHelmReleaseSkipsSymlinks(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "hr.yaml")
+	if err := os.WriteFile(outside, []byte("apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: echo\nspec: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(dir, "hr.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	if hits, err := findHelmRelease(dir, "echo", ""); err != nil || len(hits) != 0 {
+		t.Fatalf("findHelmRelease = %v, %v; want none", hits, err)
+	}
 }

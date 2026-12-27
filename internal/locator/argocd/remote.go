@@ -14,6 +14,7 @@ import (
 	"github.com/trikorai/trikor/internal/domain"
 	"github.com/trikorai/trikor/internal/locator/helmprobe"
 	"github.com/trikorai/trikor/internal/patcher/yamledit"
+	"github.com/trikorai/trikor/internal/repofs"
 )
 
 // maxManifestBytes bounds the files read while looking for an Application manifest.
@@ -254,7 +255,7 @@ func (l *Locator) findManifest(name, namespace string) (file string, doc int, no
 			return nil
 		}
 		ext := filepath.Ext(path)
-		if ext != ".yaml" && ext != ".yml" {
+		if repofs.IsSymlink(d) || (ext != ".yaml" && ext != ".yml") {
 			return nil
 		}
 		info, err := d.Info()

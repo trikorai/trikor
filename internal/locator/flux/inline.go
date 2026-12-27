@@ -17,6 +17,7 @@ import (
 	"github.com/trikorai/trikor/internal/domain"
 	"github.com/trikorai/trikor/internal/patcher/yamledit"
 	"github.com/trikorai/trikor/internal/quantity"
+	"github.com/trikorai/trikor/internal/repofs"
 )
 
 // locateInline handles a HelmRelease whose chart cannot be rendered from this repo (OCI, Helm
@@ -132,7 +133,7 @@ func findHelmRelease(dir, name, ns string) ([]releaseDoc, error) {
 			}
 			return nil
 		}
-		if ext := filepath.Ext(path); ext != ".yaml" && ext != ".yml" {
+		if ext := filepath.Ext(path); repofs.IsSymlink(d) || (ext != ".yaml" && ext != ".yml") {
 			return nil
 		}
 		src, err := os.ReadFile(path)

@@ -87,3 +87,18 @@ func TestRepoFS(t *testing.T) {
 		t.Errorf("a file that does not exist yet is fine if its directory is inside: %v", err)
 	}
 }
+
+func TestIsSymlink(t *testing.T) {
+	root, _ := layout(t)
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, e := range entries {
+		got[e.Name()] = IsSymlink(e)
+	}
+	if got["app.yaml"] || !got["inside.yaml"] || !got["out.yaml"] || !got["outdir"] {
+		t.Errorf("IsSymlink = %v", got)
+	}
+}

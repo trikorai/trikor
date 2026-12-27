@@ -382,3 +382,19 @@ func TestOlderAPIVersionFallback(t *testing.T) {
 		t.Errorf("got %+v, %v", got, err)
 	}
 }
+
+// A Kustomization path that is a symlinked directory leading out of the repo is refused.
+func TestLocateKustomizationSymlinkOut(t *testing.T) {
+	dir := repo(t, map[string]string{"README.md": "x"})
+	if err := os.Symlink(t.TempDir(), filepath.Join(dir, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	ks := kustomization("flux-system", "apps", "./linked", gitSource("flux-system"), nil)
+	ours := gitRepo("flux-system", "flux-system", repoURL, map[string]any{"branch": "main"})
+	w := domain.Workload{Ref: domain.WorkloadRef{Namespace: "shop", Kind: domain.Deployment, Name: "checkout"},
+		Labels: map[string]string{KustomizeNameLabel: "apps", KustomizeNamespaceLabel: "flux-system"}}
+	l := &Locator{Client: client(ks, ours), RepoDir: dir, RepoURL: repoURL}
+	if _, err := l.Locate(context.Background(), w); err == nil || !strings.Contains(err.Error(), "outside the repo") {
+		t.Fatalf("err = %v, want a refusal", err)
+	}
+}

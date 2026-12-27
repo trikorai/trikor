@@ -148,6 +148,17 @@ func TestLocate(t *testing.T) {
 			name: "no matching app",
 			app:  app("other", src("apps/shop", nil)),
 		},
+		{
+			// spec.source.path comes from the cluster: it must stay inside the repo before any read.
+			name:    "source path escaping the repo refused",
+			app:     app("shop", src("../../outside", nil), byStatus),
+			wantErr: "source path \"../../outside\" is outside the repo",
+		},
+		{
+			name:    "absolute source path refused",
+			app:     app("shop", src("/etc", nil), byStatus),
+			wantErr: "is outside the repo",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -188,5 +199,35 @@ func TestNoArgoCDInstalled(t *testing.T) {
 	got, err := l.Locate(context.Background(), checkout(nil))
 	if err != nil || got != nil {
 		t.Errorf("got %+v, %v", got, err)
+	}
+}
+
+// A source path that is a symlinked directory leading out of the repo is refused too.
+func TestLocateSourcePathSymlinkOut(t *testing.T) {
+	dir := repo(t, map[string]string{"apps/shop/deploy.yaml": deployYAML})
+	if err := os.Symlink(t.TempDir(), filepath.Join(dir, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	byStatus := map[string]any{"kind": "Deployment", "name": "checkout", "namespace": "shop"}
+	a := app("shop", map[string]any{"repoURL": repoURL, "path": "linked", "targetRevision": "main"}, byStatus)
+	l := &Locator{Client: client(a), RepoDir: dir, RepoURL: "git@github.com:acme/gitops.git", Helm: fakeHelm{}}
+	if _, err := l.Locate(context.Background(), checkout(nil)); err == nil || !strings.Contains(err.Error(), "outside the repo") {
+		t.Fatalf("err = %v, want a refusal", err)
+	}
+}
+
+// An Application manifest reachable only through a symlink is not "committed in this repo".
+func TestFindManifestSkipsSymlinks(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "app.yaml")
+	if err := os.WriteFile(outside, []byte("apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata:\n  name: shop\n  namespace: argocd\nspec: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dir := repo(t, map[string]string{"README.md": "x"})
+	if err := os.Symlink(outside, filepath.Join(dir, "app.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	file, _, node, err := (&Locator{RepoDir: dir}).findManifest("shop", "argocd")
+	if err != nil || node != nil || file != "" {
+		t.Fatalf("findManifest = %q, %v, %v; want nothing found", file, node, err)
 	}
 }

@@ -230,3 +230,28 @@ func TestLocateSkipsSymlinks(t *testing.T) {
 		t.Fatalf("Locate = %+v, %v; want nil (a symlink is not a candidate)", loc, err)
 	}
 }
+
+// The kustomization index skips symlinked files (they may point outside the repo).
+func TestFindKustomizationsSkipsSymlinks(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "repo")
+	for _, d := range []string{"a", "b"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "a", "kustomization.yaml"), []byte("resources: []\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(base, "kustomization.yaml")
+	if err := os.WriteFile(outside, []byte("resources: []\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "b", "kustomization.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := findKustomizations(root)
+	if err != nil || len(got) != 1 || got[0] != filepath.Join(root, "a", "kustomization.yaml") {
+		t.Fatalf("findKustomizations = %v, %v; want only a/kustomization.yaml", got, err)
+	}
+}

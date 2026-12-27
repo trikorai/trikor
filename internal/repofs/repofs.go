@@ -105,3 +105,7 @@ func Check(root, rel string) error {
 		}
 	}
 }
+
+// IsSymlink reports a directory entry that is a symlink. Walks of a repository skip them: a
+// symlink is not a file of the repository and may point anywhere.
+func IsSymlink(d fs.DirEntry) bool { return d.Type()&fs.ModeSymlink != 0 }

@@ -133,8 +133,8 @@ func TestApplyNoKustomization(t *testing.T) {
 	if _, err := (Patcher{}).Apply(root, domain.SourceLocation{FilePath: ".", Format: domain.Kustomize}, checkoutRec); err == nil {
 		t.Error("want error")
 	}
-	if IsOverlayDir(root) {
-		t.Error("IsOverlayDir on empty dir")
+	if IsOverlayIn(root, ".") {
+		t.Error("IsOverlayIn on empty dir")
 	}
 }
 

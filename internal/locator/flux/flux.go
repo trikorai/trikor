@@ -20,6 +20,7 @@ import (
 	"github.com/trikorai/trikor/internal/locator/search"
 	"github.com/trikorai/trikor/internal/patcher/kustomize"
 	"github.com/trikorai/trikor/internal/patcher/yamledit"
+	"github.com/trikorai/trikor/internal/repofs"
 	"github.com/trikorai/trikor/internal/repourl"
 )
 
@@ -229,9 +230,12 @@ func (l *Locator) locateKustomization(ctx context.Context, k *unstructured.Unstr
 	}
 	specPath, _, _ := unstructured.NestedString(k.Object, "spec", "path")
 	path := repoPath(specPath)
+	if err := repofs.Check(l.RepoDir, filepath.FromSlash(path)); err != nil {
+		return nil, fmt.Errorf("%s: path %q is outside the repo: %w", describe(k), specPath, yamledit.ErrUnsupported)
+	}
 	base := domain.SourceLocation{RepoURL: l.RepoURL, Revision: revision(gr), Strategy: "flux"}
 
-	if kustomize.IsOverlayDir(filepath.Join(l.RepoDir, path)) {
+	if kustomize.IsOverlayIn(l.RepoDir, filepath.FromSlash(path)) {
 		base.FilePath, base.Format = path, domain.Kustomize
 		return &base, nil
 	}

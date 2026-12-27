@@ -81,9 +81,10 @@ func (Patcher) Apply(repoDir string, loc domain.SourceLocation, rec domain.Recom
 	return []string{filepath.Join(loc.FilePath, name), filepath.Join(loc.FilePath, kName)}, nil
 }
 
-// IsOverlayDir reports whether dir has a kustomization file.
-func IsOverlayDir(dir string) bool {
-	_, _, err := readKustomization(dir)
+// IsOverlayIn reports whether rel (inside repoDir) has a kustomization file, read through repofs
+// (never through a symlink out of the repository).
+func IsOverlayIn(repoDir, rel string) bool {
+	_, _, err := readKustomizationIn(repoDir, rel)
 	return err == nil
 }
 
@@ -99,19 +100,6 @@ func readKustomizationIn(repoDir, rel string) (string, []byte, error) {
 		}
 	}
 	return "", nil, fmt.Errorf("no kustomization file in %s", rel)
-}
-
-func readKustomization(dir string) (string, []byte, error) {
-	for _, n := range KustomizationNames {
-		b, err := os.ReadFile(filepath.Join(dir, n))
-		if err == nil {
-			return n, b, nil
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return "", nil, fmt.Errorf("read %s: %w", n, err)
-		}
-	}
-	return "", nil, fmt.Errorf("no kustomization file in %s", dir)
 }
 
 // incomingName strips the overlay's own namePrefix/nameSuffix from a rendered name: kustomize

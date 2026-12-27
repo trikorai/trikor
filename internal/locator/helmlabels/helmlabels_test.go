@@ -299,3 +299,25 @@ func TestElemMatches(t *testing.T) {
 		}
 	}
 }
+
+// Charts and values files reachable only through symlinks are not indexed.
+func TestIndexRepoSkipsSymlinks(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "repo")
+	if err := os.MkdirAll(filepath.Join(root, "chart"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{"Chart.yaml": "apiVersion: v2\nname: x\nversion: 1.0.0\n", "values-prod.yaml": "a: 1\n"} {
+		outside := filepath.Join(base, name)
+		if err := os.WriteFile(outside, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(root, "chart", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	idx, err := indexRepo(root)
+	if err != nil || len(idx.charts) != 0 || len(idx.values) != 0 {
+		t.Fatalf("index = %+v, %v; want nothing indexed", idx, err)
+	}
+}

@@ -290,3 +290,23 @@ func TestFindInline(t *testing.T) {
 		t.Errorf("temp values dirs left behind: %v", left)
 	}
 }
+
+// A template that is a symlink (possibly to a file outside the chart) contributes no keys.
+func TestCandidatesSkipSymlinkedTemplates(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "templates"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "x.yaml")
+	if err := os.WriteFile(outside, []byte("{{ .Values.leaked.resources }}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "templates", "x.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range Candidates(dir, "api") {
+		if c == "leaked.resources" {
+			t.Fatalf("a symlinked template was read: %v", Candidates(dir, "api"))
+		}
+	}
+}

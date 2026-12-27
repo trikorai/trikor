@@ -17,6 +17,7 @@ import (
 
 	"github.com/trikorai/trikor/internal/domain"
 	"github.com/trikorai/trikor/internal/patcher/yamledit"
+	"github.com/trikorai/trikor/internal/repofs"
 )
 
 // Sentinel is the CPU request value written at a candidate key during probing.
@@ -112,7 +113,7 @@ var valuesRef = regexp.MustCompile(`\.Values\.([A-Za-z0-9_.]+?)\.resources\b`)
 func Candidates(chartDir, container string) []string {
 	out := []string{container + ".resources", "resources"}
 	_ = filepath.WalkDir(filepath.Join(chartDir, "templates"), func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil || d.IsDir() || repofs.IsSymlink(d) {
 			return nil
 		}
 		b, err := os.ReadFile(path)

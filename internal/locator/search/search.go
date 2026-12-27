@@ -13,6 +13,7 @@ import (
 	"github.com/trikorai/trikor/internal/domain"
 	"github.com/trikorai/trikor/internal/patcher/kustomize"
 	"github.com/trikorai/trikor/internal/patcher/yamledit"
+	"github.com/trikorai/trikor/internal/repofs"
 )
 
 // Locator searches RepoDir/Scope for a document with the workload's kind and name.
@@ -105,7 +106,7 @@ func Walk(root string, fn func(path string) error) error {
 			}
 			return nil
 		}
-		if d.Type()&fs.ModeSymlink != 0 || !IsManifest(d.Name()) {
+		if repofs.IsSymlink(d) || !IsManifest(d.Name()) {
 			return nil // a symlink is not a file of this repository (it may point anywhere)
 		}
 		return fn(path)
@@ -148,7 +149,7 @@ func findKustomizations(repoDir string) ([]string, error) {
 		if d.IsDir() && path != repoDir && strings.HasPrefix(d.Name(), ".") {
 			return filepath.SkipDir
 		}
-		if !d.IsDir() && slices.Contains(kustomize.KustomizationNames, d.Name()) {
+		if !d.IsDir() && !repofs.IsSymlink(d) && slices.Contains(kustomize.KustomizationNames, d.Name()) {
 			out = append(out, path)
 		}
 		return nil
