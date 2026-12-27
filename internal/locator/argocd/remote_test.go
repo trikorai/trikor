@@ -162,6 +162,8 @@ func TestLocateRemoteChartMultiSource(t *testing.T) {
 		},
 		{name: "values file inside the remote chart", live: multi("values-prod.yaml", "$values/envs/prod/shop.yaml"), wantErr: "value files inside"},
 		{name: "values file from another source's ref", live: multi("$other/x.yaml"), wantErr: "$other"},
+		{name: "values path escaping the repo ($values/..)", live: multi("$values/.."), wantErr: "outside the repo"},
+		{name: "values path escaping the repo ($values/a/../../x)", live: multi("$values/a/../../x.yaml"), wantErr: "outside the repo"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

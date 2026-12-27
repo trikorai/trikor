@@ -177,7 +177,7 @@ func (l *Locator) remoteMultiSource(ctx context.Context, live *unstructured.Unst
 		}
 	}
 	for _, f := range repoFiles {
-		if strings.HasPrefix(f, "../") || filepath.IsAbs(f) {
+		if filepath.IsAbs(f) || !filepath.IsLocal(filepath.FromSlash(f)) { // also "..", "" and "."
 			return nil, unsupported(name, "values file %s is outside the repo", f)
 		}
 	}
