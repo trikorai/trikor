@@ -49,8 +49,9 @@ type Consolidation struct {
 
 // Helm holds settings for Helm charts that are not in the GitOps repo.
 type Helm struct {
-	// PullRemoteCharts lets trikor download remote charts (ArgoCD spec.source.chart from an
-	// https:// or oci:// repository) to find and validate the values key. Off by default: trikor
+	// PullRemoteCharts lets trikor download remote charts (ArgoCD spec.source.chart, Flux
+	// OCIRepository/HelmRepository, from an https:// or oci:// repository) to find and validate
+	// the values key. Off by default: trikor
 	// then makes no outbound network calls besides Kubernetes, Prometheus and the Git host.
 	PullRemoteCharts bool `yaml:"pullRemoteCharts"`
 }

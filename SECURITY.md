@@ -36,7 +36,7 @@ These are the properties we consider security bugs if broken:
 - **No telemetry.** trikor contacts only your Kubernetes API, your Prometheus, your Git host and, if
   enabled, your LLM provider.
 - **No other outbound network by default.** With `helm.pullRemoteCharts: true` (off by default),
-  trikor also downloads the charts your ArgoCD Applications name, with `helm pull`, from `https://`
+  trikor also downloads the charts your ArgoCD Applications and Flux HelmReleases name, with `helm pull`, from `https://`
   or `oci://` repositories only, for an exact version only, and without credentials. The repository,
   chart name and version come from cluster objects or the GitOps repo, so they're validated before helm runs (no
   leading `-`, no paths, no ranges). The charts go to a temp directory removed when the command ends.

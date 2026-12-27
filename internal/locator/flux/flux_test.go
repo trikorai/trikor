@@ -66,6 +66,7 @@ func client(objs ...runtime.Object) *dynfake.FakeDynamicClient {
 	kinds := map[schema.GroupVersionResource]string{}
 	for g, kind := range map[schema.GroupVersionResource]string{
 		KustomizationGVR: "KustomizationList", HelmReleaseGVR: "HelmReleaseList", GitRepositoryGVR: "GitRepositoryList",
+		HelmRepositoryGVR: "HelmRepositoryList", OCIRepositoryGVR: "OCIRepositoryList",
 	} {
 		for _, v := range versions(g) {
 			kinds[v] = kind

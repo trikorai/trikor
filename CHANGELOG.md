@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Security:** `helm pull` (only with `helm.pullRemoteCharts`) now runs with an empty registry
+  config, repository list and Docker config inside trikor's temp cache. Before, helm read the user's
+  own registry logins, Docker credential store and saved repository passwords, so the documented
+  "without credentials" did not hold for a logged-in user.
+- **Flux remote charts:** with `helm.pullRemoteCharts: true` (still off by default), a HelmRelease
+  whose chart comes from an `OCIRepository` or `HelmRepository` is located by rendering the chart,
+  so a top-level `spec.values.resources` (common in single-app charts) is supported. The same full
+  render validation as ArgoCD confirms every PR. Tested against a live Flux 2.10 with the podinfo OCI
+  chart.
 - HPA model, validated against the real controller: when a container has no CPU request the HPA
   cannot compute CPU utilization and does not scale on CPU; trikor no longer models a CPU-driven
   replica change then, and says when proposed requests (`missingRequests: propose`) switch the

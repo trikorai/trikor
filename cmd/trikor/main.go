@@ -130,10 +130,11 @@ func newLocator(_ context.Context, repoDir, repoURL, kubeconfig, kubeContext str
 			}
 			argo.Pull = p // only set when enabled: a nil interface means "off"
 		}
-		chain = append(chain,
-			argo,
-			&flux.Locator{Client: dyn, RepoDir: repoDir, RepoURL: repoURL, Helm: helm},
-		)
+		fl := &flux.Locator{Client: dyn, RepoDir: repoDir, RepoURL: repoURL, Helm: helm}
+		if argo.Pull != nil {
+			fl.Pull = argo.Pull // same helm.pullRemoteCharts switch and cache
+		}
+		chain = append(chain, argo, fl)
 	}
 	return append(chain,
 		&helmlabels.Locator{RepoDir: repoDir, RepoURL: repoURL, Helm: helm},

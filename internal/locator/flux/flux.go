@@ -43,9 +43,11 @@ const gitRepositoryKind = "GitRepository"
 // versions lists the API versions to try for g, newest first.
 func versions(g schema.GroupVersionResource) []schema.GroupVersionResource {
 	older := map[schema.GroupVersionResource][]string{
-		KustomizationGVR: {"v1beta2"},
-		HelmReleaseGVR:   {"v2beta2", "v2beta1"},
-		GitRepositoryGVR: {"v1beta2"},
+		KustomizationGVR:  {"v1beta2"},
+		HelmReleaseGVR:    {"v2beta2", "v2beta1"},
+		GitRepositoryGVR:  {"v1beta2"},
+		HelmRepositoryGVR: {"v1beta2"},
+		OCIRepositoryGVR:  {"v1beta2"},
 	}[g]
 	out := []schema.GroupVersionResource{g}
 	for _, v := range older {
@@ -60,6 +62,10 @@ type Locator struct {
 	RepoDir string // local clone of RepoURL
 	RepoURL string // only GitRepositories pointing at this repo are handled
 	Helm    helmprobe.Renderer
+	// Pull downloads remote charts (OCIRepository, HelmRepository) so the probe can render them;
+	// nil = helm.pullRemoteCharts is off and such releases are refused unless a block is keyed by
+	// the container's name.
+	Pull helmprobe.Puller
 
 	lists map[schema.GroupVersionResource][]unstructured.Unstructured // cached per run
 }

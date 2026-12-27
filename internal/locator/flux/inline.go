@@ -87,6 +87,22 @@ func (l *Locator) locateInline(ctx context.Context, hr *unstructured.Unstructure
 		}
 	}
 	if len(loc.YAMLPaths) == 0 {
+		// No block is keyed by a container's name. With the chart itself (pulled when
+		// helm.pullRemoteCharts is on), rendering proves which key controls each container.
+		if l.Pull == nil {
+			hint := ""
+			if remoteSource(hr) {
+				hint = "; enable helm.pullRemoteCharts to let trikor download the chart and prove which key controls each container (off by default)"
+			}
+			return nil, fail("no block in %s is keyed by a container name and matches what the cluster runs%s", loc.FilePath, hint)
+		}
+		c, err := l.chartOf(ctx, hr)
+		if err != nil {
+			return nil, fail("%v", err)
+		}
+		if c != nil {
+			return l.probeRemote(ctx, hr, c, hit, loc, w, fail)
+		}
 		return nil, fail("no block in %s is keyed by a container name and matches what the cluster runs", loc.FilePath)
 	}
 	return &loc, nil

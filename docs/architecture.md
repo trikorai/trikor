@@ -815,7 +815,7 @@ costAllocation:               # group waste and savings by team (report/scan --g
   labels: [team]              #   MCP savings_summary group_by, trikor_workload_allocation)
   namespaceFallback: true     # workload label first, else the namespace's; max 10 keys
 helm:
-  pullRemoteCharts: false     # opt-in: `helm pull` ArgoCD remote charts (exact versions, https/oci)
+  pullRemoteCharts: false     # opt-in: `helm pull` ArgoCD/Flux remote charts (exact versions, https/oci)
 consolidation:                # node-consolidation estimate in recommend/pr (internal/consolidate)
   enabled: true               # lists every node and scheduled pod (read-only); unavailable if denied
   utilizationThreshold: 0.5   # candidate when requests < this share of allocatable (1 = Karpenter)
@@ -842,7 +842,7 @@ check:                       # trikor check (§8.2); no cluster needed
   **No secrets, no write verbs.** Missing VPA/KEDA permission refuses workloads (fail closed).
 - No telemetry by default; no data leaves the machine except PRs to the user's Git host and
   (opt-in) LLM calls. `helm.pullRemoteCharts` (opt-in) adds `helm pull` of the remote charts that
-  ArgoCD Applications name: exact versions from https/oci repositories, inputs validated, no
+  ArgoCD Applications and Flux HelmReleases (OCIRepository, HelmRepository) name: exact versions from https/oci repositories, inputs validated, no
   credentials, a temp cache removed on exit. `trikor serve` exposes results only on its own `/metrics` listener.
 - In a pod, trikor uses its service account only through the reserved context `in-cluster`, which
   must be listed in `kube.allowedContexts` and passed explicitly; `--kubeconfig` with it is refused.

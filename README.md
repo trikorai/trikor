@@ -100,7 +100,7 @@ pricing ─────────────┘   (deterministic)  (ArgoCD/Fl
   values the algorithm computed, using your own API key.
 - **No telemetry.** trikor only talks to your Kubernetes API, your Prometheus, your Git host (for
   PRs) and, if you enable them, your LLM provider (explainer) and the Helm chart repositories your
-  ArgoCD Applications name (`helm.pullRemoteCharts`, off by default).
+  ArgoCD Applications and Flux HelmReleases name (`helm.pullRemoteCharts`, off by default).
 
 ## Install
 
@@ -392,7 +392,7 @@ it never computes them.
 | Helm values (verified by a full before/after render) | Supported, including keys no values file sets yet (added to the highest-precedence file) |
 | ArgoCD Applications | Supported. Tested against a live ArgoCD 3.6 (located via the Application, before any sync) and the corpus |
 | ArgoCD remote charts (`spec.source.chart` from an `https://` or `oci://` repo) | Supported with `helm.pullRemoteCharts: true`: inline `helm.valuesObject` / `helm.values: \|` in the committed Application, or multi-source `$values` files from this repo. Exact chart versions only; public repositories only |
-| Flux Kustomization / HelmRelease (chart in Git, or inline `spec.values` per container) | Supported. Kustomization tested against a live Flux 2.10; HelmRelease unit- and corpus-tested |
+| Flux Kustomization / HelmRelease (chart in Git, or inline `spec.values`) | Supported. Kustomization and an OCI-chart HelmRelease tested against a live Flux 2.10. A remote chart (`OCIRepository`, `HelmRepository`) whose `spec.values` has no block keyed by the container's name (e.g. a top-level `resources`) needs `helm.pullRemoteCharts: true` |
 | ArgoCD ApplicationSets, Helmfile, umbrella charts | Later |
 
 ## Roadmap
@@ -439,7 +439,7 @@ git:
 costAllocation:
   labels: [team]          # group costs by team (or any label keys, max 10)
 helm:
-  pullRemoteCharts: false # true: download ArgoCD remote charts to find and validate the key
+  pullRemoteCharts: false # true: download ArgoCD/Flux remote charts to find and validate the key
 consolidation:
   enabled: true           # estimate whether recommendations free whole nodes
   utilizationThreshold: 0.5 # Cluster Autoscaler's default; 1 for Karpenter consolidation
@@ -472,7 +472,7 @@ nodes: 1 could be freed (estimate; pool ng-1: ip-10-0-3-17, ~$70.08/month list p
   command still runs. Node prices are list prices from the embedded tables; unknown instance types
   are `unpriced`.
 
-### ArgoCD Applications with remote charts
+### Remote charts (ArgoCD and Flux)
 
 An Application that installs a chart from a Helm or OCI repository (`spec.source.chart`) keeps its
 values either inline in the Application manifest or in this repo's files through a multi-source
@@ -492,6 +492,12 @@ helm:
 - Refused rather than guessed: an Application that isn't committed in this repo (created in the UI
   or by an ApplicationSet), one committed twice, `helm.parameters` that override the resources key,
   `values` and `valuesObject` both set, and value files that live inside the remote chart.
+- **Flux:** a HelmRelease whose chart comes from an `OCIRepository` (`spec.chartRef`) or a
+  `HelmRepository` uses the same switch. Many single-app charts read one top-level `resources:`;
+  without the chart, trikor can't tell which container that controls, so it renders the chart to
+  find out. The version is the pinned tag or version, else the one Flux reports as deployed. The PR
+  edits the HelmRelease's `spec.values`. Refused: `spec.valuesFrom` (values trikor doesn't read),
+  `${...}` substitution in `spec.values`, digest-only OCI refs, and values files inside the chart.
 
 ### Containers without requests (opt-in)
 
