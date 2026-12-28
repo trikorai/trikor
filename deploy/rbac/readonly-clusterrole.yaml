@@ -40,7 +40,7 @@ rules:
     resources: [helmreleases]
     verbs: [get, list, watch]
   - apiGroups: [source.toolkit.fluxcd.io]
-    resources: [gitrepositories]
+    resources: [gitrepositories, ocirepositories, helmrepositories]
     verbs: [get, list, watch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

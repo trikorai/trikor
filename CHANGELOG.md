@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- RBAC: the chart and `deploy/rbac` now grant `ocirepositories` and `helmrepositories`
+  (`source.toolkit.fluxcd.io`, read-only). Without them, Flux remote charts (v0.3) never resolved
+  in-cluster; a missing permission is now reported as such, not as "not found".
+
 ## v0.3.2 (2026-12-27)
 
 - **Security (review follow-ups):** `helm pull` runs with an allowlisted environment (`PATH`,

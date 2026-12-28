@@ -46,7 +46,7 @@ func (l *Locator) chartOf(ctx context.Context, hr *unstructured.Unstructured) (*
 		return nil, err
 	}
 	if repo == nil {
-		return nil, fmt.Errorf("HelmRepository %s/%s not found", ns, name)
+		return nil, l.missingSource(HelmRepositoryGVR, "HelmRepository", ns, name)
 	}
 	url, _, _ := unstructured.NestedString(repo.Object, "spec", "url")
 	c := &remoteChart{repoURL: url, name: str(spec, "chart"), version: str(spec, "version")}
@@ -81,7 +81,7 @@ func (l *Locator) ociChart(ctx context.Context, hr *unstructured.Unstructured, r
 		return nil, err
 	}
 	if repo == nil {
-		return nil, fmt.Errorf("OCIRepository %s/%s not found", ns, name)
+		return nil, l.missingSource(OCIRepositoryGVR, "OCIRepository", ns, name)
 	}
 	if digest, _, _ := unstructured.NestedString(repo.Object, "spec", "ref", "digest"); digest != "" {
 		return nil, fmt.Errorf("OCIRepository %s/%s is pinned by digest (spec.ref.digest); trikor pulls by tag and cannot prove the digest", ns, name)
@@ -112,6 +112,14 @@ func remoteSource(hr *unstructured.Unstructured) bool {
 	}
 	kind, _, _ := unstructured.NestedString(hr.Object, "spec", "chart", "spec", "sourceRef", "kind")
 	return kind == "HelmRepository"
+}
+
+// missingSource tells a source object that is absent from one trikor may not list (RBAC).
+func (l *Locator) missingSource(g schema.GroupVersionResource, kind, ns, name string) error {
+	if l.forbidden[g] {
+		return fmt.Errorf("no permission to list %s (%s): add it to trikor's ClusterRole to resolve %s %s/%s", g.Resource, g.Group, kind, ns, name)
+	}
+	return fmt.Errorf("%s %s/%s not found", kind, ns, name)
 }
 
 func str(m map[string]any, key string) string {

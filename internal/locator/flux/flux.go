@@ -68,7 +68,8 @@ type Locator struct {
 	// the container's name.
 	Pull helmprobe.Puller
 
-	lists map[schema.GroupVersionResource][]unstructured.Unstructured // cached per run
+	lists     map[schema.GroupVersionResource][]unstructured.Unstructured // cached per run
+	forbidden map[schema.GroupVersionResource]bool                        // lists refused by RBAC
 }
 
 // Name implements locator.Locator.
@@ -114,6 +115,10 @@ func (l *Locator) list(ctx context.Context, g schema.GroupVersionResource) ([]un
 			continue
 		}
 		if apierrors.IsForbidden(err) {
+			if l.forbidden == nil {
+				l.forbidden = map[schema.GroupVersionResource]bool{}
+			}
+			l.forbidden[g] = true
 			break
 		}
 		if err != nil {
