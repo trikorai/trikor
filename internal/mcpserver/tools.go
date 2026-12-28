@@ -62,6 +62,8 @@ type PRGroupResult struct {
 	PRURL  string `json:"pr_url,omitempty"`
 	Diff   string `json:"diff,omitempty"`
 	Error  string `json:"error,omitempty"`
+	// Skipped: nothing was pushed because a person changed the branch (not an error).
+	Skipped string `json:"skipped,omitempty"`
 }
 
 // PRResult summarises a create_rightsizing_pr call.
@@ -158,7 +160,7 @@ func (s *Server) tools() []tool {
 		{"create_rightsizing_pr", prDesc,
 			obj(nil, map[string]any{
 				"namespaces": nsProp, "min_confidence": confProp, "min_saving": savProp,
-				"workloads": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": `Only these workloads, as "namespace/name" (default: all matching)`},
+				"workloads": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": `Only these workloads, as "namespace/name" (default in a dry run: all matching; required, at most --max-prs, when dry_run is false)`},
 				"dry_run":   map[string]any{"type": "boolean", "description": "Print diffs without pushing or opening PRs (default true). Real PRs need dry_run: false and an explicit workloads list"},
 			})},
 	}

@@ -98,33 +98,47 @@ func (r *Repo) Commit(ctx context.Context, msg string) error {
 	return err
 }
 
-// Push force-pushes branch (trikor owns its branches; re-runs update them).
-func (r *Repo) Push(ctx context.Context, branch string) error {
-	_, err := r.git(ctx, "push", "-q", "--force", "origin", "HEAD:refs/heads/"+branch)
-	return err
+// Push force-pushes branch, but only over the tip trikor read (expect, from RemoteTip; "" = the
+// branch must not exist yet): git's --force-with-lease refuses when the remote branch moved in the
+// meantime, so a commit pushed while trikor ran is never discarded. moved reports that refusal.
+func (r *Repo) Push(ctx context.Context, branch, expect string) (moved bool, err error) {
+	if strings.HasPrefix(branch, "-") || strings.HasPrefix(expect, "-") {
+		return false, fmt.Errorf("push %q: branch and lease cannot start with '-'", branch)
+	}
+	ref := "refs/heads/" + branch
+	_, err = r.git(ctx, "push", "-q", "--force-with-lease="+ref+":"+expect, "origin", "HEAD:"+ref)
+	if err != nil && (strings.Contains(err.Error(), "stale info") || strings.Contains(err.Error(), "(fetch first)") || strings.Contains(err.Error(), "already exists")) {
+		return true, nil
+	}
+	return false, err
 }
 
-// ForeignTip describes who else touched the remote branch ("" when it does not exist, or when its
-// tip commit is trikor's as author and committer). trikor rebuilds its branch from the base on
+// RemoteTip returns the remote branch's tip ("" when it does not exist) and, when someone other
+// than trikor authored or committed that tip, who. trikor rebuilds its branch from the base on
 // every run, so anyone else's commit there (a reviewer's fix-up, an amend, a rebase) would be
-// discarded by the push. The clone has every branch tip (--no-single-branch).
-func (r *Repo) ForeignTip(ctx context.Context, branch string) (string, error) {
+// discarded by the push. The clone has every branch tip (--no-single-branch); only a missing ref
+// is "absent", any git failure is an error.
+func (r *Repo) RemoteTip(ctx context.Context, branch string) (sha, who string, err error) {
 	if strings.HasPrefix(branch, "-") {
-		return "", fmt.Errorf("branch %q cannot start with '-'", branch)
+		return "", "", fmt.Errorf("branch %q cannot start with '-'", branch)
 	}
 	ref := "refs/remotes/origin/" + branch
-	if _, err := r.git(ctx, "rev-parse", "--verify", "--quiet", ref); err != nil {
-		return "", nil // no such branch yet
-	}
-	out, err := r.git(ctx, "log", "-1", "--format=%ae%x00%ce", ref)
+	out, err := r.git(ctx, "for-each-ref", "--format=%(objectname)", ref)
 	if err != nil {
-		return "", err
+		return "", "", err
+	}
+	if sha = strings.TrimSpace(out); sha == "" {
+		return "", "", nil // no such branch yet
+	}
+	out, err = r.git(ctx, "log", "-1", "--format=%ae%x00%ce", sha)
+	if err != nil {
+		return "", "", err
 	}
 	author, committer, _ := strings.Cut(strings.TrimSpace(out), "\x00")
 	if author == AuthorEmail && committer == AuthorEmail {
-		return "", nil
+		return sha, "", nil
 	}
-	return fmt.Sprintf("its latest commit is by %s (committed by %s)", author, committer), nil
+	return sha, fmt.Sprintf("its latest commit is by %s (committed by %s)", author, committer), nil
 }
 
 func (r *Repo) git(ctx context.Context, args ...string) (string, error) {

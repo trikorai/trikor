@@ -4,7 +4,9 @@
 
 - **Reviewer commits are kept:** trikor rebuilds its `trikor/...` branch on every run and
   force-pushes it. If someone else changed that branch (a fix-up commit, an amend, a rebase), the
-  run now refuses to push and says who, instead of silently discarding their work.
+  run skips that PR (not a failure) and says who, instead of silently discarding their work. The
+  push is a `--force-with-lease` on the tip trikor read, so a commit pushed while trikor runs is
+  kept too.
 - **CPU limit safety:** with `cpuLimits: keep-ratio` (the default), a CPU limit is raised with the
   request but never lowered: lowering it saves nothing (cost counts requests), and 5-minute usage
   cannot show that bursts fit under it. Before, a 2000m limit on a container peaking at 1800m was cut

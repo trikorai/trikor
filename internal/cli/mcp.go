@@ -214,6 +214,7 @@ func (b *mcpBackend) CreatePRs(ctx context.Context, req mcpserver.PRRequest) (mc
 	}
 	for _, r := range results {
 		g := mcpserver.PRGroupResult{Title: r.Title, File: r.Group.Loc.FilePath, Branch: r.Branch, PRURL: r.PRURL, Diff: r.Diff}
+		g.Skipped = r.Skipped
 		if r.Err != nil {
 			g.Error = r.Err.Error()
 		}

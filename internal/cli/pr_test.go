@@ -269,9 +269,11 @@ func TestPRKeepsReviewerCommits(t *testing.T) {
 	reviewed := g("rev-parse", "HEAD")
 	g("checkout", "-q", "main")
 
+	// Skipped, not failed: a scheduled run must not fail because someone touched a PR branch.
 	out, err := runWith(t, prDeps(&opened), args...)
-	if err == nil || !strings.Contains(out, "rev@example.com") || !strings.Contains(out, "not overwritten") {
-		t.Fatalf("second run must refuse to overwrite: %v\n%s", err, out)
+	if err != nil || !strings.Contains(out, "SKIPPED: branch "+branch) || !strings.Contains(out, "rev@example.com") ||
+		!strings.Contains(out, "not overwritten") || !strings.Contains(out, "0 failed, 1 skipped") {
+		t.Fatalf("second run must skip without failing: %v\n%s", err, out)
 	}
 	if tip := g("rev-parse", branch); tip != reviewed {
 		t.Fatalf("branch tip %s, want the reviewer's %s (force-pushed over)", tip, reviewed)

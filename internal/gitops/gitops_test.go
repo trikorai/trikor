@@ -74,8 +74,8 @@ func TestCloneDiffResetCommitPush(t *testing.T) {
 	if err := r.Commit(ctx, "trikor: test"); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Push(ctx, "trikor/test"); err != nil {
-		t.Fatal(err)
+	if moved, err := r.Push(ctx, "trikor/test", ""); err != nil || moved {
+		t.Fatalf("push: moved=%v err=%v", moved, err)
 	}
 	out, err := exec.Command("git", "-C", src, "log", "--format=%an %s", "trikor/test", "-1").Output()
 	if err != nil || strings.TrimSpace(string(out)) != "trikor trikor: test" {
@@ -217,16 +217,18 @@ func TestSourceOrigin(t *testing.T) {
 	}
 }
 
-// ForeignTip reports a remote branch whose tip commit someone other than trikor authored or
-// committed (a reviewer's commit on top, an amend or a rebase): pushing would discard it.
-func TestForeignTip(t *testing.T) {
+// RemoteTip returns the remote branch's tip and who else touched it (a reviewer's commit on top,
+// an amend or a rebase); a missing branch is "", and git errors are errors, not "missing".
+func TestRemoteTip(t *testing.T) {
 	ctx := context.Background()
 	origin := t.TempDir()
-	g := func(dir string, args ...string) {
+	g := func(dir string, args ...string) string {
 		t.Helper()
-		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+		out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+		if err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
+		return strings.TrimSpace(string(out))
 	}
 	g(origin, "init", "-q", "-b", "main")
 	if err := os.WriteFile(filepath.Join(origin, "a.yaml"), []byte("a: 1\n"), 0o644); err != nil {
@@ -234,10 +236,9 @@ func TestForeignTip(t *testing.T) {
 	}
 	g(origin, "add", ".")
 	g(origin, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init")
-	// trikor's branch, as trikor pushes it.
 	g(origin, "checkout", "-q", "-b", "trikor/ours")
 	g(origin, "-c", "user.name="+AuthorName, "-c", "user.email="+AuthorEmail, "commit", "-q", "--allow-empty", "-m", "trikor")
-	// a branch a reviewer pushed to, and one where a reviewer amended trikor's commit.
+	ours := g(origin, "rev-parse", "HEAD")
 	g(origin, "checkout", "-q", "-b", "trikor/reviewed")
 	g(origin, "-c", "user.name=rev", "-c", "user.email=rev@example.com", "commit", "-q", "--allow-empty", "-m", "fix-up")
 	g(origin, "checkout", "-q", "-b", "trikor/amended", "trikor/ours")
@@ -249,13 +250,79 @@ func TestForeignTip(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = r.Cleanup() }()
-	for branch, want := range map[string]string{"trikor/ours": "", "trikor/missing": "", "trikor/reviewed": "rev@example.com", "trikor/amended": "rev@example.com"} {
-		got, err := r.ForeignTip(ctx, branch)
-		if err != nil || !strings.Contains(got, want) || (want == "") != (got == "") {
-			t.Errorf("%s: ForeignTip = %q, %v; want mention of %q", branch, got, err, want)
+	for branch, want := range map[string]struct{ sha, who string }{
+		"trikor/ours": {ours, ""}, "trikor/missing": {"", ""},
+		"trikor/reviewed": {"?", "rev@example.com"}, "trikor/amended": {"?", "rev@example.com"},
+	} {
+		sha, who, err := r.RemoteTip(ctx, branch)
+		if err != nil || (want.sha != "?" && sha != want.sha) || (want.sha == "?" && sha == "") ||
+			(want.who == "") != (who == "") || !strings.Contains(who, want.who) {
+			t.Errorf("%s: RemoteTip = %q, %q, %v; want sha %q, who %q", branch, sha, who, err, want.sha, want.who)
 		}
 	}
-	if _, err := r.ForeignTip(ctx, "-x"); err == nil {
+	if _, _, err := r.RemoteTip(ctx, "-x"); err == nil {
 		t.Error("flag-like branch must be refused")
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, _, err := r.RemoteTip(canceled, "trikor/ours"); err == nil {
+		t.Error("a git failure (canceled context) must be an error, not \"no branch\"")
+	}
+}
+
+// Push is a lease on the tip trikor read: if the remote branch moved since (a reviewer pushed
+// after the clone), or appeared when trikor expected none, nothing is overwritten.
+func TestPushLease(t *testing.T) {
+	ctx := context.Background()
+	src := origin(t)
+	g := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", src}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	r, err := Clone(ctx, src, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Cleanup() }()
+	commit := func(branch string) {
+		t.Helper()
+		if err := r.Checkout(ctx, branch, "main"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(r.Dir(), "a.yaml"), []byte("cpu: 500m\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Commit(ctx, "rightsize"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 1. The branch does not exist (expect ""), and nobody created it: pushed.
+	commit("trikor/new")
+	if moved, err := r.Push(ctx, "trikor/new", ""); err != nil || moved {
+		t.Fatalf("first push: moved=%v err=%v", moved, err)
+	}
+	// 2. A reviewer pushes after trikor read the tip: the lease refuses, their commit stays.
+	tip := g("rev-parse", "trikor/new")
+	g("checkout", "-q", "trikor/new")
+	g("-c", "user.name=rev", "-c", "user.email=rev@example.com", "commit", "-q", "--allow-empty", "-m", "reviewer")
+	reviewer := g("rev-parse", "HEAD")
+	g("checkout", "-q", "main")
+	commit("trikor/new")
+	moved, err := r.Push(ctx, "trikor/new", tip)
+	if err != nil || !moved {
+		t.Fatalf("stale lease: moved=%v err=%v, want moved", moved, err)
+	}
+	if got := g("rev-parse", "trikor/new"); got != reviewer {
+		t.Fatalf("tip %s, want the reviewer's %s", got, reviewer)
+	}
+	// 3. trikor expected no branch, but one appeared meanwhile: not overwritten either.
+	g("branch", "trikor/raced", "main")
+	commit("trikor/raced")
+	if moved, err := r.Push(ctx, "trikor/raced", ""); err != nil || !moved {
+		t.Fatalf("appeared meanwhile: moved=%v err=%v, want moved", moved, err)
 	}
 }

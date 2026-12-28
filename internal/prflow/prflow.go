@@ -42,10 +42,12 @@ type Repo interface {
 	Diff(ctx context.Context) (string, error)
 	Reset(ctx context.Context) error
 	Commit(ctx context.Context, msg string) error
-	Push(ctx context.Context, branch string) error
-	// ForeignTip describes someone else's commit at the remote branch tip ("" = none or no
-	// branch): a push would discard it.
-	ForeignTip(ctx context.Context, branch string) (string, error)
+	// Push force-pushes only over expect (the tip RemoteTip read; "" = must not exist); moved
+	// reports that the remote branch changed meanwhile, and nothing was pushed.
+	Push(ctx context.Context, branch, expect string) (moved bool, err error)
+	// RemoteTip returns the remote branch's tip ("" = no branch) and who else touched it ("" =
+	// only trikor): a push would discard their commits.
+	RemoteTip(ctx context.Context, branch string) (sha, who string, err error)
 }
 
 // OpenPR opens or updates a PR (deduped by marker) and returns its URL.
@@ -128,7 +130,10 @@ type Result struct {
 	Diff   string // dry-run only
 	Body   string // the PR body (also in a dry run), ending with the baseline marker
 	PRURL  string // when a PR was opened/updated
-	Err    error
+	// Skipped says why nothing was pushed although the group is fine (a person changed the
+	// branch). Not a failure: a scheduled run must not fail whenever someone touched a PR.
+	Skipped string
+	Err     error
 }
 
 // Runner applies groups to a Repo. Open == nil means dry run.
@@ -191,20 +196,28 @@ func (r Runner) runGroup(ctx context.Context, g Group) Result {
 		res.Diff, res.Err = r.Repo.Diff(ctx)
 		return res
 	}
-	// The branch is rebuilt from the base and force-pushed: never over a person's commits.
-	if who, err := r.Repo.ForeignTip(ctx, res.Branch); err != nil || who != "" {
+	// The branch is rebuilt from the base and force-pushed: never over a person's commits,
+	// neither ones already there nor ones pushed while this run worked (the lease).
+	tip, who, err := r.Repo.RemoteTip(ctx, res.Branch)
+	if err != nil {
 		res.Err = err
-		if who != "" {
-			res.Err = fmt.Errorf("branch %s was changed by someone else (%s): not overwritten; merge or close its PR, or delete the branch, before trikor updates it", res.Branch, who)
-		}
+		return res
+	}
+	if who != "" {
+		res.Skipped = fmt.Sprintf("branch %s was changed by someone else (%s): not overwritten; merge or close its PR, or delete the branch, before trikor updates it", res.Branch, who)
 		return res
 	}
 	if err := r.Repo.Commit(ctx, res.Title); err != nil {
 		res.Err = err
 		return res
 	}
-	if err := r.Repo.Push(ctx, res.Branch); err != nil {
+	moved, err := r.Repo.Push(ctx, res.Branch, tip)
+	if err != nil {
 		res.Err = err
+		return res
+	}
+	if moved {
+		res.Skipped = fmt.Sprintf("branch %s changed on the remote while trikor ran: not overwritten; the next run will see who changed it", res.Branch)
 		return res
 	}
 	res.PRURL, res.Err = r.Open(ctx, res.Branch, r.Base, res.Title, body, Marker(id), Labels(g))

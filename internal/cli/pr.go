@@ -265,7 +265,7 @@ func splitReportOnly(recs []domain.Recommendation) (pr []domain.Recommendation, 
 
 func printPRResults(out interface{ Write([]byte) (int, error) }, results []prflow.Result, skips []prflow.Skip, created bool) error {
 	var buf bytes.Buffer
-	failed := 0
+	failed, skipped := 0, 0
 	color := useColor(out)
 	for _, r := range results {
 		fmt.Fprintf(&buf, "=== %s\n    file: %s (%s, found via %s)\n    branch: %s\n", r.Title, r.Group.Loc.FilePath, r.Group.Loc.Format, r.Group.Loc.Strategy, r.Branch)
@@ -273,6 +273,9 @@ func printPRResults(out interface{ Write([]byte) (int, error) }, results []prflo
 		case r.Err != nil:
 			failed++
 			fmt.Fprintf(&buf, "    FAILED: %v\n\n", r.Err)
+		case r.Skipped != "":
+			skipped++
+			fmt.Fprintf(&buf, "    SKIPPED: %s\n\n", r.Skipped)
 		case created:
 			fmt.Fprintf(&buf, "    PR: %s\n\n", r.PRURL)
 		default:
@@ -293,7 +296,7 @@ func printPRResults(out interface{ Write([]byte) (int, error) }, results []prflo
 	if created {
 		mode = "PRs opened/updated"
 	}
-	fmt.Fprintf(&buf, "\n%d file group(s), %d failed, %d skipped — %s\n", len(results), failed, len(skips), mode)
+	fmt.Fprintf(&buf, "\n%d file group(s), %d failed, %d skipped — %s\n", len(results), failed, len(skips)+skipped, mode)
 	if _, err := out.Write(buf.Bytes()); err != nil {
 		return fmt.Errorf("write output: %w", err)
 	}

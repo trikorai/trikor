@@ -75,7 +75,10 @@ type fakeRepo struct {
 	log       []string
 	failPush  bool
 	dirtyDiff string
-	foreign   string // ForeignTip's answer
+	foreign   string // RemoteTip's "who"
+	tip       string // RemoteTip's sha
+	moved     bool   // Push reports the lease refused
+	pushedAt  string // the lease Push was given
 }
 
 func (f *fakeRepo) Dir() string {
@@ -89,20 +92,24 @@ func (f *fakeRepo) Checkout(_ context.Context, b, base string) error {
 	return nil
 }
 func (f *fakeRepo) Diff(context.Context) (string, error) { return f.dirtyDiff, nil }
-func (f *fakeRepo) ForeignTip(context.Context, string) (string, error) {
-	return f.foreign, nil
+func (f *fakeRepo) RemoteTip(context.Context, string) (string, string, error) {
+	return f.tip, f.foreign, nil
 }
 func (f *fakeRepo) Reset(context.Context) error { f.log = append(f.log, "reset"); return nil }
 func (f *fakeRepo) Commit(_ context.Context, m string) error {
 	f.log = append(f.log, "commit "+m)
 	return nil
 }
-func (f *fakeRepo) Push(_ context.Context, b string) error {
+func (f *fakeRepo) Push(_ context.Context, b, expect string) (bool, error) {
 	if f.failPush {
-		return errors.New("push denied")
+		return false, errors.New("push denied")
+	}
+	f.pushedAt = expect
+	if f.moved {
+		return true, nil
 	}
 	f.log = append(f.log, "push "+b)
-	return nil
+	return false, nil
 }
 
 type fakePatcher struct{ applied int }
@@ -528,22 +535,37 @@ func TestBodyNodes(t *testing.T) {
 	}
 }
 
-// A branch someone else changed is never committed to or pushed; the group explains why.
+// A branch someone else changed is never committed to or pushed: the group is skipped (not a
+// failure) with the reason. The push is a lease on the tip that was read; if the branch moved
+// meanwhile, the group is skipped too.
 func TestRunKeepsForeignBranch(t *testing.T) {
-	repo := &fakeRepo{foreign: "its latest commit is by rev@example.com (committed by rev@example.com)"}
-	opened := 0
-	open := func(context.Context, string, string, string, string, string, []string) (string, error) {
-		opened++
-		return "https://example.test/pr/1", nil
-	}
-	res := Runner{Repo: repo, Base: "main", Patchers: []Patcher{&fakePatcher{}}, Validator: fakeValidator{}, Open: open}.
-		Run(context.Background(), []Group{group(rec("checkout", 24.8, domain.High))})
-	if res[0].Err == nil || !strings.Contains(res[0].Err.Error(), "not overwritten") || opened != 0 {
-		t.Fatalf("err = %v, opened = %d", res[0].Err, opened)
-	}
-	for _, l := range repo.log {
-		if strings.HasPrefix(l, "commit") || strings.HasPrefix(l, "push") {
-			t.Errorf("%q must not happen on a foreign branch (log %v)", l, repo.log)
+	open := func(opened *int) OpenPR {
+		return func(context.Context, string, string, string, string, string, []string) (string, error) {
+			*opened++
+			return "https://example.test/pr/1", nil
 		}
 	}
+	t.Run("someone else's tip: skipped before any commit", func(t *testing.T) {
+		repo := &fakeRepo{foreign: "its latest commit is by rev@example.com (committed by rev@example.com)", tip: "abc"}
+		opened := 0
+		res := Runner{Repo: repo, Base: "main", Patchers: []Patcher{&fakePatcher{}}, Validator: fakeValidator{}, Open: open(&opened)}.
+			Run(context.Background(), []Group{group(rec("checkout", 24.8, domain.High))})
+		if res[0].Err != nil || !strings.Contains(res[0].Skipped, "not overwritten") || opened != 0 {
+			t.Fatalf("err = %v, skipped = %q, opened = %d", res[0].Err, res[0].Skipped, opened)
+		}
+		for _, l := range repo.log {
+			if strings.HasPrefix(l, "commit") || strings.HasPrefix(l, "push") {
+				t.Errorf("%q must not happen on a foreign branch (log %v)", l, repo.log)
+			}
+		}
+	})
+	t.Run("moved while trikor ran: the lease refuses, skipped", func(t *testing.T) {
+		repo := &fakeRepo{tip: "abc123", moved: true}
+		opened := 0
+		res := Runner{Repo: repo, Base: "main", Patchers: []Patcher{&fakePatcher{}}, Validator: fakeValidator{}, Open: open(&opened)}.
+			Run(context.Background(), []Group{group(rec("checkout", 24.8, domain.High))})
+		if res[0].Err != nil || !strings.Contains(res[0].Skipped, "changed on the remote while trikor ran") || opened != 0 || repo.pushedAt != "abc123" {
+			t.Fatalf("err = %v, skipped = %q, opened = %d, lease = %q", res[0].Err, res[0].Skipped, opened, repo.pushedAt)
+		}
+	})
 }
