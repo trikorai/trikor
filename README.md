@@ -445,6 +445,22 @@ consolidation:
   utilizationThreshold: 0.5 # Cluster Autoscaler's default; 1 for Karpenter consolidation
 ```
 
+### Choosing the usage window
+
+trikor never sets memory below the peak it has **seen**, so the window decides which peaks count.
+A peak outside the window doesn't exist for trikor, for example a month-end batch job when the
+window is 14 days. That job could be sized for its quieter weeks and get OOM-killed at month end.
+
+- Make `window` cover the workload's full cycle: the default `14d` covers two weekly cycles; use
+  `window: 35d` (or more) when anything runs monthly. `--window` overrides it for one run.
+- Prometheus must keep at least that much data. Its retention is often only 10–15 days by default
+  (`--storage.tsdb.retention.time`, or `prometheus.prometheusSpec.retention` in kube-prometheus-stack).
+  With less data than the window, coverage drops below 80% and every workload is skipped as "not
+  enough data", which is safe, but nothing gets recommended.
+- Workloads younger than the window are skipped, each PR changes a value by at most 50%, and
+  after an OOM kill memory is never reduced. These limit the damage of a peak trikor hasn't seen;
+  they don't replace a window that covers it.
+
 ### Will it actually free a node?
 
 Lower requests free capacity, but the bill only changes when a node goes away. `recommend` and
