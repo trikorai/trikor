@@ -312,13 +312,38 @@ func (o *containerOutcome) recommendCPU(u domain.UsageStats, p Policy) {
 		o.addReason("cpu limit: not added (throttled; policy cpuLimits=match-request would add one at the request)")
 		return
 	}
+	if o.throttled && cur.CPULimitMilli > 0 && p.CPULimits != "remove" {
+		// Throttled: the request is not reduced and the limit is only raised (below); the policy's
+		// own limit rule would be overridden at once, so it is not applied or reported. (remove
+		// still removes the limit, which ends the throttling.)
+		prop.CPULimitMilli = cur.CPULimitMilli
+	} else if done := o.cpuLimitByPolicy(u, p); done {
+		return
+	}
+	if o.throttled && cur.CPULimitMilli > 0 {
+		raised := roundUp(ceilMul(max(cur.CPULimitMilli, u.CPUMaxMilli), throttleLimitFactor), p.RoundCPUMilli)
+		if raised > prop.CPULimitMilli {
+			prop.CPULimitMilli = raised
+			o.addReason("cpu limit: throttled — raised to %s (was %s)", fmtCPU(raised), fmtCPU(cur.CPULimitMilli))
+		}
+	}
+	if cur.CPULimitMilli > 0 {
+		prop.CPULimitMilli = o.limitStep("cpu limit", cur.CPULimitMilli, prop.CPULimitMilli, p, p.RoundCPUMilli, fmtCPU)
+	}
+}
+
+// cpuLimitByPolicy applies policy.cpuLimits (for remove, also when throttled). done means the
+// limit is final: removed, or not added.
+func (o *containerOutcome) cpuLimitByPolicy(u domain.UsageStats, p Policy) (done bool) {
+	cur := o.rec.Current
+	prop := &o.rec.Proposed
 	switch p.CPULimits {
 	case "remove":
 		prop.CPULimitMilli = 0
 		if cur.CPULimitMilli > 0 {
 			o.addReason("cpu limit: removed (policy cpuLimits=remove)")
 		}
-		return
+		return true
 	case "match-request":
 		// A limit at the request is safe only if the request covers the busiest 5 minutes with
 		// margin; otherwise the limit stays (or is not added): it would throttle the peak.
@@ -329,12 +354,17 @@ func (o *containerOutcome) recommendCPU(u domain.UsageStats, p Policy) {
 			if prop.CPULimitMilli != cur.CPULimitMilli {
 				o.addReason("cpu limit: set to the request (policy cpuLimits=match-request) → %s", fmtCPU(prop.CPULimitMilli))
 			}
-		case cur.CPULimitMilli == 0:
-			o.addReason("cpu limit: not added — the busiest 5 minutes (%s) × %.2f is above the request, so a limit at the request would throttle", fmtCPU(u.CPUMaxMilli), peakLimitFactor)
-			return
 		default:
+			why := fmt.Sprintf("the busiest 5 minutes (%s) × %.2f is above the request, so a limit at the request would throttle", fmtCPU(u.CPUMaxMilli), peakLimitFactor)
+			if u.CPUMaxMilli <= 0 {
+				why = "no CPU peak data in the window, so a limit at the request cannot be shown safe"
+			}
+			if cur.CPULimitMilli == 0 {
+				o.addReason("cpu limit: not added — %s", why)
+				return true
+			}
 			prop.CPULimitMilli = max(cur.CPULimitMilli, prop.CPURequestMilli)
-			o.addReason("cpu limit: kept at %s — the busiest 5 minutes (%s) × %.2f is above the request, so a limit at the request would throttle", fmtCPU(prop.CPULimitMilli), fmtCPU(u.CPUMaxMilli), peakLimitFactor)
+			o.addReason("cpu limit: kept at %s — %s", fmtCPU(prop.CPULimitMilli), why)
 		}
 	default: // keep-ratio
 		ratio := float64(cur.CPULimitMilli) / float64(cur.CPURequestMilli)
@@ -351,16 +381,7 @@ func (o *containerOutcome) recommendCPU(u domain.UsageStats, p Policy) {
 			o.addReason("cpu limit: kept at %s — a lower CPU limit saves nothing (cost counts requests) and 5-minute usage cannot show it is safe", fmtCPU(cur.CPULimitMilli))
 		}
 	}
-	if o.throttled && cur.CPULimitMilli > 0 {
-		raised := roundUp(ceilMul(max(cur.CPULimitMilli, u.CPUMaxMilli), throttleLimitFactor), p.RoundCPUMilli)
-		if raised > prop.CPULimitMilli {
-			prop.CPULimitMilli = raised
-			o.addReason("cpu limit: throttled — raised to %s (was %s)", fmtCPU(raised), fmtCPU(cur.CPULimitMilli))
-		}
-	}
-	if cur.CPULimitMilli > 0 {
-		prop.CPULimitMilli = o.limitStep("cpu limit", cur.CPULimitMilli, prop.CPULimitMilli, p, p.RoundCPUMilli, fmtCPU)
-	}
+	return false
 }
 
 func (o *containerOutcome) recommendMemory(u domain.UsageStats, p Policy, w domain.Workload) {
