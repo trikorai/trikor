@@ -109,7 +109,7 @@ From a [GitHub Release](https://github.com/trikorai/trikor/releases): download t
 `trikor` on your `PATH`:
 
 ```bash
-VERSION=0.3.2 OS=darwin ARCH=arm64   # or linux / amd64
+VERSION=0.3.3 OS=darwin ARCH=arm64   # or linux / amd64
 curl -fsSLO https://github.com/trikorai/trikor/releases/download/v${VERSION}/trikor_${VERSION}_${OS}_${ARCH}.tar.gz
 curl -fsSLO https://github.com/trikorai/trikor/releases/download/v${VERSION}/checksums.txt
 shasum -a 256 --check --ignore-missing checksums.txt
@@ -119,19 +119,19 @@ tar -xzf trikor_${VERSION}_${OS}_${ARCH}.tar.gz trikor && sudo mv trikor /usr/lo
 With Go (1.27+):
 
 ```bash
-go install github.com/trikorai/trikor/cmd/trikor@v0.3.2
+go install github.com/trikorai/trikor/cmd/trikor@v0.3.3
 ```
 
 As a container (linux/amd64 and linux/arm64; includes `git`, `helm` and `kubectl`):
 
 ```bash
-docker run --rm ghcr.io/trikorai/trikor:0.3.2 version
+docker run --rm ghcr.io/trikorai/trikor:0.3.3 version
 ```
 
 In the cluster with Helm (see [Run it in the cluster](#run-it-in-the-cluster-prometheus-metrics-and-grafana)):
 
 ```bash
-helm install trikor oci://ghcr.io/trikorai/charts/trikor --version 0.3.2 -n trikor --create-namespace
+helm install trikor oci://ghcr.io/trikorai/charts/trikor --version 0.3.3 -n trikor --create-namespace
 ```
 
 With Homebrew (macOS and Linux):
@@ -148,7 +148,7 @@ Releases from v0.1.3 are signed keylessly with [cosign](https://github.com/sigst
 signature proves the artifact was built by this repo's release workflow for that tag.
 
 ```bash
-ID='https://github.com/trikorai/trikor/.github/workflows/release.yml@refs/tags/v0.3.2'
+ID='https://github.com/trikorai/trikor/.github/workflows/release.yml@refs/tags/v0.3.3'
 ISSUER=https://token.actions.githubusercontent.com
 
 # Archives: verify checksums.txt, then check your archive against it
@@ -156,8 +156,8 @@ cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
   --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER"
 
 # Image and chart
-cosign verify ghcr.io/trikorai/trikor:0.3.2 --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER"
-cosign verify ghcr.io/trikorai/charts/trikor:0.3.2 --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER"
+cosign verify ghcr.io/trikorai/trikor:0.3.3 --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER"
+cosign verify ghcr.io/trikorai/charts/trikor:0.3.3 --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER"
 ```
 
 ## Quickstart
@@ -254,7 +254,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: {fetch-depth: 0}   # check compares with the merge base
-      - uses: trikorai/trikor@v0.3.2
+      - uses: trikorai/trikor@v0.3.3
         with:
           paths: deploy/
           # fail-on: warn        # default: error (check.failOn in .trikor.yaml)
@@ -269,7 +269,7 @@ jobs:
           git worktree add "$RUNNER_TEMP/base" "$BASE"
           helm template app "$RUNNER_TEMP/base/chart" -f "$RUNNER_TEMP/base/chart/values-prod.yaml" > base.yaml
           helm template app ./chart -f ./chart/values-prod.yaml > head.yaml
-      - uses: trikorai/trikor@v0.3.2
+      - uses: trikorai/trikor@v0.3.3
         with: {before: base.yaml, paths: head.yaml}
   ```
 - **Pull requests from forks** get a read-only token, so there is no comment. The annotations and the
@@ -322,7 +322,7 @@ through the reserved context `in-cluster`.
 
 ```bash
 # With kube-prometheus-stack in "monitoring": scrape trikor and add its Grafana dashboard
-helm install trikor oci://ghcr.io/trikorai/charts/trikor --version 0.3.2 -n trikor --create-namespace \
+helm install trikor oci://ghcr.io/trikorai/charts/trikor --version 0.3.3 -n trikor --create-namespace \
   --set prometheus.url=http://kube-prometheus-stack-prometheus.monitoring.svc:9090 \
   --set serve.serviceMonitor.enabled=true \
   --set serve.serviceMonitor.labels.release=kube-prometheus-stack \
