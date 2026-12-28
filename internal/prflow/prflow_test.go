@@ -75,6 +75,7 @@ type fakeRepo struct {
 	log       []string
 	failPush  bool
 	dirtyDiff string
+	foreign   string // ForeignTip's answer
 }
 
 func (f *fakeRepo) Dir() string {
@@ -88,7 +89,10 @@ func (f *fakeRepo) Checkout(_ context.Context, b, base string) error {
 	return nil
 }
 func (f *fakeRepo) Diff(context.Context) (string, error) { return f.dirtyDiff, nil }
-func (f *fakeRepo) Reset(context.Context) error          { f.log = append(f.log, "reset"); return nil }
+func (f *fakeRepo) ForeignTip(context.Context, string) (string, error) {
+	return f.foreign, nil
+}
+func (f *fakeRepo) Reset(context.Context) error { f.log = append(f.log, "reset"); return nil }
 func (f *fakeRepo) Commit(_ context.Context, m string) error {
 	f.log = append(f.log, "commit "+m)
 	return nil
@@ -521,5 +525,25 @@ func TestBodyNodes(t *testing.T) {
 	b := Body(g, "x", bodyAssumptions)
 	if !strings.Contains(b, "| Nodes freed (estimate) | **1** node (this PR alone) |") || !strings.Contains(b, "unpriced") || strings.Contains(b, "Together with") {
 		t.Errorf("this PR frees n2 (unpriced); no 'together' line when it is the same estimate:\n%s", b)
+	}
+}
+
+// A branch someone else changed is never committed to or pushed; the group explains why.
+func TestRunKeepsForeignBranch(t *testing.T) {
+	repo := &fakeRepo{foreign: "its latest commit is by rev@example.com (committed by rev@example.com)"}
+	opened := 0
+	open := func(context.Context, string, string, string, string, string, []string) (string, error) {
+		opened++
+		return "https://example.test/pr/1", nil
+	}
+	res := Runner{Repo: repo, Base: "main", Patchers: []Patcher{&fakePatcher{}}, Validator: fakeValidator{}, Open: open}.
+		Run(context.Background(), []Group{group(rec("checkout", 24.8, domain.High))})
+	if res[0].Err == nil || !strings.Contains(res[0].Err.Error(), "not overwritten") || opened != 0 {
+		t.Fatalf("err = %v, opened = %d", res[0].Err, opened)
+	}
+	for _, l := range repo.log {
+		if strings.HasPrefix(l, "commit") || strings.HasPrefix(l, "push") {
+			t.Errorf("%q must not happen on a foreign branch (log %v)", l, repo.log)
+		}
 	}
 }

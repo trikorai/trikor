@@ -104,6 +104,29 @@ func (r *Repo) Push(ctx context.Context, branch string) error {
 	return err
 }
 
+// ForeignTip describes who else touched the remote branch ("" when it does not exist, or when its
+// tip commit is trikor's as author and committer). trikor rebuilds its branch from the base on
+// every run, so anyone else's commit there (a reviewer's fix-up, an amend, a rebase) would be
+// discarded by the push. The clone has every branch tip (--no-single-branch).
+func (r *Repo) ForeignTip(ctx context.Context, branch string) (string, error) {
+	if strings.HasPrefix(branch, "-") {
+		return "", fmt.Errorf("branch %q cannot start with '-'", branch)
+	}
+	ref := "refs/remotes/origin/" + branch
+	if _, err := r.git(ctx, "rev-parse", "--verify", "--quiet", ref); err != nil {
+		return "", nil // no such branch yet
+	}
+	out, err := r.git(ctx, "log", "-1", "--format=%ae%x00%ce", ref)
+	if err != nil {
+		return "", err
+	}
+	author, committer, _ := strings.Cut(strings.TrimSpace(out), "\x00")
+	if author == AuthorEmail && committer == AuthorEmail {
+		return "", nil
+	}
+	return fmt.Sprintf("its latest commit is by %s (committed by %s)", author, committer), nil
+}
+
 func (r *Repo) git(ctx context.Context, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	if args[0] != "clone" {

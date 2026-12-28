@@ -43,6 +43,9 @@ type Repo interface {
 	Reset(ctx context.Context) error
 	Commit(ctx context.Context, msg string) error
 	Push(ctx context.Context, branch string) error
+	// ForeignTip describes someone else's commit at the remote branch tip ("" = none or no
+	// branch): a push would discard it.
+	ForeignTip(ctx context.Context, branch string) (string, error)
 }
 
 // OpenPR opens or updates a PR (deduped by marker) and returns its URL.
@@ -186,6 +189,14 @@ func (r Runner) runGroup(ctx context.Context, g Group) Result {
 	res.Body = body
 	if r.Open == nil {
 		res.Diff, res.Err = r.Repo.Diff(ctx)
+		return res
+	}
+	// The branch is rebuilt from the base and force-pushed: never over a person's commits.
+	if who, err := r.Repo.ForeignTip(ctx, res.Branch); err != nil || who != "" {
+		res.Err = err
+		if who != "" {
+			res.Err = fmt.Errorf("branch %s was changed by someone else (%s): not overwritten; merge or close its PR, or delete the branch, before trikor updates it", res.Branch, who)
+		}
 		return res
 	}
 	if err := r.Repo.Commit(ctx, res.Title); err != nil {

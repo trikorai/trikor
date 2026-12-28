@@ -216,3 +216,46 @@ func TestSourceOrigin(t *testing.T) {
 		t.Errorf("flag-like source: got %q", got)
 	}
 }
+
+// ForeignTip reports a remote branch whose tip commit someone other than trikor authored or
+// committed (a reviewer's commit on top, an amend or a rebase): pushing would discard it.
+func TestForeignTip(t *testing.T) {
+	ctx := context.Background()
+	origin := t.TempDir()
+	g := func(dir string, args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	g(origin, "init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(origin, "a.yaml"), []byte("a: 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	g(origin, "add", ".")
+	g(origin, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init")
+	// trikor's branch, as trikor pushes it.
+	g(origin, "checkout", "-q", "-b", "trikor/ours")
+	g(origin, "-c", "user.name="+AuthorName, "-c", "user.email="+AuthorEmail, "commit", "-q", "--allow-empty", "-m", "trikor")
+	// a branch a reviewer pushed to, and one where a reviewer amended trikor's commit.
+	g(origin, "checkout", "-q", "-b", "trikor/reviewed")
+	g(origin, "-c", "user.name=rev", "-c", "user.email=rev@example.com", "commit", "-q", "--allow-empty", "-m", "fix-up")
+	g(origin, "checkout", "-q", "-b", "trikor/amended", "trikor/ours")
+	g(origin, "-c", "user.name=rev", "-c", "user.email=rev@example.com", "commit", "-q", "--amend", "--no-edit", "--allow-empty")
+	g(origin, "checkout", "-q", "main")
+
+	r, err := Clone(ctx, origin, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Cleanup() }()
+	for branch, want := range map[string]string{"trikor/ours": "", "trikor/missing": "", "trikor/reviewed": "rev@example.com", "trikor/amended": "rev@example.com"} {
+		got, err := r.ForeignTip(ctx, branch)
+		if err != nil || !strings.Contains(got, want) || (want == "") != (got == "") {
+			t.Errorf("%s: ForeignTip = %q, %v; want mention of %q", branch, got, err, want)
+		}
+	}
+	if _, err := r.ForeignTip(ctx, "-x"); err == nil {
+		t.Error("flag-like branch must be refused")
+	}
+}

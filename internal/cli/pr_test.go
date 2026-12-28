@@ -242,3 +242,38 @@ func TestPRLocalRepoOriginReachesLocator(t *testing.T) {
 		t.Errorf("repo URLs given to the locator = %q", gotURL)
 	}
 }
+
+// A re-run never force-pushes over a reviewer's commit on trikor's branch: the group fails with
+// the reason, and the reviewer's commit stays the branch tip.
+func TestPRKeepsReviewerCommits(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv(TokenEnv, "test-token")
+	metricsErr = nil
+	origin := gitOrigin(t)
+	args := []string{"pr", "--context", "kind-gitsize", "--prometheus", "http://p", "--repo", origin, "--confidence", "low", "--create-pr"}
+	var opened []openCall
+	if out, err := runWith(t, prDeps(&opened), args...); err != nil || len(opened) != 1 {
+		t.Fatalf("first run: %v opened=%d\n%s", err, len(opened), out)
+	}
+	branch := opened[0].head
+	g := func(a ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", origin}, a...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", a, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	g("checkout", "-q", branch)
+	g("-c", "user.name=rev", "-c", "user.email=rev@example.com", "commit", "-q", "--allow-empty", "-m", "reviewer fix-up")
+	reviewed := g("rev-parse", "HEAD")
+	g("checkout", "-q", "main")
+
+	out, err := runWith(t, prDeps(&opened), args...)
+	if err == nil || !strings.Contains(out, "rev@example.com") || !strings.Contains(out, "not overwritten") {
+		t.Fatalf("second run must refuse to overwrite: %v\n%s", err, out)
+	}
+	if tip := g("rev-parse", branch); tip != reviewed {
+		t.Fatalf("branch tip %s, want the reviewer's %s (force-pushed over)", tip, reviewed)
+	}
+}
