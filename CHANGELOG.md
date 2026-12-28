@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.3.3 (2026-12-29)
+
+A correctness and safety release (no new features), from an independent audit of v0.3.2.
 
 - **Reviewer commits are kept:** trikor rebuilds its `trikor/...` branch on every run and
   force-pushes it. If someone else changed that branch (a fix-up commit, an amend, a rebase), the
@@ -23,6 +25,8 @@
 - RBAC: the chart and `deploy/rbac` now grant `ocirepositories` and `helmrepositories`
   (`source.toolkit.fluxcd.io`, read-only). Without them, Flux remote charts (v0.3) never resolved
   in-cluster; a missing permission is now reported as such, not as "not found".
+- README: how to choose the usage window (trikor only sees peaks inside it; Prometheus retention
+  must cover it).
 
 ## v0.3.2 (2026-12-27)
 
