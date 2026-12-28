@@ -116,7 +116,9 @@ func Queries(w domain.WorkloadRef, container string, window time.Duration) []Nam
 		{"mem_p50", qq("0.5", mem)},
 		{"mem_p95", qq("0.95", mem)},
 		{"mem_p99", qq("0.99", mem)},
-		{"mem_max", q("max_over_time", mem)},
+		// The peak reads every raw sample: an instant lookup per 5m step (as the percentiles use)
+		// misses a spike between two steps, and the request must cover the real peak.
+		{"mem_max", fmt.Sprintf(`max(max_over_time(container_memory_working_set_bytes{%s}[%s]))`, sel, win)},
 		{"throttle", q("avg_over_time", throttle)},
 		// Collapse pods so rollouts (new pod names) don't reduce coverage.
 		{"coverage", fmt.Sprintf(`count_over_time((sum(rate(container_cpu_usage_seconds_total{%s}[5m])))%s)`, sel, sub)},

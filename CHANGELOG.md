@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Memory peak accuracy:** the memory maximum (which sets the request: peak × headroom) reads every
+  raw sample over the window. Before, it took an instant value every 5 minutes, so a spike between
+  two steps was missed and the request could land below the real peak (an OOM kill after merge).
+  Memory recommendations can come out higher where workloads spike. Percentiles are unchanged.
 - **MCP contract change (safety):** `create_rightsizing_pr` is a dry run unless the call passes
   `dry_run: false`, and a real call must name its workloads (1 to `--max-prs`, default 3). Before,
   an agent that omitted both opened real PRs for every matching workload. Clients that relied on

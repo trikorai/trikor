@@ -142,8 +142,9 @@ func TestQueries(t *testing.T) {
 		byName[q.Name] = q.PromQL
 	}
 	want := map[string][]string{
-		"cpu_p95":   {"max(quantile_over_time(0.95, (sum by (pod) (rate(container_cpu_usage_seconds_total{", "[1209600s:300s]"},
-		"mem_max":   {"max(max_over_time((max by (pod) (container_memory_working_set_bytes{"},
+		"cpu_p95": {"max(quantile_over_time(0.95, (sum by (pod) (rate(container_cpu_usage_seconds_total{", "[1209600s:300s]"},
+		// The peak comes from every raw sample (a spike between subquery steps must count).
+		"mem_max":   {`max(max_over_time(container_memory_working_set_bytes{namespace="shop",container="app",pod=~"web\\.v2-[a-z0-9]+-[a-z0-9]+"}[1209600s]))`},
 		"mem_p50":   {"max(quantile_over_time(0.5, (max by (pod) (container_memory_working_set_bytes{"},
 		"coverage":  {"count_over_time((sum(rate("},
 		"oom_kills": {`reason="OOMKilled"`, "[1209600s]"},
@@ -153,6 +154,16 @@ func TestQueries(t *testing.T) {
 			if !strings.Contains(byName[name], s) {
 				t.Errorf("%s query missing %q:\n%s", name, s, byName[name])
 			}
+		}
+	}
+	// mem_max uses no subquery; the percentiles still sample instants (the HPA model expects
+	// instant usage, and quantiles of 5-minute maxima would be biased upward).
+	if strings.Contains(byName["mem_max"], ":300s]") {
+		t.Errorf("mem_max must read raw samples, not a 5m subquery:\n%s", byName["mem_max"])
+	}
+	for _, q := range []string{"mem_p50", "mem_p95", "mem_p99"} {
+		if !strings.Contains(byName[q], "(max by (pod) (container_memory_working_set_bytes{") || !strings.Contains(byName[q], ":300s]") {
+			t.Errorf("%s must keep the instant-sampled subquery:\n%s", q, byName[q])
 		}
 	}
 	// The dot in the name must be regex-escaped and then string-escaped for PromQL.

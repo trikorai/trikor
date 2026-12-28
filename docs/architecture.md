@@ -359,7 +359,8 @@ Uses `net/http` + `encoding/json` (no `prometheus/client_golang` dependency). De
 | CPU usage | `sum by (pod) (rate(container_cpu_usage_seconds_total{namespace=NS, container=C, pod=~POD_RE}[5m]))` |
 | CPU p95 over window | `quantile_over_time(0.95, (<cpu usage query>)[14d:5m])` |
 | Memory working set | `max by (pod) (container_memory_working_set_bytes{namespace=NS, container=C, pod=~POD_RE})` |
-| Memory p99 / max | `quantile_over_time(0.99, (...)[14d:5m])`, `max_over_time(...)` |
+| Memory p99 | `quantile_over_time(0.99, (...)[14d:5m])` (instant samples, as the HPA model expects) |
+| Memory max | `max(max_over_time(container_memory_working_set_bytes{...}[14d]))`: every raw sample, so a spike between 5m steps counts |
 | OOM kills | `increase(kube_pod_container_status_restarts_total[14d])` joined with `kube_pod_container_status_last_terminated_reason{reason="OOMKilled"}` |
 | CPU throttling | `rate(container_cpu_cfs_throttled_periods_total[5m]) / rate(container_cpu_cfs_periods_total[5m])` |
 | Data coverage | `count_over_time(...)` vs expected samples |
