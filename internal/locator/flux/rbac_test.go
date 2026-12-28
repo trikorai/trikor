@@ -68,3 +68,19 @@ func TestRemoteChartForbiddenSource(t *testing.T) {
 		t.Fatalf("err = %v, want the permission message", err)
 	}
 }
+
+// The same for a HelmRepository source (the other remote-chart lookup).
+func TestRemoteChartForbiddenHelmRepository(t *testing.T) {
+	ks := kustomization("flux-system", "echo", "./"+echoDir, gitSource("flux-system"), nil)
+	ours := gitRepo("flux-system", "flux-system", repoURL, map[string]any{"branch": "main"})
+	spec := chartSpec("echo", "HelmRepository", map[string]any{"version": "2.0.0", "sourceRef": map[string]any{"kind": "HelmRepository", "name": "charts", "namespace": "flux-system"}})
+	c := client([]runtime.Object{ks, ours, echoRelease(spec, nil)}...)
+	c.PrependReactor("list", "helmrepositories", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: "source.toolkit.fluxcd.io", Resource: "helmrepositories"}, "", nil)
+	})
+	l := &Locator{Client: c, RepoDir: repo(t, map[string]string{topLevelFile: topLevelRelease(helmRepoSpec)}), RepoURL: repoURL, Helm: topLevelHelm{}, Pull: &fakePuller{}}
+	_, err := l.Locate(context.Background(), echo(echoCur))
+	if err == nil || !strings.Contains(err.Error(), "no permission to list helmrepositories") {
+		t.Fatalf("err = %v, want the permission message", err)
+	}
+}
