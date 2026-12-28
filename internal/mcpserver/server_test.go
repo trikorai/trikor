@@ -582,3 +582,39 @@ func TestSavingsSummaryGroupBy(t *testing.T) {
 		t.Errorf("group_by without configured labels must be invalid params")
 	}
 }
+
+// An agent must ask for real PRs explicitly, name the workloads, and stay under the cap: a
+// call without dry_run is a dry run, and the backend never sees a refused request.
+func TestCreatePRSafeDefaults(t *testing.T) {
+	tests := []struct {
+		name, args string
+		maxPRs     int
+		wantErr    string // "" = the backend is called
+		wantDryRun bool
+	}{
+		{name: "dry_run omitted: a dry run", args: `{}`, wantDryRun: true},
+		{name: "dry_run omitted, with workloads: a dry run", args: `{"workloads":["shop/checkout"]}`, wantDryRun: true},
+		{name: "real PRs without workloads: refused", args: `{"dry_run":false}`, wantErr: "name the workloads"},
+		{name: "real PRs over the cap: refused", args: `{"dry_run":false,"workloads":["a/1","a/2","a/3","a/4"]}`, wantErr: "at most 3"},
+		{name: "real PRs, explicit and under the cap", args: `{"dry_run":false,"workloads":["shop/checkout"]}`},
+		{name: "a higher cap from the operator", args: `{"dry_run":false,"workloads":["a/1","a/2","a/3","a/4"]}`, maxPRs: 5},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(true)
+			f.srv.MaxPRs = tt.maxPRs
+			resp := f.call(t, toolReq(1, "create_rightsizing_pr", tt.args))[0]
+			if tt.wantErr != "" {
+				e, _ := resp["error"].(map[string]any)
+				if msg, _ := e["message"].(string); !strings.Contains(msg, tt.wantErr) || f.pr.call != 0 {
+					t.Fatalf("resp=%v calls=%d, want an invalid-arguments error with %q", resp, f.pr.call, tt.wantErr)
+				}
+				return
+			}
+			text, isErr := toolText(t, resp)
+			if isErr || f.pr.call != 1 || f.pr.got.DryRun != tt.wantDryRun {
+				t.Fatalf("isErr=%v calls=%d dryRun=%v text=%q", isErr, f.pr.call, f.pr.got.DryRun, text)
+			}
+		})
+	}
+}

@@ -378,7 +378,7 @@ Then ask: *"Find my five most over-provisioned deployments and open PRs for the 
 | `savings_summary` | Estimated savings and counts, overall and per namespace | No |
 | `check_manifests` | `trikor check` on files inside `--check-dir` (default: the current directory; nothing outside it is read, symlinks included) → `trikor.check/v1` | No |
 | `verify_pr` | `trikor verify` of a PR body against the server's cluster → `trikor.verification/v1`; suggests rollback values, never applies them | No |
-| `create_rightsizing_pr` | Opens PRs for selected recommendations | Only with `--allow-pr --repo ...` |
+| `create_rightsizing_pr` | Opens PRs for selected recommendations. A dry run unless the call passes `dry_run: false`, and then it must name 1 to `--max-prs` (default 3) workloads | Only with `--allow-pr --repo ...` |
 
 The model can't choose the cluster (only the server's `--context`) or the repo. It reads the numbers;
 it never computes them.

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **MCP contract change (safety):** `create_rightsizing_pr` is a dry run unless the call passes
+  `dry_run: false`, and a real call must name its workloads (1 to `--max-prs`, default 3). Before,
+  an agent that omitted both opened real PRs for every matching workload. Clients that relied on
+  the old default must now pass `dry_run: false` and `workloads`.
 - RBAC: the chart and `deploy/rbac` now grant `ocirepositories` and `helmrepositories`
   (`source.toolkit.fluxcd.io`, read-only). Without them, Flux remote charts (v0.3) never resolved
   in-cluster; a missing permission is now reported as such, not as "not found".

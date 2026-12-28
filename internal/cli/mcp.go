@@ -19,6 +19,7 @@ import (
 type mcpFlags struct {
 	scanFlags
 	allowPR             bool
+	maxPRs              int
 	repo, repoURL, base string
 	checkDir            string
 }
@@ -47,12 +48,16 @@ Example: claude mcp add trikor -- trikor mcp --context my-cluster --prometheus h
 	f.StringVar(&fl.repoURL, "repo-url", "", "canonical repo URL for ArgoCD matching (default: --repo when it is a URL)")
 	f.StringVar(&fl.base, "base", "", "base branch for PRs (default: the repo's default branch)")
 	f.StringVar(&fl.checkDir, "check-dir", ".", "directory check_manifests may read (nothing outside it, symlinks included)")
+	f.IntVar(&fl.maxPRs, "max-prs", mcpserver.DefaultMaxPRs, "most workloads (so pull requests) one real create_rightsizing_pr call may name")
 	return cmd
 }
 
 func runMCP(cmd *cobra.Command, info BuildInfo, deps Deps, fl *mcpFlags) error {
 	if fl.allowPR && fl.repo == "" {
 		return fmt.Errorf("--allow-pr needs --repo (the GitOps repo PRs are opened against)")
+	}
+	if fl.maxPRs < 1 {
+		return fmt.Errorf("--max-prs must be at least 1, got %d", fl.maxPRs)
 	}
 	path, err := cmd.Flags().GetString("config")
 	if err != nil {
@@ -75,7 +80,7 @@ func runMCP(cmd *cobra.Command, info BuildInfo, deps Deps, fl *mcpFlags) error {
 	b := &mcpBackend{deps: deps, fl: fl, configPath: path, configMustExist: mustExist, checkRoot: root}
 	srv := &mcpserver.Server{
 		Name: "trikor", Version: info.Version,
-		Scanner: b, Recommender: b, Checker: b, Verifier: b, AllowPR: fl.allowPR,
+		Scanner: b, Recommender: b, Checker: b, Verifier: b, AllowPR: fl.allowPR, MaxPRs: fl.maxPRs,
 		AllocationLabels: cfg.CostAllocation.Labels,
 	}
 	if fl.allowPR {

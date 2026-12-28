@@ -14,6 +14,9 @@ import (
 	"github.com/trikorai/trikor/internal/schema"
 )
 
+// DefaultMaxPRs is how many workloads (so PRs) one real create_rightsizing_pr call may name.
+const DefaultMaxPRs = 3
+
 // ErrPRDisabled is returned (as a tool error) by create_rightsizing_pr without AllowPR.
 var ErrPRDisabled = errors.New("create_rightsizing_pr is disabled: restart the server with --allow-pr to let it open pull requests")
 
@@ -121,7 +124,7 @@ var (
 )
 
 func (s *Server) tools() []tool {
-	prDesc := "Open pull requests that apply the recommended requests/limits to the owning Git files. Requires the server to be started with --allow-pr."
+	prDesc := "Open pull requests that apply the recommended requests/limits to the owning Git files. Requires the server to be started with --allow-pr. A dry run (diffs only) by default; real PRs need dry_run: false and an explicit workloads list of at most the operator's --max-prs entries."
 	if !s.AllowPR {
 		prDesc += " Currently DISABLED: calls return an error."
 	}
@@ -156,7 +159,7 @@ func (s *Server) tools() []tool {
 			obj(nil, map[string]any{
 				"namespaces": nsProp, "min_confidence": confProp, "min_saving": savProp,
 				"workloads": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": `Only these workloads, as "namespace/name" (default: all matching)`},
-				"dry_run":   map[string]any{"type": "boolean", "description": "Print diffs without pushing or opening PRs"},
+				"dry_run":   map[string]any{"type": "boolean", "description": "Print diffs without pushing or opening PRs (default true). Real PRs need dry_run: false and an explicit workloads list"},
 			})},
 	}
 }
@@ -521,10 +524,20 @@ func (s *Server) createPR(ctx context.Context, raw json.RawMessage) (any, error)
 	var a struct {
 		filterArgs
 		Workloads []string `json:"workloads"`
-		DryRun    bool     `json:"dry_run"`
+		DryRun    *bool    `json:"dry_run"` // omitted = true: real PRs are asked for explicitly
 	}
 	if err := decode(raw, &a); err != nil {
 		return nil, err
+	}
+	dryRun := a.DryRun == nil || *a.DryRun
+	if !dryRun {
+		limit := cmp.Or(s.MaxPRs, DefaultMaxPRs)
+		switch {
+		case len(a.Workloads) == 0:
+			return nil, badArgsError{`real pull requests (dry_run: false) must name the workloads, as "namespace/name"`}
+		case len(a.Workloads) > limit:
+			return nil, badArgsError{fmt.Sprintf("real pull requests are limited to at most %d workloads per call (got %d; the operator sets --max-prs)", limit, len(a.Workloads))}
+		}
 	}
 	for _, w := range a.Workloads {
 		if ns, name, ok := strings.Cut(w, "/"); !ok || ns == "" || name == "" || strings.Contains(name, "/") {
@@ -535,7 +548,7 @@ func (s *Server) createPR(ctx context.Context, raw json.RawMessage) (any, error)
 	if err != nil {
 		return nil, err
 	}
-	res, err := s.PR.CreatePRs(ctx, PRRequest{Filter: f, Workloads: a.Workloads, DryRun: a.DryRun})
+	res, err := s.PR.CreatePRs(ctx, PRRequest{Filter: f, Workloads: a.Workloads, DryRun: dryRun})
 	if err != nil {
 		return nil, fmt.Errorf("create PRs: %w", err)
 	}

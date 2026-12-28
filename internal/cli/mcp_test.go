@@ -138,6 +138,7 @@ func TestMCPStartupErrors(t *testing.T) {
 		{"no context", []string{"mcp"}, "context is required"},
 		{"prod context", []string{"mcp", "--context", "EKS-PROD"}, "not allowed"},
 		{"allow-pr without repo", []string{"mcp", "--context", "kind-gitsize", "--allow-pr"}, "--allow-pr needs --repo"},
+		{"max-prs below 1", []string{"mcp", "--context", "kind-gitsize", "--max-prs", "0"}, "--max-prs must be at least 1"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -173,7 +174,7 @@ func TestMCPCreatePR(t *testing.T) {
 	t.Run("creating needs a token", func(t *testing.T) {
 		t.Setenv(TokenEnv, "")
 		var opened []openCall
-		out, err := runMCPCmd(t, prDeps(&opened), []string{callLine(1, "create_rightsizing_pr", `{"min_confidence":"low"}`)}, base...)
+		out, err := runMCPCmd(t, prDeps(&opened), []string{callLine(1, "create_rightsizing_pr", `{"min_confidence":"low","dry_run":false,"workloads":["shop/checkout"]}`)}, base...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -186,7 +187,7 @@ func TestMCPCreatePR(t *testing.T) {
 	t.Run("opens a PR", func(t *testing.T) {
 		t.Setenv(TokenEnv, "test-token")
 		var opened []openCall
-		out, err := runMCPCmd(t, prDeps(&opened), []string{callLine(1, "create_rightsizing_pr", `{"min_confidence":"low"}`)}, base...)
+		out, err := runMCPCmd(t, prDeps(&opened), []string{callLine(1, "create_rightsizing_pr", `{"min_confidence":"low","dry_run":false,"workloads":["shop/checkout"]}`)}, base...)
 		if err != nil {
 			t.Fatal(err)
 		}
