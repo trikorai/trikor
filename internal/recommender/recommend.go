@@ -68,6 +68,7 @@ type Rates struct {
 const (
 	oomMemFactor        = 1.3  // after an OOM kill, memory goes to max observed × 1.3
 	throttleLimitFactor = 1.25 // throttled containers get limit = max(limit, CPU max) × 1.25
+	peakLimitFactor     = 1.25 // match-request: the request must cover the 5-minute CPU peak × this
 	highCoverage        = 0.95
 )
 
@@ -319,15 +320,35 @@ func (o *containerOutcome) recommendCPU(u domain.UsageStats, p Policy) {
 		}
 		return
 	case "match-request":
-		prop.CPULimitMilli = prop.CPURequestMilli
-		if prop.CPULimitMilli != cur.CPULimitMilli {
-			o.addReason("cpu limit: set to the request (policy cpuLimits=match-request) → %s", fmtCPU(prop.CPULimitMilli))
+		// A limit at the request is safe only if the request covers the busiest 5 minutes with
+		// margin; otherwise the limit stays (or is not added): it would throttle the peak.
+		peakNeed := roundUp(ceilMul(u.CPUMaxMilli, peakLimitFactor), p.RoundCPUMilli)
+		switch {
+		case u.CPUMaxMilli > 0 && prop.CPURequestMilli >= peakNeed:
+			prop.CPULimitMilli = prop.CPURequestMilli
+			if prop.CPULimitMilli != cur.CPULimitMilli {
+				o.addReason("cpu limit: set to the request (policy cpuLimits=match-request) → %s", fmtCPU(prop.CPULimitMilli))
+			}
+		case cur.CPULimitMilli == 0:
+			o.addReason("cpu limit: not added — the busiest 5 minutes (%s) × %.2f is above the request, so a limit at the request would throttle", fmtCPU(u.CPUMaxMilli), peakLimitFactor)
+			return
+		default:
+			prop.CPULimitMilli = max(cur.CPULimitMilli, prop.CPURequestMilli)
+			o.addReason("cpu limit: kept at %s — the busiest 5 minutes (%s) × %.2f is above the request, so a limit at the request would throttle", fmtCPU(prop.CPULimitMilli), fmtCPU(u.CPUMaxMilli), peakLimitFactor)
 		}
 	default: // keep-ratio
 		ratio := float64(cur.CPULimitMilli) / float64(cur.CPURequestMilli)
-		prop.CPULimitMilli = roundUp(ceilMul(prop.CPURequestMilli, ratio), p.RoundCPUMilli)
-		if prop.CPULimitMilli != cur.CPULimitMilli {
-			o.addReason("cpu limit: keeps the %.1f× limit/request ratio → %s (was %s)", ratio, fmtCPU(prop.CPULimitMilli), fmtCPU(cur.CPULimitMilli))
+		byRatio := roundUp(ceilMul(prop.CPURequestMilli, ratio), p.RoundCPUMilli)
+		if byRatio >= cur.CPULimitMilli {
+			prop.CPULimitMilli = byRatio
+			if prop.CPULimitMilli != cur.CPULimitMilli {
+				o.addReason("cpu limit: keeps the %.1f× limit/request ratio → %s (was %s)", ratio, fmtCPU(prop.CPULimitMilli), fmtCPU(cur.CPULimitMilli))
+			}
+		} else {
+			// Never lowered: cost counts requests, and 5-minute averages cannot show that
+			// sub-second bursts fit under a lower limit.
+			prop.CPULimitMilli = cur.CPULimitMilli
+			o.addReason("cpu limit: kept at %s — a lower CPU limit saves nothing (cost counts requests) and 5-minute usage cannot show it is safe", fmtCPU(cur.CPULimitMilli))
 		}
 	}
 	if o.throttled && cur.CPULimitMilli > 0 {

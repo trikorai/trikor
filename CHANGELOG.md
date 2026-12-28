@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **CPU limit safety:** with `cpuLimits: keep-ratio` (the default), a CPU limit is raised with the
+  request but never lowered: lowering it saves nothing (cost counts requests), and 5-minute usage
+  cannot show that bursts fit under it. Before, a 2000m limit on a container peaking at 1800m was cut
+  to 1000m. `match-request` sets limit = request only when the request covers the busiest 5 minutes
+  × 1.25. Requested-resource savings are unchanged.
 - **Memory peak accuracy:** the memory maximum (which sets the request: peak × headroom) reads every
   raw sample over the window. Before, it took an instant value every 5 minutes, so a spike between
   two steps was missed and the request could land below the real peak (an OOM kill after merge).

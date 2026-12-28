@@ -413,8 +413,12 @@ minCPU: 10m          minMem: 32Mi             roundCPU: 5m   roundMem: 8Mi
 4. **Limits:**
    - Memory limit = memory request (guaranteed memory; avoids noisy-neighbour OOM), unless the user
      policy keeps a ratio.
-   - CPU limit: keep the existing ratio by default; policy option `cpuLimits: remove` for teams that
-     follow the "no CPU limits" practice.
+   - CPU limit (`cpuLimits: keep-ratio`, default): raised with the request to keep the ratio, but
+     **never lowered**. A CPU limit costs nothing (cost counts requests), and the observed peak is
+     a 5-minute average that cannot show sub-second bursts fit under a lower limit.
+     `match-request` sets limit = request only when the request covers the busiest 5 minutes × 1.25;
+     otherwise the limit is kept (or not added). `remove` drops it, for teams that follow the
+     "no CPU limits" practice. A throttled container's limit is raised above its peak.
 5. **Step cap:** a single PR may reduce any value by at most `maxReductionPerPR`; larger cuts happen
    over successive PRs. This is the single most important trust feature.
 6. **HPA interaction:** lowering requests raises utilization % and makes an HPA scale out
