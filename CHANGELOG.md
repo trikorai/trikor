@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **`--timeout` and clean interrupts:** a global `--timeout` (e.g. `20m`; not for `serve`/`mcp`)
+  stops a whole run and says so. Ctrl-C or SIGTERM now cancels git, helm and Prometheus calls and
+  exits with code 130 after removing temporary clones and charts; a second Ctrl-C exits at once.
+  The chart's PR CronJob passes `prs.timeout` (default `30m`).
 - **Node estimate follows the autoscaler's eviction rules:** a node is no longer counted as freeable
   when a PodDisruptionBudget allows too few disruptions, a pod is annotated `safe-to-evict: "false"`
   or `karpenter.sh/do-not-disrupt`, or the node has scale-down disabled. Like Cluster Autoscaler's

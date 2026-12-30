@@ -37,6 +37,9 @@ spec:
                 - --config=/etc/trikor/.trikor.yaml
                 - --repo={{ required "prs.repo is required when prs.enabled=true" .Values.prs.repo }}
                 - --confidence={{ .Values.prs.confidence }}
+                {{- with .Values.prs.timeout }}
+                - --timeout={{ . }}
+                {{- end }}
                 {{- if .Values.prs.createPR }}
                 - --create-pr
                 {{- end }}

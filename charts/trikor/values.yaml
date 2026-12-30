@@ -77,6 +77,8 @@ prs:
   # false = dry run (logs the diff, pushes nothing).
   createPR: false # true opens PRs; leave false to review the logged diffs first
   confidence: medium
+  # Stops a stuck run (a hung git or Prometheus call) cleanly; "" = no limit.
+  timeout: 30m
   # Secret with GITHUB_TOKEN (or GITLAB_TOKEN for git.provider: gitlab); never commit tokens.
   existingSecret: trikor-secrets
   resources:

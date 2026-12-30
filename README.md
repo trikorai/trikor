@@ -360,7 +360,10 @@ used per container, and why workloads are skipped. The optional PrometheusRule a
 or go stale, and, if you set `prometheusRule.savingsThreshold`, when savings pass a dollar amount.
 
 To open PRs on a schedule from the cluster, enable the CronJob (`prs.enabled=true`, `prs.repo=...`,
-a Secret with `GITHUB_TOKEN`). It runs as a dry run until you set `prs.createPR=true`.
+a Secret with `GITHUB_TOKEN`). It runs as a dry run until you set `prs.createPR=true`. Each run
+stops after `prs.timeout` (default `30m`); on the CLI, `--timeout` does the same for any command
+except `serve` and `mcp`. Ctrl-C or SIGTERM stops a run cleanly (exit code 130): temporary clones
+and charts are removed, and nothing is pushed half-way.
 
 ## Use it from Claude Code or Cursor (MCP)
 

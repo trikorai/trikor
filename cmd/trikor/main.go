@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"runtime/debug"
 	"sync"
+	"syscall"
 
 	"github.com/trikorai/trikor/internal/cli"
 	"github.com/trikorai/trikor/internal/collector/kube"
@@ -57,7 +59,15 @@ func main() {
 	}
 	info := cli.WithModuleInfo(cli.BuildInfo{Version: version, Commit: commit, Date: date}, debug.ReadBuildInfo)
 	root := cli.NewRootCommand(info, deps, os.Stdout)
-	err := root.Execute()
+	// Ctrl-C or SIGTERM cancels the run: git, helm and HTTP calls stop, and clean-ups run. After
+	// the first signal the default returns, so a second Ctrl-C exits at once.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-ctx.Done()
+		stop()
+	}()
+	err := cli.Execute(ctx, root)
+	stop()
 	charts.cleanup() // before os.Exit, which skips deferred calls
 	if err != nil {
 		e, ok := errors.AsType[*cli.ExitError](err)
