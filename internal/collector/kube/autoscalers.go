@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/trikorai/trikor/internal/kubelist"
+
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -26,7 +28,8 @@ func (i *Inventory) listCRD(ctx context.Context, gvr schema.GroupVersionResource
 	if i.dyn == nil {
 		return nil, what + " not checked (no dynamic client)", nil
 	}
-	list, err := i.dyn.Resource(gvr).Namespace(ns).List(ctx, metav1.ListOptions{})
+	items, err := kubelist.All(ctx, metav1.ListOptions{}, i.dyn.Resource(gvr).Namespace(ns).List,
+		func(l *unstructured.UnstructuredList) []unstructured.Unstructured { return l.Items })
 	switch {
 	case apierrors.IsNotFound(err):
 		return nil, "", nil
@@ -35,7 +38,7 @@ func (i *Inventory) listCRD(ctx context.Context, gvr schema.GroupVersionResource
 	case err != nil:
 		return nil, "", fmt.Errorf("list %s in %q: %w", what, ns, err)
 	}
-	return list.Items, "", nil
+	return items, "", nil
 }
 
 // attachAutoscalers sets VPA and KEDA info (and detection gaps) on ws, all in namespace ns.

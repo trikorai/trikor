@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/trikorai/trikor/internal/kubelist"
+
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -20,11 +22,11 @@ func (i *Inventory) AttachPodRequests(ctx context.Context, ws []domain.Workload)
 		if _, ok := pods[ns]; ok {
 			continue
 		}
-		list, err := i.client.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{})
+		all, err := kubelist.All(ctx, metav1.ListOptions{}, i.client.CoreV1().Pods(ns).List, func(l *corev1.PodList) []corev1.Pod { return l.Items })
 		if err != nil {
 			return fmt.Errorf("list pods in %q: %w", ns, err)
 		}
-		pods[ns] = list.Items
+		pods[ns] = all
 	}
 	for wi := range ws {
 		p := pickPod(pods[ws[wi].Ref.Namespace], ws[wi])

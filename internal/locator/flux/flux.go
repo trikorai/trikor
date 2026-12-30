@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/trikorai/trikor/internal/kubelist"
+
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -112,7 +114,7 @@ func (l *Locator) list(ctx context.Context, g schema.GroupVersionResource) ([]un
 	}
 	var items []unstructured.Unstructured
 	for _, v := range versions(g) {
-		list, err := l.Client.Resource(v).Namespace(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
+		all, err := kubelist.All(ctx, metav1.ListOptions{}, l.Client.Resource(v).Namespace(metav1.NamespaceAll).List, func(l *unstructured.UnstructuredList) []unstructured.Unstructured { return l.Items })
 		if apierrors.IsNotFound(err) {
 			continue
 		}
@@ -126,7 +128,7 @@ func (l *Locator) list(ctx context.Context, g schema.GroupVersionResource) ([]un
 		if err != nil {
 			return nil, fmt.Errorf("list flux %s: %w", g.Resource, err)
 		}
-		items = list.Items
+		items = all
 		break
 	}
 	if l.lists == nil {

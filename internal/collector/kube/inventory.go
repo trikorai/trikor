@@ -8,7 +8,11 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/trikorai/trikor/internal/kubelist"
+
+	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/dynamic"
@@ -71,43 +75,43 @@ func (i *Inventory) listNamespace(ctx context.Context, ns string, opts metav1.Li
 	apps := i.client.AppsV1()
 	var out []domain.Workload
 
-	deps, err := apps.Deployments(ns).List(ctx, opts)
+	deps, err := kubelist.All(ctx, opts, apps.Deployments(ns).List, func(l *appsv1.DeploymentList) []appsv1.Deployment { return l.Items })
 	if err != nil {
 		return nil, fmt.Errorf("list deployments in %q: %w", ns, err)
 	}
-	for _, d := range deps.Items {
+	for _, d := range deps {
 		out = append(out, i.workload(d.ObjectMeta, domain.Deployment, replicas(d.Spec.Replicas), d.Spec.Template.Spec))
 	}
 
-	sts, err := apps.StatefulSets(ns).List(ctx, opts)
+	sts, err := kubelist.All(ctx, opts, apps.StatefulSets(ns).List, func(l *appsv1.StatefulSetList) []appsv1.StatefulSet { return l.Items })
 	if err != nil {
 		return nil, fmt.Errorf("list statefulsets in %q: %w", ns, err)
 	}
-	for _, s := range sts.Items {
+	for _, s := range sts {
 		out = append(out, i.workload(s.ObjectMeta, domain.StatefulSet, replicas(s.Spec.Replicas), s.Spec.Template.Spec))
 	}
 
-	dss, err := apps.DaemonSets(ns).List(ctx, opts)
+	dss, err := kubelist.All(ctx, opts, apps.DaemonSets(ns).List, func(l *appsv1.DaemonSetList) []appsv1.DaemonSet { return l.Items })
 	if err != nil {
 		return nil, fmt.Errorf("list daemonsets in %q: %w", ns, err)
 	}
-	for _, d := range dss.Items {
+	for _, d := range dss {
 		out = append(out, i.workload(d.ObjectMeta, domain.DaemonSet, d.Status.DesiredNumberScheduled, d.Spec.Template.Spec))
 	}
 
 	batch := i.client.BatchV1()
-	cjs, err := batch.CronJobs(ns).List(ctx, opts)
+	cjs, err := kubelist.All(ctx, opts, batch.CronJobs(ns).List, func(l *batchv1.CronJobList) []batchv1.CronJob { return l.Items })
 	if err != nil {
 		return nil, fmt.Errorf("list cronjobs in %q: %w", ns, err)
 	}
-	for _, c := range cjs.Items {
+	for _, c := range cjs {
 		out = append(out, i.workload(c.ObjectMeta, domain.CronJob, 1, c.Spec.JobTemplate.Spec.Template.Spec))
 	}
-	jobs, err := batch.Jobs(ns).List(ctx, opts)
+	jobs, err := kubelist.All(ctx, opts, batch.Jobs(ns).List, func(l *batchv1.JobList) []batchv1.Job { return l.Items })
 	if err != nil {
 		return nil, fmt.Errorf("list jobs in %q: %w", ns, err)
 	}
-	for _, j := range jobs.Items {
+	for _, j := range jobs {
 		if ownedByCronJob(j.ObjectMeta) {
 			continue // a run of a CronJob: the CronJob is the workload
 		}
@@ -115,11 +119,13 @@ func (i *Inventory) listNamespace(ctx context.Context, ns string, opts metav1.Li
 	}
 
 	// HPAs are listed without the label selector: they rarely carry the workload's labels.
-	hpas, err := i.client.AutoscalingV2().HorizontalPodAutoscalers(ns).List(ctx, metav1.ListOptions{})
+	hpas, err := kubelist.All(ctx, metav1.ListOptions{}, i.client.AutoscalingV2().HorizontalPodAutoscalers(ns).List, func(l *autoscalingv2.HorizontalPodAutoscalerList) []autoscalingv2.HorizontalPodAutoscaler {
+		return l.Items
+	})
 	if err != nil {
 		return nil, fmt.Errorf("list hpas in %q: %w", ns, err)
 	}
-	attachHPAs(out, hpas.Items)
+	attachHPAs(out, hpas)
 	if err := i.attachAutoscalers(ctx, ns, out); err != nil {
 		return nil, err
 	}

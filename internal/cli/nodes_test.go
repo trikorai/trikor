@@ -164,3 +164,25 @@ func nodeEstimate(t *testing.T, args []string) (int, string) {
 	}
 	return doc.Savings.R.NodesFreed, strings.Join(doc.Savings.R.Assumptions, "\n")
 }
+
+// With the node estimate on, nodes are listed once: pricing reuses the snapshot's. If the
+// snapshot fails, pricing lists them itself (the estimate is unavailable, the command works).
+func TestNodesListedOnce(t *testing.T) {
+	t.Chdir(t.TempDir())
+	metricsErr = nil
+	t.Cleanup(func() { stubSched = nil })
+	args := []string{"recommend", "--context", "kind-gitsize", "--prometheus", "http://p"}
+	stubSched = twoNodeCluster
+	listNodesCalls = 0
+	if _, err := run(t, args...); err != nil {
+		t.Fatal(err)
+	}
+	if listNodesCalls != 0 {
+		t.Errorf("ListNodes called %d times, want 0 (snapshot nodes reused)", listNodesCalls)
+	}
+	stubSched = func() ([]kube.SchedNode, []kube.SchedPod, error) { return nil, nil, errors.New("pods is forbidden") }
+	listNodesCalls = 0
+	if out, err := run(t, args...); err != nil || listNodesCalls != 1 || !strings.Contains(out, "estimate unavailable") {
+		t.Errorf("snapshot failed: ListNodes %d (want 1), %v\n%s", listNodesCalls, err, out)
+	}
+}

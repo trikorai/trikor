@@ -22,6 +22,7 @@ type schedSnapshot struct {
 	pods        []consolidate.Pod
 	pdbAllowed  map[string]int32 // PodDisruptionBudget → disruptions allowed now
 	pdbsUnknown bool             // no permission to list PodDisruptionBudgets
+	raw         []kube.Node      // the nodes as listed, reused for pricing
 	err         string
 }
 
@@ -44,6 +45,7 @@ func readSnapshot(ctx context.Context, inv Inventory, rates RatesFunc) *schedSna
 		s.pdbAllowed[b.Key()] = b.Allowed
 	}
 	for _, n := range nodes {
+		s.raw = append(s.raw, n.Node)
 		cn := consolidate.Node{
 			Name: n.Name, Pool: consolidate.PoolOf(n.Labels), Zone: n.Zone,
 			CPUMilli: n.AllocCPUMilli, MemBytes: n.AllocMemBytes, Pods: n.AllocPods,

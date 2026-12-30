@@ -37,7 +37,7 @@ func (s stubInventory) ListWorkloads(_ context.Context, f kube.Filter) ([]domain
 	}, nil
 }
 
-func (stubInventory) NodesForWorkloads(context.Context, []domain.Workload) (map[domain.WorkloadRef][]kube.Node, error) {
+func (stubInventory) NodesForWorkloads(context.Context, []domain.Workload, []kube.Node) (map[domain.WorkloadRef][]kube.Node, error) {
 	return map[domain.WorkloadRef][]kube.Node{}, nil
 }
 
@@ -73,7 +73,11 @@ func (stubInventory) DisruptionBudgets(context.Context) ([]kube.Budget, error) {
 	return stubBudgets()
 }
 
+// listNodesCalls counts ListNodes: with the scheduling snapshot read, pricing reuses its nodes.
+var listNodesCalls int
+
 func (stubInventory) ListNodes(context.Context) ([]kube.Node, error) {
+	listNodesCalls++
 	return []kube.Node{{Name: "n1", InstanceType: "m5.large"}}, nil
 }
 

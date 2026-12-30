@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/trikorai/trikor/internal/kubelist"
+
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -108,14 +110,14 @@ func (l *Locator) applications(ctx context.Context) ([]unstructured.Unstructured
 	if l.read {
 		return l.apps, nil
 	}
-	list, err := l.Client.Resource(ApplicationGVR).Namespace(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
+	apps, err := kubelist.All(ctx, metav1.ListOptions{}, l.Client.Resource(ApplicationGVR).Namespace(metav1.NamespaceAll).List, func(l *unstructured.UnstructuredList) []unstructured.Unstructured { return l.Items })
 	switch {
 	case apierrors.IsNotFound(err) || apierrors.IsForbidden(err):
 		l.apps = nil // ArgoCD not installed or not readable: not an error, just no matches
 	case err != nil:
 		return nil, fmt.Errorf("list argocd applications: %w", err)
 	default:
-		l.apps = list.Items
+		l.apps = apps
 	}
 	l.read = true
 	return l.apps, nil

@@ -8,7 +8,10 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/trikorai/trikor/internal/kubelist"
+
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -82,39 +85,30 @@ type SchedPod struct {
 	PDBs                  []string // set by MatchBudgets: "namespace/name", sorted
 }
 
-// listPage bounds each list call, so a large cluster is read in pages.
-const listPage = 500
-
 // SchedulingSnapshot reads every node and every scheduled, unfinished pod (read-only).
 func (i *Inventory) SchedulingSnapshot(ctx context.Context) ([]SchedNode, []SchedPod, error) {
-	list, err := i.client.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	all, err := kubelist.All(ctx, metav1.ListOptions{}, i.client.CoreV1().Nodes().List, func(l *corev1.NodeList) []corev1.Node { return l.Items })
 	if err != nil {
 		return nil, nil, fmt.Errorf("list nodes: %w", err)
 	}
-	nodes := make([]SchedNode, 0, len(list.Items))
-	for _, n := range list.Items {
+	nodes := make([]SchedNode, 0, len(all))
+	for _, n := range all {
 		nodes = append(nodes, schedNodeOf(n))
 	}
 	slices.SortFunc(nodes, func(a, b SchedNode) int { return cmp.Compare(a.Name, b.Name) })
 
+	opts := metav1.ListOptions{FieldSelector: "spec.nodeName!=,status.phase!=Succeeded,status.phase!=Failed"}
+	scheduled, err := kubelist.All(ctx, opts, i.client.CoreV1().Pods("").List, func(l *corev1.PodList) []corev1.Pod { return l.Items })
+	if err != nil {
+		return nil, nil, fmt.Errorf("list pods in all namespaces: %w", err)
+	}
 	var pods []SchedPod
-	opts := metav1.ListOptions{Limit: listPage, FieldSelector: "spec.nodeName!=,status.phase!=Succeeded,status.phase!=Failed"}
-	for {
-		page, err := i.client.CoreV1().Pods("").List(ctx, opts)
-		if err != nil {
-			return nil, nil, fmt.Errorf("list pods in all namespaces: %w", err)
+	for _, p := range scheduled {
+		// The field selector already does this; the check keeps fakes and old servers honest.
+		if p.Spec.NodeName == "" || p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
+			continue
 		}
-		for _, p := range page.Items {
-			// The field selector already does this; the check keeps fakes and old servers honest.
-			if p.Spec.NodeName == "" || p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
-				continue
-			}
-			pods = append(pods, schedPodOf(p))
-		}
-		if page.Continue == "" {
-			break
-		}
-		opts.Continue = page.Continue
+		pods = append(pods, schedPodOf(p))
 	}
 	return nodes, pods, nil
 }
@@ -209,31 +203,25 @@ func (b Budget) Key() string { return b.Namespace + "/" + b.Name }
 // DisruptionBudgets lists every PodDisruptionBudget (read-only), sorted by namespace/name.
 // No permission returns ErrForbidden, so the caller can say PDBs are unknown.
 func (i *Inventory) DisruptionBudgets(ctx context.Context) ([]Budget, error) {
-	var out []Budget
-	opts := metav1.ListOptions{Limit: listPage}
-	for {
-		page, err := i.client.PolicyV1().PodDisruptionBudgets("").List(ctx, opts)
-		if apierrors.IsForbidden(err) {
-			return nil, fmt.Errorf("list poddisruptionbudgets: %w", ErrForbidden)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("list poddisruptionbudgets: %w", err)
-		}
-		for _, b := range page.Items {
-			bud := Budget{Namespace: b.Namespace, Name: b.Name, Allowed: b.Status.DisruptionsAllowed}
-			if b.Spec.Selector != nil {
-				sel, err := metav1.LabelSelectorAsSelector(b.Spec.Selector)
-				if err != nil {
-					return nil, fmt.Errorf("pdb %s selector: %w", bud.Key(), err)
-				}
-				bud.Selector = sel
+	all, err := kubelist.All(ctx, metav1.ListOptions{}, i.client.PolicyV1().PodDisruptionBudgets("").List,
+		func(l *policyv1.PodDisruptionBudgetList) []policyv1.PodDisruptionBudget { return l.Items })
+	if apierrors.IsForbidden(err) {
+		return nil, fmt.Errorf("list poddisruptionbudgets: %w", ErrForbidden)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list poddisruptionbudgets: %w", err)
+	}
+	out := make([]Budget, 0, len(all))
+	for _, b := range all {
+		bud := Budget{Namespace: b.Namespace, Name: b.Name, Allowed: b.Status.DisruptionsAllowed}
+		if b.Spec.Selector != nil {
+			sel, err := metav1.LabelSelectorAsSelector(b.Spec.Selector)
+			if err != nil {
+				return nil, fmt.Errorf("pdb %s selector: %w", bud.Key(), err)
 			}
-			out = append(out, bud)
+			bud.Selector = sel
 		}
-		if page.Continue == "" {
-			break
-		}
-		opts.Continue = page.Continue
+		out = append(out, bud)
 	}
 	slices.SortFunc(out, func(a, b Budget) int { return cmp.Compare(a.Key(), b.Key()) })
 	return out, nil

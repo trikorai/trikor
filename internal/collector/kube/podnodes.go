@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/trikorai/trikor/internal/kubelist"
+
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -12,14 +14,17 @@ import (
 
 // NodesForWorkloads returns, for each workload, the distinct priced nodes its pods currently
 // run on (architecture §7). Workloads with no scheduled pods are omitted (caller falls back
-// to the cluster-wide blend).
-func (i *Inventory) NodesForWorkloads(ctx context.Context, ws []domain.Workload) (map[domain.WorkloadRef][]Node, error) {
+// to the cluster-wide blend). allNodes, when the caller already listed them, saves a node list;
+// nil lists them here.
+func (i *Inventory) NodesForWorkloads(ctx context.Context, ws []domain.Workload, allNodes []Node) (map[domain.WorkloadRef][]Node, error) {
 	if len(ws) == 0 {
 		return map[domain.WorkloadRef][]Node{}, nil
 	}
-	allNodes, err := i.ListNodes(ctx)
-	if err != nil {
-		return nil, err
+	if allNodes == nil {
+		var err error
+		if allNodes, err = i.ListNodes(ctx); err != nil {
+			return nil, err
+		}
 	}
 	byName := map[string]Node{}
 	for _, n := range allNodes {
@@ -33,11 +38,11 @@ func (i *Inventory) NodesForWorkloads(ctx context.Context, ws []domain.Workload)
 	}
 	podsByNS := map[string][]corev1.Pod{}
 	for ns := range needNS {
-		list, err := i.client.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{})
+		all, err := kubelist.All(ctx, metav1.ListOptions{}, i.client.CoreV1().Pods(ns).List, func(l *corev1.PodList) []corev1.Pod { return l.Items })
 		if err != nil {
 			return nil, fmt.Errorf("list pods in %q: %w", ns, err)
 		}
-		podsByNS[ns] = list.Items
+		podsByNS[ns] = all
 	}
 
 	out := map[domain.WorkloadRef][]Node{}

@@ -30,7 +30,8 @@ const usageConcurrency = 8
 type Inventory interface {
 	ListWorkloads(ctx context.Context, f kube.Filter) ([]domain.Workload, error)
 	ListNodes(ctx context.Context) ([]kube.Node, error)
-	NodesForWorkloads(ctx context.Context, ws []domain.Workload) (map[domain.WorkloadRef][]kube.Node, error)
+	// NodesForWorkloads maps workloads to the nodes their pods run on; nodes = already listed (nil: list them).
+	NodesForWorkloads(ctx context.Context, ws []domain.Workload, nodes []kube.Node) (map[domain.WorkloadRef][]kube.Node, error)
 	// AttachPodRequests fills Container.PodRequests from running pods (policy.missingRequests).
 	AttachPodRequests(ctx context.Context, ws []domain.Workload) error
 	// NamespaceLabels returns labels per namespace (cost-allocation fallback).
@@ -149,14 +150,14 @@ func gatherCtx(ctx context.Context, deps Deps, fl *scanFlags, configPath string,
 	if promURL == "" {
 		return d, nil
 	}
+	if fl.nodes && d.cfg.Consolidation.Enabled {
+		d.sched = readSnapshot(ctx, inv, deps.Rates) // errors make the estimate unavailable, not the command
+	}
 	if err := d.readPrices(ctx, deps, inv, fl.kubeContext); err != nil {
 		return nil, err
 	}
 	if d.rows, err = collectUsage(ctx, deps.NewMetrics(promURL), d.workloads, d.window); err != nil {
 		return nil, err
-	}
-	if fl.nodes && d.cfg.Consolidation.Enabled {
-		d.sched = readSnapshot(ctx, inv, deps.Rates) // errors make the estimate unavailable, not the command
 	}
 	return d, nil
 }
@@ -219,14 +220,21 @@ func (d *clusterData) readWorkloads(ctx context.Context, inv Inventory, fl *scan
 // readPrices sets the cluster-wide price blend and, per workload, the blend of the nodes its
 // pods run on.
 func (d *clusterData) readPrices(ctx context.Context, deps Deps, inv Inventory, kubeContext string) error {
-	nodes, err := inv.ListNodes(ctx)
-	if err != nil {
-		return fmt.Errorf("list nodes in %s: %w", kubeContext, err)
+	// The node estimate's snapshot already listed every node: reuse it rather than list again.
+	var nodes []kube.Node
+	if d.sched != nil && d.sched.err == "" && len(d.sched.raw) > 0 {
+		nodes = d.sched.raw
+	} else {
+		var err error
+		if nodes, err = inv.ListNodes(ctx); err != nil {
+			return fmt.Errorf("list nodes in %s: %w", kubeContext, err)
+		}
 	}
+	var err error
 	if d.cpuRate, d.memRate, d.unknownTypes, err = deps.Rates(nodes); err != nil {
 		return fmt.Errorf("pricing: %w", err)
 	}
-	byRef, err := inv.NodesForWorkloads(ctx, d.workloads)
+	byRef, err := inv.NodesForWorkloads(ctx, d.workloads, nodes)
 	if err != nil {
 		return fmt.Errorf("nodes for workloads: %w", err)
 	}

@@ -7,7 +7,9 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/trikorai/trikor/internal/domain"
 )
@@ -36,9 +38,21 @@ func TestNodesForWorkloads(t *testing.T) {
 	)
 	inv := NewInventory(cs, nil, "kind-gitsize")
 	w := domain.Workload{Ref: domain.WorkloadRef{Namespace: "shop", Kind: domain.Deployment, Name: "checkout"}}
-	got, err := inv.NodesForWorkloads(context.Background(), []domain.Workload{w})
+	got, err := inv.NodesForWorkloads(context.Background(), []domain.Workload{w}, nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Given the nodes already listed, it does not list them again.
+	listed := 0
+	cs.PrependReactor("list", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) { listed++; return false, nil, nil })
+	known, err := inv.ListNodes(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed = 0
+	again, err := inv.NodesForWorkloads(context.Background(), []domain.Workload{w}, known)
+	if err != nil || listed != 0 || len(again[w.Ref]) != 2 {
+		t.Errorf("with known nodes: %d node lists, %d nodes, %v", listed, len(again[w.Ref]), err)
 	}
 	nodes := got[w.Ref]
 	if len(nodes) != 2 {

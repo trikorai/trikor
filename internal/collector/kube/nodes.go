@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/trikorai/trikor/internal/kubelist"
+
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -27,12 +29,12 @@ var spotLabels = map[string]string{
 
 // ListNodes returns all nodes with instance type, region, spot flag, and capacity.
 func (i *Inventory) ListNodes(ctx context.Context) ([]Node, error) {
-	list, err := i.client.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	all, err := kubelist.All(ctx, metav1.ListOptions{}, i.client.CoreV1().Nodes().List, func(l *corev1.NodeList) []corev1.Node { return l.Items })
 	if err != nil {
 		return nil, fmt.Errorf("list nodes: %w", err)
 	}
-	out := make([]Node, 0, len(list.Items))
-	for _, n := range list.Items {
+	out := make([]Node, 0, len(all))
+	for _, n := range all {
 		out = append(out, nodeOf(n))
 	}
 	return out, nil
