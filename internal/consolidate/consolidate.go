@@ -309,6 +309,9 @@ func run(nodes []Node, pods []Pod, th float64, o Options) result {
 		}
 	}
 	r := result{freeable: map[string][]string{}, blocked: map[string]int{}}
+	// Each removal spends its pods' PDB disruptions: the autoscaler drains nodes one after another,
+	// so a budget used by one node is not available to the next in the same pass.
+	o.PDBAllowed = maps.Clone(o.PDBAllowed)
 	byPool := map[string][]*state{}
 	for _, n := range nodes {
 		byPool[n.Pool] = append(byPool[n.Pool], st[n.Name])
@@ -347,6 +350,11 @@ func nextCandidate(members []*state, th float64, o Options, r *result) *state {
 				m.to.cpu, m.to.mem = m.to.cpu+cpu, m.to.mem+mem
 				m.pod.Node = m.to.node.Name
 				m.to.pods = append(m.to.pods, m.pod)
+				for _, b := range m.pod.PDBs {
+					if _, ok := o.PDBAllowed[b]; ok {
+						o.PDBAllowed[b]--
+					}
+				}
 			}
 			c.removed, c.pods, c.cpu, c.mem = true, nil, 0, 0
 			return c
@@ -363,8 +371,11 @@ func blocker(s *state, o Options) string {
 	if s.node.ScaleDownDisabled {
 		return blockNode
 	}
-	onNode := map[string]int32{} // PDB → its pods on this node
+	onNode := map[string]int32{} // PDB → its pods on this node that would be evicted
 	for _, p := range s.pods {
+		if p.Controller == "DaemonSet" {
+			continue // never evicted: uses no disruption
+		}
 		for _, b := range p.PDBs {
 			onNode[b]++
 		}

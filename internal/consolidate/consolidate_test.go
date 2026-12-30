@@ -542,3 +542,37 @@ func TestApplyRecommendsSidecar(t *testing.T) {
 		t.Errorf("after the sidecar drops to 100m: request = %dm, want 400m (init 300 + sidecar 100)", cpu)
 	}
 }
+
+// A DaemonSet pod is never evicted, so it does not use a PDB's budget on its node.
+func TestPDBIgnoresDaemonSetPods(t *testing.T) {
+	n, p := twoNodes()
+	p[1].PDBs = []string{"shop/api"}
+	ds := pod("shop", "agent", "agent-b", "b", 50, 0)
+	ds.Controller, ds.PDBs = "DaemonSet", []string{"shop/api"}
+	got := Simulate(n, append(p, ds), []domain.Recommendation{rec("shop", "api", 600, 1)}, Options{PDBAllowed: map[string]int32{"shop/api": 1}})
+	freed := 0
+	for _, pc := range got.Pools {
+		freed += len(pc.FreedNodes)
+	}
+	if freed != 1 {
+		t.Errorf("freed %d, want 1: the DaemonSet pod must not count against the PDB\n%+v", freed, got)
+	}
+}
+
+// Disruptions a PDB allows are used up as nodes are removed: drained one after another, a
+// 1-per-node app with disruptionsAllowed 1 lets only one of its nodes go per pass.
+func TestPDBBudgetConsumedAcrossNodes(t *testing.T) {
+	nodes := []Node{node("a", "pool-1", 4000, 16), node("b", "pool-1", 4000, 16), node("c", "pool-1", 4000, 16)}
+	var pods []Pod
+	for _, nn := range []string{"a", "b", "c"} {
+		pp := pod("shop", "api", "api-"+nn, nn, 500, 1)
+		pp.PDBs = []string{"shop/api"}
+		pods = append(pods, pp)
+	}
+	for allowed, want := range map[int32]int{1: 1, 2: 2, 0: 0} {
+		r := run(nodes, pods, DefaultThreshold, Options{PDBAllowed: map[string]int32{"shop/api": allowed}})
+		if got := len(r.freeable["pool-1"]); got != want {
+			t.Errorf("disruptionsAllowed %d: freed %d nodes, want %d", allowed, got, want)
+		}
+	}
+}

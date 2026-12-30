@@ -40,7 +40,9 @@
   defaults, `kube-system` pods without a PDB and pods with local storage keep their node
   (`consolidation.skipNodesWithSystemPods` / `skipNodesWithLocalStorage`, default true). Each
   blocker is named in the assumptions. RBAC: the chart and `deploy/rbac` now grant read-only
-  `poddisruptionbudgets` (`policy`); without it the estimate says PDBs were not checked.
+  `poddisruptionbudgets` (`policy`); without it the estimate says PDBs were not checked. A PDB's
+  disruptions are spent as nodes are removed (drained one after another), and DaemonSet pods,
+  which are never evicted, don't count against it.
 - **Node estimate counts pod requests like the scheduler:** a regular init container now runs
   alongside the native sidecars declared before it (before, it was compared with the app
   containers alone), pod-level `spec.resources.requests` replace the containers' sum, and during an

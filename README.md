@@ -513,7 +513,8 @@ nodes: 1 could be freed (estimate; pool ng-1: ip-10-0-3-17, ~$70.08/month list p
 - **It fails closed.** A node running pods with required affinity, anti-affinity or `DoNotSchedule`
   topology spread is not counted, because trikor doesn't simulate those.
 - **It follows the autoscaler's eviction rules.** A node is not counted when:
-  - a PodDisruptionBudget allows fewer disruptions than the pods it covers there;
+  - a PodDisruptionBudget allows fewer disruptions than the pods it covers there (nodes are drained
+    one after another, so disruptions one node uses are not available to the next);
   - it runs a pod annotated `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` or
     `karpenter.sh/do-not-disrupt: "true"`;
   - the node itself has scale-down disabled.
