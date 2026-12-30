@@ -146,11 +146,24 @@ func (r *Repo) Push(ctx context.Context, branch, expect string) (moved bool, err
 		return false, fmt.Errorf("push %q: branch and lease cannot start with '-'", branch)
 	}
 	ref := "refs/heads/" + branch
-	_, err = r.git(ctx, "push", "-q", "--force-with-lease="+ref+":"+expect, "origin", "HEAD:"+ref)
-	if err != nil && (strings.Contains(err.Error(), "stale info") || strings.Contains(err.Error(), "(fetch first)") || strings.Contains(err.Error(), "already exists")) {
+	out, err := r.git(ctx, "push", "--porcelain", "--force-with-lease="+ref+":"+expect, "origin", "HEAD:"+ref)
+	if err != nil && leaseRefused(out, ref) {
 		return true, nil
 	}
 	return false, err
+}
+
+// leaseRefused reads git push --porcelain output: ref's line is flagged "!" with "[rejected]"
+// (the lease, or the branch appearing meanwhile). "[remote rejected]" (a hook, a protected
+// branch) is a real failure, not a moved branch.
+func leaseRefused(out, ref string) bool {
+	for l := range strings.SplitSeq(out, "\n") {
+		f := strings.Split(l, "\t")
+		if len(f) == 3 && f[0] == "!" && strings.HasSuffix(f[1], ":"+ref) && strings.HasPrefix(f[2], "[rejected]") {
+			return true
+		}
+	}
+	return false
 }
 
 // RemoteTip returns the remote branch's tip ("" when it does not exist) and, when someone other
@@ -186,7 +199,8 @@ func (r *Repo) git(ctx context.Context, args ...string) (string, error) {
 	if args[0] != "clone" {
 		cmd.Dir = r.dir
 	}
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	// LC_ALL=C: git's messages are never translated, so what trikor reads back is stable.
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
 	if r.token != "" {
 		basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + r.token)) // keep in sync with redact
 		cmd.Env = append(cmd.Env,
@@ -197,7 +211,8 @@ func (r *Repo) git(ctx context.Context, args ...string) (string, error) {
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("git %s: %w: %s", args[0], err, redact(strings.TrimSpace(stderr.String()), r.token))
+		// stdout too: git push --porcelain reports refused refs there, with a non-zero exit.
+		return strings.TrimSpace(stdout.String()), fmt.Errorf("git %s: %w: %s", args[0], err, redact(strings.TrimSpace(stderr.String()), r.token))
 	}
 	return strings.TrimSpace(stdout.String()), nil
 }

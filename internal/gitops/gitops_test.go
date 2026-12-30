@@ -462,3 +462,24 @@ func TestOriginalChangeShallowClone(t *testing.T) {
 		t.Fatalf("shallow clone: %q %q %q %v", commit, removed, added, err)
 	}
 }
+
+// A lease refusal is read from git push --porcelain's flag and summary (never translated), not
+// from English error text; a hook or protection refusal stays an error.
+func TestLeaseRefused(t *testing.T) {
+	ref := "refs/heads/trikor/x"
+	tests := []struct {
+		name, out string
+		want      bool
+	}{
+		{"stale lease", "To /tmp/o\n!\tHEAD:refs/heads/trikor/x\t[rejected] (stale info)\nDone\n", true},
+		{"appeared meanwhile", "To /tmp/o\n!\tHEAD:refs/heads/trikor/x\t[rejected] (fetch first)\nDone\n", true},
+		{"protected branch / hook", "To /tmp/o\n!\tHEAD:refs/heads/trikor/x\t[remote rejected] (pre-receive hook declined)\nDone\n", false},
+		{"another ref rejected", "To /tmp/o\n!\tHEAD:refs/heads/other\t[rejected] (stale info)\nDone\n", false},
+		{"pushed", "To /tmp/o\n+\tHEAD:refs/heads/trikor/x\tabc...def (forced update)\nDone\n", false},
+	}
+	for _, tt := range tests {
+		if got := leaseRefused(tt.out, ref); got != tt.want {
+			t.Errorf("%s: leaseRefused = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
