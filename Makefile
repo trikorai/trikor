@@ -5,7 +5,7 @@ COMMIT   ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
 DATE     ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS  := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)
 
-.PHONY: build test lint fmt tidy vuln check e2e e2e-matrix e2e-faults corpus chart image dashboard clean release-snapshot
+.PHONY: build test lint fmt tidy vuln check e2e e2e-matrix e2e-faults e2e-scale corpus chart image dashboard clean release-snapshot
 
 build:
 	go build -ldflags "$(LDFLAGS)" -o $(BIN) $(PKG)
@@ -40,6 +40,11 @@ e2e-matrix: build
 # copies (created in kind-gitsize only, deleted after), random Ctrl-C during pr.
 e2e-faults: build
 	bash test/e2e/faults.sh
+
+# Scale: kwok simulates 200 nodes and 5,000 pods in the lab (removed after); paging, snapshot and
+# node estimate against a real API server, with time and peak memory.
+e2e-scale: build
+	bash test/e2e/scale.sh
 
 # Real-world GitOps corpus (docs/architecture.md §15): shallow-clones the public repos in
 # test/corpus/repos.txt into test/corpus/repos/ (gitignored), then runs locator → patcher →
