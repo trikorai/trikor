@@ -165,6 +165,7 @@ type prRun struct {
 	redact                                       bool   // resolved: flag, else config
 	assumptions                                  schema.Assumptions
 	purpose                                      string // "" or prflow.PurposeRollback
+	rollbackRef                                  string // the original PR's head ref, for rollbacks
 	bodyDir                                      string // write each PR body here ("" = don't)
 }
 
@@ -207,7 +208,7 @@ func executePR(ctx context.Context, pd PRDeps, d *clusterData, recs []domain.Rec
 			groups[i].Nodes, groups[i].NodesAll = d.consolidation(applied(groups[i].Recs)), all
 		}
 	}
-	runner := prflow.Runner{Repo: repo, Base: base, Patchers: pd.Patchers, Validator: pd.Validator, Assumptions: p.assumptions}
+	runner := prflow.Runner{Repo: repo, Base: base, Patchers: pd.Patchers, Validator: pd.Validator, Assumptions: p.assumptions, RollbackRef: p.rollbackRef}
 	if p.createPR {
 		prURL := remote
 		if isURL(p.repo) {
@@ -269,6 +270,9 @@ func printPRResults(out interface{ Write([]byte) (int, error) }, results []prflo
 	color := useColor(out)
 	for _, r := range results {
 		fmt.Fprintf(&buf, "=== %s\n    file: %s (%s, found via %s)\n    branch: %s\n", r.Title, r.Group.Loc.FilePath, r.Group.Loc.Format, r.Group.Loc.Strategy, r.Branch)
+		if r.Provenance != "" {
+			fmt.Fprintf(&buf, "    rollback values: %s\n", r.Provenance)
+		}
 		switch {
 		case r.Err != nil:
 			failed++

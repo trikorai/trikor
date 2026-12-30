@@ -37,6 +37,7 @@ type verifyFlags struct {
 	scanFlags
 	baseline, output, repo, repoURL, base string
 	rollback, createPR                    bool
+	pr                                    int // the original PR's number (rollback check through its head ref)
 }
 
 func newVerifyCommand(deps Deps) *cobra.Command {
@@ -78,6 +79,7 @@ missing, or not enough data).`,
 	f.StringVar(&fl.repo, "repo", "", "GitOps repo for --rollback: URL or local path; never modified in place")
 	f.StringVar(&fl.repoURL, "repo-url", "", "canonical repo URL for ArgoCD matching (default: --repo when it is a URL)")
 	f.StringVar(&fl.base, "base", "", "base branch for the rollback PR (default: the repo's default branch)")
+	f.IntVar(&fl.pr, "pr", 0, "with --rollback: the original PR's number; its commit is read from the PR's head ref, so the check works after a squash merge")
 	f.BoolVar(&fl.createPR, "create-pr", false, "with --rollback: push the branch and open the rollback PR")
 	return cmd
 }
@@ -92,6 +94,9 @@ func runVerify(cmd *cobra.Command, deps Deps, fl *verifyFlags) error {
 	}
 	if fl.rollback && fl.repo == "" {
 		return errors.New("--rollback needs --repo")
+	}
+	if fl.pr < 0 || (fl.pr > 0 && !fl.rollback) {
+		return errors.New("--pr takes the original PR's number and only applies with --rollback")
 	}
 	if fl.createPR && !fl.rollback {
 		return errors.New("--create-pr only applies with --rollback")
@@ -315,6 +320,7 @@ func runRollback(cmd *cobra.Command, deps Deps, fl *verifyFlags, d *clusterData,
 		repo: fl.repo, repoURL: fl.repoURL, base: fl.base, kubeconfig: fl.kubeconfig, kubeContext: fl.kubeContext,
 		createPR: fl.createPR, provider: provider, token: token, redact: d.cfg.Explain.Redact,
 		assumptions: assumptions(d, deps.PricingSource, policies.base), purpose: prflow.PurposeRollback,
+		rollbackRef: prHeadRef(provider, fl.pr),
 	})
 	if err != nil {
 		return err
@@ -434,4 +440,16 @@ func wrapLine(s string, md bool) string {
 	}
 	b.WriteString(line + "\n")
 	return b.String()
+}
+
+// prHeadRef is the ref where a host keeps a PR's commits after its branch is gone ("" for 0).
+func prHeadRef(provider string, n int) string {
+	switch {
+	case n <= 0:
+		return ""
+	case provider == "gitlab":
+		return fmt.Sprintf("refs/merge-requests/%d/head", n)
+	default:
+		return fmt.Sprintf("refs/pull/%d/head", n)
+	}
 }

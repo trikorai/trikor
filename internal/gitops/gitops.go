@@ -12,7 +12,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
+
+	"github.com/trikorai/trikor/internal/difflines"
 )
 
 // Author is the identity used for trikor's commits in the temporary clone.
@@ -229,4 +233,63 @@ func SourceOrigin(ctx context.Context, src string) string {
 		return u
 	}
 	return ""
+}
+
+// prRef is a pull/merge request head ref, which hosts keep after the branch is deleted or the PR
+// squash-merged: GitHub refs/pull/N/head, GitLab refs/merge-requests/N/head.
+// historyDepth bounds how many commits a rollback check fetches into a shallow clone.
+const historyDepth = 500
+
+var prRef = regexp.MustCompile(`^refs/(pull|merge-requests)/[0-9]+/head$`)
+
+// OriginalChange finds trikor's commit that changed file and returns its SHA and the lines it
+// removed and added (trimmed; diff headers excluded). With ref (a PR head ref) the commit is that
+// ref's tip, fetched from origin, and must be authored and committed by trikor. Without it, the
+// newest commit on HEAD authored by trikor that touched file. commit "" = none found.
+func (r *Repo) OriginalChange(ctx context.Context, ref, file string) (commit string, removed, added []string, err error) {
+	if err := checkPaths([]string{file}); err != nil {
+		return "", nil, nil, err
+	}
+	if ref != "" {
+		if !prRef.MatchString(ref) {
+			return "", nil, nil, fmt.Errorf("original change: %q is not a pull/merge request head ref", ref)
+		}
+		// --depth 2: the tip and its parent, so the diff is the PR's change.
+		if _, err := r.git(ctx, "fetch", "-q", "--depth", "2", "origin", ref); err != nil {
+			return "", nil, nil, fmt.Errorf("fetch %s: %w", ref, err)
+		}
+		if commit, err = r.git(ctx, "rev-parse", "--verify", "FETCH_HEAD^{commit}"); err != nil {
+			return "", nil, nil, err
+		}
+		who, err := r.git(ctx, "log", "-1", "--format=%ae%x00%ce", commit)
+		if err != nil {
+			return "", nil, nil, err
+		}
+		if a, c, _ := strings.Cut(who, "\x00"); a != AuthorEmail || c != AuthorEmail {
+			return "", nil, nil, fmt.Errorf("%s's tip %.12s is not trikor's commit (author %s, committer %s): its values cannot be trusted", ref, commit, a, c)
+		}
+	} else {
+		// Clones are shallow: fetch enough history to find trikor's commit and its parent.
+		if shallow, err := r.git(ctx, "rev-parse", "--is-shallow-repository"); err != nil {
+			return "", nil, nil, err
+		} else if shallow == "true" {
+			if _, err := r.git(ctx, "fetch", "-q", "--deepen", strconv.Itoa(historyDepth), "origin"); err != nil {
+				return "", nil, nil, fmt.Errorf("fetch history: %w", err)
+			}
+		}
+		commit, err = r.git(ctx, "log", "-1", "--format=%H", "--fixed-strings", "--author=<"+AuthorEmail+">", "HEAD", "--", file)
+		if err != nil || commit == "" {
+			return "", nil, nil, err
+		}
+	}
+	// Without its parent (beyond the fetched history) the diff would be the whole file: unusable.
+	if _, err := r.git(ctx, "rev-parse", "--verify", "-q", commit+"^"); err != nil {
+		return "", nil, nil, nil
+	}
+	diff, err := r.git(ctx, "show", "--no-color", "--no-ext-diff", "--format=", commit, "--", file)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	removed, added = difflines.Changed(diff)
+	return commit, removed, added, nil
 }

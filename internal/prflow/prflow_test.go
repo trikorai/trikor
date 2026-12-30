@@ -586,3 +586,72 @@ func TestRunKeepsForeignBranch(t *testing.T) {
 		}
 	})
 }
+
+// historyRepo is a fakeRepo with Git history: the original trikor commit's changed lines.
+type historyRepo struct {
+	*fakeRepo
+	commit         string
+	removed, added []string
+	err            error
+	ref            string // the ref OriginalChange was asked for
+}
+
+func (h *historyRepo) OriginalChange(_ context.Context, ref, _ string) (string, []string, []string, error) {
+	h.ref = ref
+	return h.commit, h.removed, h.added, h.err
+}
+
+// A rollback is checked against trikor's original commit: it must undo exactly what that commit
+// changed. The PR description's values (editable by anyone on the PR) are never trusted alone.
+func TestRollbackCheckedAgainstGit(t *testing.T) {
+	// The rollback's own diff: live 250m back to 500m.
+	rollbackDiff := "--- a/apps/shop.yaml\n+++ b/apps/shop.yaml\n@@ -1 +1 @@\n-          cpu: 250m\n+          cpu: 500m\n"
+	tests := []struct {
+		name           string
+		repo           *historyRepo
+		ref            string
+		wantErr        string
+		wantProvenance string
+	}{
+		{name: "matches the original commit: verified",
+			repo:           &historyRepo{commit: "0123456789abcdef", removed: []string{"cpu: 500m"}, added: []string{"cpu: 250m"}},
+			wantProvenance: "checked against Git: undoes exactly what trikor's commit 0123456789ab changed in apps/shop.yaml"},
+		{name: "via the PR ref", ref: "refs/pull/7/head",
+			repo:           &historyRepo{commit: "0123456789abcdef", removed: []string{"cpu: 500m"}, added: []string{"cpu: 250m"}},
+			wantProvenance: "checked against Git"},
+		{name: "edited baseline (values differ from the commit): refused",
+			repo:    &historyRepo{commit: "0123456789abcdef", removed: []string{"cpu: 400m"}, added: []string{"cpu: 250m"}},
+			wantErr: "does not undo trikor's commit 0123456789ab"},
+		{name: "no trikor commit found: goes ahead, says so",
+			repo:           &historyRepo{},
+			wantProvenance: "not checked against Git"},
+		{name: "history unreadable (a PR tip by someone else): refused",
+			repo:    &historyRepo{err: errors.New("refs/pull/7/head's tip is not trikor's commit")},
+			wantErr: "not trikor's commit"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.repo.fakeRepo = &fakeRepo{dirtyDiff: rollbackDiff}
+			g := group(rec("checkout", -24.8, domain.High))
+			g.Purpose = PurposeRollback
+			res := Runner{Repo: tt.repo, Base: "main", Patchers: []Patcher{&fakePatcher{}}, Validator: fakeValidator{}, RollbackRef: tt.ref}.Run(context.Background(), []Group{g})
+			if tt.wantErr != "" {
+				if res[0].Err == nil || !strings.Contains(res[0].Err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want %q", res[0].Err, tt.wantErr)
+				}
+				return
+			}
+			if res[0].Err != nil || !strings.Contains(res[0].Provenance, tt.wantProvenance) || !strings.Contains(res[0].Body, tt.wantProvenance) {
+				t.Fatalf("res = %v, provenance %q; want %q in it and in the body", res[0].Err, res[0].Provenance, tt.wantProvenance)
+			}
+			if tt.repo.ref != tt.ref {
+				t.Errorf("asked history for ref %q, want %q", tt.repo.ref, tt.ref)
+			}
+		})
+	}
+	// A rightsizing PR never consults history.
+	h := &historyRepo{fakeRepo: &fakeRepo{dirtyDiff: rollbackDiff}, err: errors.New("must not be called")}
+	if res := (Runner{Repo: h, Base: "main", Patchers: []Patcher{&fakePatcher{}}, Validator: fakeValidator{}}).Run(context.Background(), []Group{group(rec("checkout", 24.8, domain.High))}); res[0].Err != nil {
+		t.Fatalf("rightsizing consulted history: %v", res[0].Err)
+	}
+}

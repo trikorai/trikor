@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -366,5 +367,98 @@ func TestCommitOnlyPatchedFiles(t *testing.T) {
 		if err := r.Commit(ctx, "bad", bad); err == nil {
 			t.Errorf("Commit(%q) must be refused", bad)
 		}
+	}
+}
+
+// OriginalChange finds trikor's commit for a file (newest on HEAD, or a PR ref) and returns the
+// lines it removed and added.
+func TestOriginalChange(t *testing.T) {
+	src := origin(t)
+	ctx := context.Background()
+	r, err := Clone(ctx, src, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Cleanup() }()
+	if err := r.Checkout(ctx, "work", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(r.Dir(), "a.yaml"), []byte("cpu: 500m\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Commit(ctx, "trikor: rightsize", []string{"a.yaml"}); err != nil {
+		t.Fatal(err)
+	}
+	// A later commit by a person touching another file does not hide trikor's.
+	if err := os.WriteFile(filepath.Join(r.Dir(), "b.yaml"), []byte("x: 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.git(ctx, "add", "b.yaml"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.git(ctx, "-c", "user.name=p", "-c", "user.email=p@example.com", "commit", "-q", "-m", "person"); err != nil {
+		t.Fatal(err)
+	}
+	commit, removed, added, err := r.OriginalChange(ctx, "", "a.yaml")
+	if err != nil || commit == "" || !slices.Equal(removed, []string{"cpu: 1"}) || !slices.Equal(added, []string{"cpu: 500m"}) {
+		t.Fatalf("OriginalChange = %q %v %v, %v", commit, removed, added, err)
+	}
+	if commit, _, _, err := r.OriginalChange(ctx, "", "b.yaml"); err != nil || commit != "" {
+		t.Errorf("a file trikor never changed: %q, %v", commit, err)
+	}
+
+	// Through a PR ref (survives squash merges): push trikor's commit as refs/pull/7/head.
+	if _, err := r.git(ctx, "push", "-q", "origin", "HEAD~1:refs/pull/7/head", "HEAD:refs/pull/8/head"); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := Clone(ctx, src, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = fresh.Cleanup() }()
+	if _, _, added, err := fresh.OriginalChange(ctx, "refs/pull/7/head", "a.yaml"); err != nil || !slices.Equal(added, []string{"cpu: 500m"}) {
+		t.Errorf("via PR ref: %v, %v", added, err)
+	}
+	// The PR's tip is someone else's commit: not trusted.
+	if _, _, _, err := fresh.OriginalChange(ctx, "refs/pull/8/head", "a.yaml"); err == nil || !strings.Contains(err.Error(), "not trikor's") {
+		t.Errorf("a PR tip by someone else must be refused, got %v", err)
+	}
+	for _, bad := range []string{"-x", "refs/heads/main", "refs/pull/x/head"} {
+		if _, _, _, err := fresh.OriginalChange(ctx, bad, "a.yaml"); err == nil {
+			t.Errorf("ref %q must be refused", bad)
+		}
+	}
+}
+
+// Clones are shallow (--depth 1): trikor's commit, already on the remote, has no parent there, so
+// its diff would look like the whole file being created. History is deepened first.
+func TestOriginalChangeShallowClone(t *testing.T) {
+	src := origin(t)
+	ctx := context.Background()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = src
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(src, "a.yaml"), []byte("cpu: 500m\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("-c", "user.name=trikor", "-c", "user.email="+AuthorEmail, "commit", "-qam", "trikor: rightsize")
+	if err := os.WriteFile(filepath.Join(src, "b.yaml"), []byte("x: 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "b.yaml")
+	git("-c", "user.name=p", "-c", "user.email=p@example.com", "commit", "-qm", "later")
+	r, err := Clone(ctx, "file://"+src, "") // file:// so --depth applies, as for a remote
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Cleanup() }()
+	commit, removed, added, err := r.OriginalChange(ctx, "", "a.yaml")
+	if err != nil || commit == "" || !slices.Equal(removed, []string{"cpu: 1"}) || !slices.Equal(added, []string{"cpu: 500m"}) {
+		t.Fatalf("shallow clone: %q %q %q %v", commit, removed, added, err)
 	}
 }

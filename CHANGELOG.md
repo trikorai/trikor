@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Rollbacks are checked against Git:** `verify --rollback` restores values from the PR
+  description's baseline, which anyone with access to the PR can edit. The rollback's diff must
+  now undo only what trikor's original commit changed in each file, or it is refused. The commit is
+  read from the PR's head ref with the new `--pr N` (works after squash merges), or found on the base
+  branch. When none is found, the output and the PR body say the values were not checked against Git.
 - **Chart: optional NetworkPolicy for `/metrics`** (`serve.networkPolicy.enabled`, off by default):
   ingress to the serve pods only on the metrics port, only from `serve.networkPolicy.from`
   (default: the `monitoring` namespace). An empty `from` is refused, since it would allow everyone.

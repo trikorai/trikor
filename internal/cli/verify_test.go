@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/trikorai/trikor/internal/domain"
+	"github.com/trikorai/trikor/internal/gitops"
 	"github.com/trikorai/trikor/internal/schema"
 )
 
@@ -276,5 +278,58 @@ func TestVerifyQueriesOnlyBaselineWorkloads(t *testing.T) {
 	_, _ = runWith(t, deps, "verify", "--context", "kind-gitsize", "--prometheus", "http://p", "--baseline", verifyBaseline(t, beforeRes, liveRes))
 	if !asked["checkout"] || asked["frontend"] {
 		t.Errorf("Prometheus asked about %v; want checkout only (frontend is not in the PR)", asked)
+	}
+}
+
+// trikorHistory makes an origin whose apps/shop.yaml was changed by trikor's own commit from
+// before (cpu, memory) to the live values in shopYAML.
+func trikorHistory(t *testing.T, beforeCPU, beforeMem string) string {
+	t.Helper()
+	dir := gitOrigin(t)
+	file := filepath.Join(dir, "apps", "shop.yaml")
+	old := strings.NewReplacer("cpu: 1000m", "cpu: "+beforeCPU, "memory: 2Gi", "memory: "+beforeMem).Replace(shopYAML)
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	writeFile(t, file, old)
+	git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "before")
+	writeFile(t, file, shopYAML)
+	git("-c", "user.name=trikor", "-c", "user.email="+gitops.AuthorEmail, "commit", "-qam", "trikor: rightsize checkout")
+	return dir
+}
+
+// The rollback's values (from the editable PR description) must undo trikor's commit in Git.
+func TestVerifyRollbackCheckedAgainstGit(t *testing.T) {
+	t.Chdir(t.TempDir())
+	oom := domain.UsageStats{DataCoverage: 1, MemMaxBytes: 2 << 30, OOMKills: 3, Restarts: 3}
+	rollback := func(origin string) (string, error) {
+		var opened []openCall
+		deps := prDeps(&opened)
+		deps.NewMetrics = withUsage(oom).NewMetrics
+		return runWith(t, deps, "verify", "--context", "kind-gitsize", "--prometheus", "http://p",
+			"--baseline", verifyBaseline(t, beforeRes, liveRes), "--rollback", "--repo", origin)
+	}
+	out, _ := rollback(trikorHistory(t, "2000m", "4Gi"))
+	if !strings.Contains(out, "rollback values: checked against Git: undoes exactly what trikor's commit") || !strings.Contains(out, "dry run: nothing pushed") {
+		t.Errorf("matching history must verify the rollback:\n%s", out)
+	}
+	// trikor really changed 3000m → 1000m; the description claims 2000m: refused.
+	out, _ = rollback(trikorHistory(t, "3000m", "4Gi"))
+	if !strings.Contains(out, "FAILED: ") || !strings.Contains(out, "does not undo trikor's commit") || !strings.Contains(out, "1 failed") {
+		t.Errorf("an edited baseline must be refused:\n%s", out)
+	}
+	// No trikor commit (squash-merged): goes ahead, says so.
+	out, _ = rollback(gitOrigin(t))
+	if !strings.Contains(out, "rollback values: not checked against Git: no trikor commit changed apps/shop.yaml") || !strings.Contains(out, "pass --pr N") {
+		t.Errorf("without history the rollback must say it was not checked:\n%s", out)
+	}
+	if _, err := runWith(t, prDeps(nil), "verify", "--context", "kind-gitsize", "--prometheus", "http://p",
+		"--baseline", verifyBaseline(t, beforeRes, liveRes), "--pr", "7"); err == nil || !strings.Contains(err.Error(), "only applies with --rollback") {
+		t.Errorf("--pr without --rollback: %v", err)
 	}
 }

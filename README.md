@@ -306,13 +306,20 @@ gh pr view 42 --json body -q .body > pr.md
 ./bin/trikor verify --baseline pr.md --context my-cluster --prometheus http://localhost:9090 --window 24h
 # A regression? Prepare a validated rollback PR (dry run; add --create-pr to open it)
 ./bin/trikor verify --baseline pr.md --context my-cluster --prometheus http://localhost:9090 \
-  --rollback --repo /path/to/gitops
+  --rollback --repo /path/to/gitops --pr 42
 ```
 
 Exit codes: `0` verified, `1` regressed, `2` could not run, `3` inconclusive (not deployed yet, drifted,
 or not enough data). The cost of the live change is an estimate of requested resources at today's
 prices. Real infrastructure savings stay "unavailable" without billing data. trikor never changes
 the cluster: a rollback is a PR. Details: [docs/architecture.md](docs/architecture.md) §10.1.
+
+The values to restore come from the PR description, which anyone with access to the PR can edit.
+So the rollback is checked against Git: its diff must undo only what trikor's own commit changed,
+or it is refused. With `--pr 42` that commit is read from the PR's head ref (GitHub `refs/pull/42/head`,
+GitLab `refs/merge-requests/42/head`), which also works after a squash merge. Without `--pr`, trikor
+looks for its commit on the base branch (merge or rebase merges). If none is found, the rollback
+still runs but says, in its output and PR body, that its values were not checked against Git.
 
 ## Run it in the cluster: Prometheus metrics and Grafana
 

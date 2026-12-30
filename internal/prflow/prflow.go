@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/trikorai/trikor/internal/difflines"
+
 	"github.com/trikorai/trikor/internal/domain"
 	"github.com/trikorai/trikor/internal/repofs"
 	"github.com/trikorai/trikor/internal/schema"
@@ -133,7 +135,9 @@ type Result struct {
 	// Skipped says why nothing was pushed although the group is fine (a person changed the
 	// branch). Not a failure: a scheduled run must not fail whenever someone touched a PR.
 	Skipped string
-	Err     error
+	// Provenance (rollbacks): whether the restored values were checked against Git history.
+	Provenance string
+	Err        error
 }
 
 // Runner applies groups to a Repo. Open == nil means dry run.
@@ -148,6 +152,15 @@ type Runner struct {
 	Assumptions schema.Assumptions
 	// Now stamps the baseline; nil = time.Now.
 	Now func() time.Time
+	// RollbackRef is the original PR's head ref (refs/pull/N/head), where trikor's commit
+	// survives a squash merge; "" = search the base branch's history.
+	RollbackRef string
+}
+
+// HistoryRepo is a Repo that can find trikor's original commit for a file (optional; without it
+// a rollback says its values were not checked against Git).
+type HistoryRepo interface {
+	OriginalChange(ctx context.Context, ref, file string) (commit string, removed, added []string, err error)
 }
 
 // Run processes each group on its own branch; a failing group is reported and reset.
@@ -186,11 +199,19 @@ func (r Runner) runGroup(ctx context.Context, g Group) Result {
 	}
 	slices.Sort(files)
 	files = slices.Compact(files)
+	if g.Purpose == PurposeRollback {
+		if res.Provenance, res.Err = r.checkRollback(ctx, files); res.Err != nil {
+			return res
+		}
+	}
 	body := Body(g, id, r.Assumptions)
 	if r.Explain != nil && r.Open != nil {
 		if b, err := r.Explain.PRBody(ctx, g.Recs, body); err == nil && strings.TrimSpace(b) != "" {
 			body = ensureMarker(b, id)
 		}
+	}
+	if res.Provenance != "" {
+		body += "\n**Rollback values:** " + res.Provenance + "\n"
 	}
 	// The baseline goes last, after any rewrite, so `trikor verify` can always read it back.
 	if body, res.Err = withBaseline(body, g, id, r.now()); res.Err != nil {
@@ -361,4 +382,42 @@ func insideRepo(dir string, loc domain.SourceLocation) error {
 		}
 	}
 	return nil
+}
+
+// checkRollback compares the rollback's diff with trikor's original commit for each file: it must
+// only undo what that commit changed. The values come from the original PR's description, which
+// anyone with access to that PR can edit, so a mismatch refuses the rollback.
+func (r Runner) checkRollback(ctx context.Context, files []string) (string, error) {
+	h, ok := r.Repo.(HistoryRepo)
+	if !ok {
+		return notChecked("this repository has no readable history"), nil
+	}
+	var checked []string
+	for _, f := range files {
+		commit, origRemoved, origAdded, err := h.OriginalChange(ctx, r.RollbackRef, f)
+		if err != nil {
+			return "", fmt.Errorf("rollback %s: %w", f, err)
+		}
+		if commit == "" {
+			return notChecked(fmt.Sprintf("no trikor commit changed %s on the base branch (squash-merged? pass --pr N)", f)), nil
+		}
+		diff, err := r.Repo.Diff(ctx, []string{f})
+		if err != nil {
+			return "", err
+		}
+		removed, added := difflines.Changed(diff)
+		if len(removed) == 0 || !difflines.Within(removed, origAdded) || !difflines.Within(added, origRemoved) {
+			return "", fmt.Errorf("rollback of %s does not undo trikor's commit %.12s (it would set %q where that commit had replaced %q): refusing; the original PR's description may have been edited", f, commit, added, origRemoved)
+		}
+		how := "exactly what"
+		if len(removed) < len(origAdded) {
+			how = "only part of what (the regressed workloads)"
+		}
+		checked = append(checked, fmt.Sprintf("undoes %s trikor's commit %.12s changed in %s", how, commit, f))
+	}
+	return "checked against Git: " + strings.Join(checked, "; "), nil
+}
+
+func notChecked(why string) string {
+	return "not checked against Git: " + why + ". The values come from the original PR's description; compare them with that PR's diff before merging."
 }
