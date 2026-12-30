@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"time"
 
@@ -51,25 +52,25 @@ func (s *Source) AttachGPU(ctx context.Context, w domain.WorkloadRef, container 
 	}
 	qs := GPUQueries(w, container, window)
 	at := s.now()
-	vals := make(map[string]float64, len(qs))
-	for _, q := range qs {
-		v, err := s.scalar(ctx, q.PromQL, at)
-		if err != nil {
-			return fmt.Errorf("gpu %s/%s %s: %w", w, container, q.Name, err)
-		}
-		vals[q.Name] = v
+	// The request is the only per-container GPU signal (DCGM reports per pod): a container that
+	// requests no GPU is not a GPU container, even next to one, and needs no DCGM queries.
+	i := slices.IndexFunc(qs, func(q NamedQuery) bool { return q.Name == "gpu_requested" })
+	req, err := s.scalar(ctx, qs[i].PromQL, at)
+	if err != nil {
+		return fmt.Errorf("gpu %s/%s %s: %w", w, container, qs[i].Name, err)
 	}
-	requested := int64(math.Round(vals["gpu_requested"]))
+	requested := int64(math.Round(req))
+	if requested <= 0 {
+		return nil
+	}
+	vals, err := s.runAll(ctx, slices.Delete(slices.Clone(qs), i, i+1), at)
+	if err != nil {
+		return fmt.Errorf("gpu %s/%s %w", w, container, err)
+	}
 	util := vals["gpu_util_p95"]
 	fbUsed := vals["gpu_fb_used_p99"]
 	fbFree := vals["gpu_fb_free_p99"]
 	idleFrac := vals["gpu_idle_frac"]
-	if requested <= 0 && util == 0 && fbUsed == 0 && fbFree == 0 {
-		return nil // no GPU signal
-	}
-	if requested <= 0 {
-		requested = 1 // DCGM saw a device; request count unknown → assume one for reporting
-	}
 	totalMiB := int64(math.Ceil((fbUsed + fbFree) / (1 << 20)))
 	u.GPU = &domain.GPUStats{
 		Requested:     requested,

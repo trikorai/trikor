@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **GPU report: per container, and 4 fewer queries per container:** DCGM reports per pod, so a
+  sidecar next to a GPU container was reported as a GPU container too. GPU info now needs the
+  container's own GPU request (kube-state-metrics), and the four DCGM queries run only then. Before,
+  every container ran all five GPU queries.
 - **Faster on large clusters and repos** (same results):
   - each clone is read once, not once per workload: 200 workloads in a 400-file repo locate in
     11 ms instead of 1.95 s;

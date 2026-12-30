@@ -66,3 +66,34 @@ func TestAttachGPUAbsent(t *testing.T) {
 		t.Fatalf("want nil GPU, got %+v", u.GPU)
 	}
 }
+
+// countingQuerier counts queries and answers from a fakeQuerier.
+type countingQuerier struct {
+	fakeQuerier
+	n int
+}
+
+func (c *countingQuerier) Query(ctx context.Context, q string, ts time.Time) ([]Sample, error) {
+	c.n++
+	return c.fakeQuerier.Query(ctx, q, ts)
+}
+
+// A container that requests no GPU makes one GPU query, not five, and gets no GPU info even when
+// its pod shows GPU utilization (DCGM is per pod: a sidecar next to the GPU container).
+func TestAttachGPUOnlyWhenRequested(t *testing.T) {
+	window := time.Hour
+	answers := map[string]float64{}
+	for _, q := range GPUQueries(checkout, "sidecar", window) {
+		if q.Name != "gpu_requested" {
+			answers[q.PromQL] = 50 // the pod's GPU is busy, but this container did not request it
+		}
+	}
+	q := &countingQuerier{fakeQuerier: fakeQuerier{answers: answers}}
+	u := domain.UsageStats{Window: window}
+	if err := NewSource(q, nil).AttachGPU(context.Background(), checkout, "sidecar", window, &u); err != nil {
+		t.Fatal(err)
+	}
+	if u.GPU != nil || q.n != 1 {
+		t.Errorf("GPU = %+v after %d queries; want none after 1", u.GPU, q.n)
+	}
+}
