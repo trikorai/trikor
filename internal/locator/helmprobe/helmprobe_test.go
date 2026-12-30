@@ -345,3 +345,21 @@ func TestRenderTreeCache(t *testing.T) {
 		t.Errorf("without a cache every render checks: %d", calls)
 	}
 }
+
+// "chart" and "chart/" are one cache entry.
+func TestTreeCacheCleansKeys(t *testing.T) {
+	calls := 0
+	orig := checkTree
+	t.Cleanup(func() { checkTree = orig })
+	checkTree = func(string) error { calls++; return nil }
+	c := &TreeCache{}
+	dir := t.TempDir()
+	for _, d := range []string{dir, dir + "/", dir + "/."} {
+		if err := c.check(d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls != 1 {
+		t.Errorf("%d checks, want 1", calls)
+	}
+}

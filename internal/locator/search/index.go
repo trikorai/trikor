@@ -50,6 +50,7 @@ func NewIndex(repoDir string) *Index {
 
 // manifests returns the documents of every plain manifest under scope, in walk order.
 func (x *Index) manifests(scope string) ([]manifestDoc, error) {
+	scope = filepath.Clean(scope) // "apps/", "./apps" and "apps" are one scan ("" becomes ".")
 	x.mu.Lock()
 	s := x.scopes[scope]
 	if s == nil {
@@ -129,7 +130,11 @@ func (m manifestDoc) matches(kind, name, namespace string) (namespaced, ok bool)
 // workloadKinds are the kinds Locate looks for ("Job" also covers "CronJob").
 var workloadKinds = [][]byte{[]byte(domain.Deployment), []byte(domain.StatefulSet), []byte(domain.DaemonSet), []byte(domain.Job)}
 
-// mayHoldWorkload is a cheap, safe pre-filter: a document's kind is literal text in the file.
+// mayHoldWorkload is a cheap, safe pre-filter: a document's kind is literal text in the file,
+// unless it is written with a YAML escape ("\u0044eployment"), so such files are always parsed.
 func mayHoldWorkload(src []byte) bool {
+	if bytes.Contains(src, []byte(`\u`)) || bytes.Contains(src, []byte(`\U`)) || bytes.Contains(src, []byte(`\x`)) {
+		return true
+	}
 	return slices.ContainsFunc(workloadKinds, func(k []byte) bool { return bytes.Contains(src, k) })
 }

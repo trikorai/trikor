@@ -323,6 +323,7 @@ type TreeCache struct{ ok sync.Map }
 
 // check runs checkTree(dir) unless c (nil = no cache) already saw it pass.
 func (c *TreeCache) check(dir string) error {
+	dir = filepath.Clean(dir) // "chart/" and "chart" are one entry
 	if c != nil {
 		if _, ok := c.ok.Load(dir); ok {
 			return nil

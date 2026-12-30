@@ -330,3 +330,26 @@ func BenchmarkLocate(b *testing.B) {
 		}
 	})
 }
+
+// A kind written as a YAML escape is still found; "a/" and "a" share one scan.
+func TestIndexEscapesAndScopeKeys(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "apps"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	esc := "apiVersion: apps/v1\nkind: \"\\u0044eployment\"\nmetadata:\n  name: api\n  namespace: shop\nspec: {}\n"
+	if err := os.WriteFile(filepath.Join(dir, "apps", "a.yaml"), []byte(esc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	idx := NewIndex(dir)
+	w := domain.Workload{Ref: domain.WorkloadRef{Namespace: "shop", Kind: domain.Deployment, Name: "api"}}
+	for _, scope := range []string{"apps", "apps/", "./apps"} {
+		got, err := Locator{RepoDir: dir, Scope: scope, Index: idx}.Locate(context.Background(), w)
+		if err != nil || got == nil || got.FilePath != "apps/a.yaml" {
+			t.Fatalf("scope %q: %+v %v", scope, got, err)
+		}
+	}
+	if n := len(idx.scopes); n != 1 {
+		t.Errorf("%d scans for one directory written three ways, want 1", n)
+	}
+}
