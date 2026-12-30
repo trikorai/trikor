@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **A PR contains only the files trikor patched:** the commit (and the dry-run diff) used to stage
+  everything in the clone (`git add -A --force`), so leftovers from a render or a chart build could
+  ride along. Now only the files the patchers wrote are staged, and a commit that would include any
+  other file is refused.
 - **`--timeout` and clean interrupts:** a global `--timeout` (e.g. `20m`; not for `serve`/`mcp`)
   stops a whole run and says so. Ctrl-C or SIGTERM now cancels git, helm and Prometheus calls and
   exits with code 130 after removing temporary clones and charts; a second Ctrl-C exits at once.

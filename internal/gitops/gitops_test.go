@@ -59,19 +59,19 @@ func TestCloneDiffResetCommitPush(t *testing.T) {
 		_ = os.WriteFile(filepath.Join(r.Dir(), "new.yaml"), []byte("x: 1\n"), 0o644)
 	}
 	write()
-	diff, err := r.Diff(ctx)
+	diff, err := r.Diff(ctx, []string{"a.yaml", "new.yaml"})
 	if err != nil || !strings.Contains(diff, "+cpu: 500m") || !strings.Contains(diff, "new.yaml") {
 		t.Fatalf("diff = %s, err = %v", diff, err)
 	}
 	if err := r.Reset(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if d, _ := r.Diff(ctx); d != "" {
+	if d, _ := r.Diff(ctx, []string{"a.yaml", "new.yaml"}); d != "" {
 		t.Errorf("diff after reset = %q", d)
 	}
 
 	write()
-	if err := r.Commit(ctx, "trikor: test"); err != nil {
+	if err := r.Commit(ctx, "trikor: test", []string{"a.yaml", "new.yaml"}); err != nil {
 		t.Fatal(err)
 	}
 	if moved, err := r.Push(ctx, "trikor/test", ""); err != nil || moved {
@@ -150,7 +150,7 @@ func TestIgnoredPathsAreHandled(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(r.Dir(), ".gitignore"), []byte("gen/\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Commit(ctx, "ignore gen"); err != nil {
+	if err := r.Commit(ctx, "ignore gen", []string{".gitignore"}); err != nil {
 		t.Fatal(err)
 	}
 	newFile := filepath.Join(r.Dir(), "gen", "patch.yaml")
@@ -163,7 +163,7 @@ func TestIgnoredPathsAreHandled(t *testing.T) {
 		}
 	}
 	write()
-	if diff, err := r.Diff(ctx); err != nil || !strings.Contains(diff, "gen/patch.yaml") {
+	if diff, err := r.Diff(ctx, []string{"gen/patch.yaml"}); err != nil || !strings.Contains(diff, "gen/patch.yaml") {
 		t.Fatalf("diff = %q, err = %v; want the ignored new file", diff, err)
 	}
 	if err := r.Reset(ctx); err != nil {
@@ -173,7 +173,7 @@ func TestIgnoredPathsAreHandled(t *testing.T) {
 		t.Fatal("Reset left the ignored file behind")
 	}
 	write()
-	if err := r.Commit(ctx, "patch"); err != nil {
+	if err := r.Commit(ctx, "patch", []string{"gen/patch.yaml"}); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := r.git(ctx, "ls-files", "gen/patch.yaml"); err != nil || out != "gen/patch.yaml" {
@@ -296,7 +296,7 @@ func TestPushLease(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(r.Dir(), "a.yaml"), []byte("cpu: 500m\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if err := r.Commit(ctx, "rightsize"); err != nil {
+		if err := r.Commit(ctx, "rightsize", []string{"a.yaml"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -324,5 +324,47 @@ func TestPushLease(t *testing.T) {
 	commit("trikor/raced")
 	if moved, err := r.Push(ctx, "trikor/raced", ""); err != nil || !moved {
 		t.Fatalf("appeared meanwhile: moved=%v err=%v, want moved", moved, err)
+	}
+}
+
+// Only the files the patchers wrote are diffed and committed: whatever else a render or a chart
+// build left in the clone (a stray file, an ignored download, another edit) stays out of the PR.
+func TestCommitOnlyPatchedFiles(t *testing.T) {
+	src := origin(t)
+	ctx := context.Background()
+	r, err := Clone(ctx, src, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Cleanup() }()
+	if err := r.Checkout(ctx, "trikor/only", "main"); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"a.yaml": "cpu: 500m\n", "stray.yaml": "x: 1\n", ".gitignore": "charts/\n", "charts/dep-1.0.0.tgz": "binary",
+	} {
+		p := filepath.Join(r.Dir(), name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	diff, err := r.Diff(ctx, []string{"a.yaml"})
+	if err != nil || !strings.Contains(diff, "+cpu: 500m") || strings.Contains(diff, "stray") || strings.Contains(diff, "gitignore") || strings.Contains(diff, "tgz") {
+		t.Fatalf("diff must show only a.yaml: %v\n%s", err, diff)
+	}
+	if err := r.Commit(ctx, "rightsize", []string{"a.yaml"}); err != nil {
+		t.Fatal(err)
+	}
+	files, err := r.git(ctx, "show", "--name-only", "--format=", "HEAD")
+	if err != nil || files != "a.yaml" {
+		t.Fatalf("committed files = %q, %v; want only a.yaml", files, err)
+	}
+	for _, bad := range [][]string{nil, {"../outside.yaml"}, {"/etc/passwd"}, {"-p"}, {"charts"}} {
+		if err := r.Commit(ctx, "bad", bad); err == nil {
+			t.Errorf("Commit(%q) must be refused", bad)
+		}
 	}
 }

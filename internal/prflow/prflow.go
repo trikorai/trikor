@@ -39,9 +39,9 @@ type Validator interface {
 type Repo interface {
 	Dir() string
 	Checkout(ctx context.Context, branch, base string) error
-	Diff(ctx context.Context) (string, error)
+	Diff(ctx context.Context, paths []string) (string, error)
 	Reset(ctx context.Context) error
-	Commit(ctx context.Context, msg string) error
+	Commit(ctx context.Context, msg string, paths []string) error
 	// Push force-pushes only over expect (the tip RemoteTip read; "" = must not exist); moved
 	// reports that the remote branch changed meanwhile, and nothing was pushed.
 	Push(ctx context.Context, branch, expect string) (moved bool, err error)
@@ -175,12 +175,17 @@ func (r Runner) runGroup(ctx context.Context, g Group) Result {
 		res.Err = fmt.Errorf("no patcher for format %q", g.Loc.Format)
 		return res
 	}
+	var files []string // what the patchers wrote: the only files diffed and committed
 	for i, rec := range g.Recs {
-		if err := r.applyOne(ctx, p, g.Locs[i], rec); err != nil {
+		wrote, err := r.applyOne(ctx, p, g.Locs[i], rec)
+		if err != nil {
 			res.Err = fmt.Errorf("%s: %w", rec.Workload, err)
 			return res
 		}
+		files = append(files, wrote...)
 	}
+	slices.Sort(files)
+	files = slices.Compact(files)
 	body := Body(g, id, r.Assumptions)
 	if r.Explain != nil && r.Open != nil {
 		if b, err := r.Explain.PRBody(ctx, g.Recs, body); err == nil && strings.TrimSpace(b) != "" {
@@ -193,7 +198,7 @@ func (r Runner) runGroup(ctx context.Context, g Group) Result {
 	}
 	res.Body = body
 	if r.Open == nil {
-		res.Diff, res.Err = r.Repo.Diff(ctx)
+		res.Diff, res.Err = r.Repo.Diff(ctx, files)
 		return res
 	}
 	// The branch is rebuilt from the base and force-pushed: never over a person's commits,
@@ -207,7 +212,7 @@ func (r Runner) runGroup(ctx context.Context, g Group) Result {
 		res.Skipped = fmt.Sprintf("branch %s was changed by someone else (%s): not overwritten; merge or close its PR, or delete the branch, before trikor updates it", res.Branch, who)
 		return res
 	}
-	if err := r.Repo.Commit(ctx, res.Title); err != nil {
+	if err := r.Repo.Commit(ctx, res.Title, files); err != nil {
 		res.Err = err
 		return res
 	}
@@ -240,28 +245,30 @@ func withBaseline(body string, g Group, id string, now time.Time) (string, error
 	return strings.TrimRight(body, "\n") + "\n\n" + m + "\n", nil
 }
 
-func (r Runner) applyOne(ctx context.Context, p Patcher, loc domain.SourceLocation, rec domain.Recommendation) error {
+// applyOne patches one workload and validates the render; it returns the files written.
+func (r Runner) applyOne(ctx context.Context, p Patcher, loc domain.SourceLocation, rec domain.Recommendation) ([]string, error) {
 	if !filepath.IsLocal(loc.FilePath) {
-		return fmt.Errorf("location %q is outside the repository", loc.FilePath)
+		return nil, fmt.Errorf("location %q is outside the repository", loc.FilePath)
 	}
 	if err := insideRepo(r.Repo.Dir(), loc); err != nil {
-		return err
+		return nil, err
 	}
 	before, err := r.Validator.Snapshot(ctx, r.Repo.Dir(), loc)
 	if err != nil {
-		return fmt.Errorf("render before: %w", err)
+		return nil, fmt.Errorf("render before: %w", err)
 	}
-	if _, err := p.Apply(r.Repo.Dir(), loc, rec); err != nil {
-		return fmt.Errorf("patch: %w", err)
+	wrote, err := p.Apply(r.Repo.Dir(), loc, rec)
+	if err != nil {
+		return nil, fmt.Errorf("patch: %w", err)
 	}
 	after, err := r.Validator.Snapshot(ctx, r.Repo.Dir(), loc)
 	if err != nil {
-		return fmt.Errorf("render after: %w", err)
+		return nil, fmt.Errorf("render after: %w", err)
 	}
 	if err := r.Validator.Check(before, after, loc, rec); err != nil {
-		return fmt.Errorf("validation failed, refusing to open a PR: %w", err)
+		return nil, fmt.Errorf("validation failed, refusing to open a PR: %w", err)
 	}
-	return nil
+	return wrote, nil
 }
 
 func (r Runner) patcherFor(f domain.SourceFormat) Patcher {

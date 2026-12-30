@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -69,15 +70,32 @@ func (r *Repo) Checkout(ctx context.Context, branch, base string) error {
 	return err
 }
 
-// Diff shows all working-tree changes, including new files.
+// Diff shows the working-tree changes to paths (repo-relative), including new files.
 //
 // The clone is fresh, so every ignored file in it was written by trikor (e.g. a patch under a
 // gitignored path): Diff, Commit and Reset therefore include ignored files (--force / -x).
-func (r *Repo) Diff(ctx context.Context) (string, error) {
-	if _, err := r.git(ctx, "add", "-A", "-N", "--force"); err != nil {
+func (r *Repo) Diff(ctx context.Context, paths []string) (string, error) {
+	if err := checkPaths(paths); err != nil {
+		return "", fmt.Errorf("diff: %w", err)
+	}
+	// --force: a new file under an ignored path (a Kustomize patch) must still show.
+	if _, err := r.git(ctx, append([]string{"add", "-N", "--force", "--"}, paths...)...); err != nil {
 		return "", err
 	}
-	return r.git(ctx, "--no-pager", "diff", "--no-color")
+	return r.git(ctx, append([]string{"--no-pager", "diff", "--no-color", "--"}, paths...)...)
+}
+
+// checkPaths: at least one path, each repo-relative and inside the repo.
+func checkPaths(paths []string) error {
+	if len(paths) == 0 {
+		return errors.New("no files to stage")
+	}
+	for _, p := range paths {
+		if !filepath.IsLocal(p) || strings.HasPrefix(p, "-") {
+			return fmt.Errorf("path %q is not a file inside the repository", p)
+		}
+	}
+	return nil
 }
 
 // Reset discards all working-tree changes.
@@ -89,12 +107,30 @@ func (r *Repo) Reset(ctx context.Context) error {
 	return err
 }
 
-// Commit stages everything and commits as trikor.
-func (r *Repo) Commit(ctx context.Context, msg string) error {
-	if _, err := r.git(ctx, "add", "-A", "--force"); err != nil {
+// Commit stages exactly paths (the files the patchers wrote) and commits them as trikor. Anything
+// else in the clone (a render's leftovers, a downloaded chart) stays out; a path that staged other
+// files (a directory) is refused.
+func (r *Repo) Commit(ctx context.Context, msg string, paths []string) error {
+	if err := checkPaths(paths); err != nil {
+		return fmt.Errorf("commit: %w", err)
+	}
+	if _, err := r.git(ctx, append([]string{"add", "--force", "--"}, paths...)...); err != nil {
 		return err
 	}
-	_, err := r.git(ctx, "-c", "user.name="+AuthorName, "-c", "user.email="+AuthorEmail, "commit", "-q", "-m", msg)
+	staged, err := r.git(ctx, "diff", "--cached", "--name-only", "--no-renames")
+	if err != nil {
+		return err
+	}
+	want := map[string]bool{}
+	for _, p := range paths {
+		want[filepath.ToSlash(filepath.Clean(p))] = true
+	}
+	for f := range strings.SplitSeq(staged, "\n") {
+		if f != "" && !want[f] {
+			return fmt.Errorf("commit: %q would be committed but no patcher wrote it", f)
+		}
+	}
+	_, err = r.git(ctx, "-c", "user.name="+AuthorName, "-c", "user.email="+AuthorEmail, "commit", "-q", "-m", msg)
 	return err
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -79,6 +80,8 @@ type fakeRepo struct {
 	tip       string // RemoteTip's sha
 	moved     bool   // Push reports the lease refused
 	pushedAt  string // the lease Push was given
+	diffed    []string
+	committed []string
 }
 
 func (f *fakeRepo) Dir() string {
@@ -91,13 +94,17 @@ func (f *fakeRepo) Checkout(_ context.Context, b, base string) error {
 	f.log = append(f.log, "checkout "+b+" "+base)
 	return nil
 }
-func (f *fakeRepo) Diff(context.Context) (string, error) { return f.dirtyDiff, nil }
+func (f *fakeRepo) Diff(_ context.Context, paths []string) (string, error) {
+	f.diffed = paths
+	return f.dirtyDiff, nil
+}
 func (f *fakeRepo) RemoteTip(context.Context, string) (string, string, error) {
 	return f.tip, f.foreign, nil
 }
 func (f *fakeRepo) Reset(context.Context) error { f.log = append(f.log, "reset"); return nil }
-func (f *fakeRepo) Commit(_ context.Context, m string) error {
+func (f *fakeRepo) Commit(_ context.Context, m string, paths []string) error {
 	f.log = append(f.log, "commit "+m)
+	f.committed = paths
 	return nil
 }
 func (f *fakeRepo) Push(_ context.Context, b, expect string) (bool, error) {
@@ -112,14 +119,17 @@ func (f *fakeRepo) Push(_ context.Context, b, expect string) (bool, error) {
 	return false, nil
 }
 
-type fakePatcher struct{ applied int }
+type fakePatcher struct {
+	applied int
+	extra   []string // more files Apply reports writing (a Kustomize patch file)
+}
 
 func (*fakePatcher) Supports(f domain.SourceFormat) bool {
 	return f == domain.Manifest || f == domain.Kustomize
 }
-func (p *fakePatcher) Apply(string, domain.SourceLocation, domain.Recommendation) ([]string, error) {
+func (p *fakePatcher) Apply(_ string, loc domain.SourceLocation, _ domain.Recommendation) ([]string, error) {
 	p.applied++
-	return []string{"f"}, nil
+	return append([]string{loc.FilePath}, p.extra...), nil
 }
 
 type fakeValidator struct{ fail bool }
@@ -153,6 +163,9 @@ func TestRunDryRun(t *testing.T) {
 	if p.applied != 1 || strings.Join(repo.log, "|") != "checkout "+res[0].Branch+" main|reset" {
 		t.Errorf("log = %v", repo.log)
 	}
+	if !slices.Equal(repo.diffed, []string{"apps/shop.yaml"}) {
+		t.Errorf("diffed %v, want only the patched file", repo.diffed)
+	}
 	if !strings.HasPrefix(res[0].Branch, "trikor/shop-checkout-") {
 		t.Errorf("branch = %s", res[0].Branch)
 	}
@@ -167,9 +180,13 @@ func TestRunCreatePR(t *testing.T) {
 		return "https://github.com/acme/gitops/pull/7", nil
 	}
 	g := group(rec("checkout", 24.8, domain.High), rec("cart", 10, domain.Medium))
-	res := Runner{Repo: repo, Base: "main", Patchers: []Patcher{&fakePatcher{}}, Validator: fakeValidator{}, Open: open}.Run(context.Background(), []Group{g})
+	res := Runner{Repo: repo, Base: "main", Patchers: []Patcher{&fakePatcher{extra: []string{"apps/patch.yaml"}}}, Validator: fakeValidator{}, Open: open}.Run(context.Background(), []Group{g})
 	if res[0].Err != nil || res[0].PRURL == "" {
 		t.Fatalf("res = %+v", res[0])
+	}
+	// Two workloads in one file: each file once, sorted; nothing else is committed.
+	if !slices.Equal(repo.committed, []string{"apps/patch.yaml", "apps/shop.yaml"}) {
+		t.Errorf("committed %v, want exactly the patched files", repo.committed)
 	}
 	if !strings.Contains(gotBody, gotMarker) || !strings.HasPrefix(gotMarker, "<!-- trikor:id=") {
 		t.Errorf("marker %q not in body", gotMarker)
