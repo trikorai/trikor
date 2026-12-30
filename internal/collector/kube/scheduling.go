@@ -44,11 +44,19 @@ type NodeTaint struct{ Key, Value, Effect string }
 // PodToleration is a pod toleration.
 type PodToleration struct{ Key, Operator, Value, Effect string }
 
-// PodContainer is one long-running container's requests (app containers and native sidecars).
+// PodContainer is one long-running container's requests (app containers and native sidecars),
+// as the scheduler counts them (during an in-place resize, the larger of spec and running).
 type PodContainer struct {
 	Name     string
 	CPUMilli int64
 	MemBytes int64
+	Sidecar  bool // native sidecar; sidecars follow the app containers, in declaration order
+}
+
+// InitStep is a regular init container; it runs alongside the first SidecarsBefore sidecars.
+type InitStep struct {
+	CPUMilli, MemBytes int64
+	SidecarsBefore     int
 }
 
 // SchedPod is a scheduled, unfinished pod.
@@ -58,8 +66,9 @@ type SchedPod struct {
 	Controller            string             // controller owner kind; "" = bare pod
 	Mirror                bool               // static pod
 	Containers            []PodContainer
-	InitCPUMilli          int64 // largest regular init container
-	InitMemBytes          int64
+	InitSteps             []InitStep
+	PodCPUMilli           int64 // pod-level requests (spec.resources); 0 = not set
+	PodMemBytes           int64
 	OverheadCPUMilli      int64
 	OverheadMemBytes      int64
 	NodeSelector          map[string]string
@@ -142,16 +151,25 @@ func schedPodOf(p corev1.Pod) SchedPod {
 		out.Controller = o.Kind
 		out.Workload = workloadOf(p, *o)
 	}
+	infeasible := slices.ContainsFunc(p.Status.Conditions, func(c corev1.PodCondition) bool {
+		return c.Type == corev1.PodResizePending && c.Status == corev1.ConditionTrue && c.Reason == corev1.PodReasonInfeasible
+	})
 	for _, c := range p.Spec.Containers {
-		out.Containers = append(out.Containers, podContainer(c))
+		out.Containers = append(out.Containers, podContainer(c, statusOf(p.Status.ContainerStatuses, c.Name), infeasible))
 	}
+	sidecars := 0
 	for _, c := range p.Spec.InitContainers {
+		pc := podContainer(c, statusOf(p.Status.InitContainerStatuses, c.Name), infeasible)
 		if c.RestartPolicy != nil && *c.RestartPolicy == corev1.ContainerRestartPolicyAlways {
-			out.Containers = append(out.Containers, podContainer(c)) // native sidecar: runs alongside
+			pc.Sidecar = true // native sidecar: starts here and runs alongside everything after it
+			out.Containers = append(out.Containers, pc)
+			sidecars++
 			continue
 		}
-		out.InitCPUMilli = max(out.InitCPUMilli, c.Resources.Requests.Cpu().MilliValue())
-		out.InitMemBytes = max(out.InitMemBytes, c.Resources.Requests.Memory().Value())
+		out.InitSteps = append(out.InitSteps, InitStep{CPUMilli: pc.CPUMilli, MemBytes: pc.MemBytes, SidecarsBefore: sidecars})
+	}
+	if r := p.Spec.Resources; r != nil {
+		out.PodCPUMilli, out.PodMemBytes = r.Requests.Cpu().MilliValue(), r.Requests.Memory().Value()
 	}
 	out.OverheadCPUMilli = p.Spec.Overhead.Cpu().MilliValue()
 	out.OverheadMemBytes = p.Spec.Overhead.Memory().Value()
@@ -233,8 +251,34 @@ func MatchBudgets(pods []SchedPod, budgets []Budget) {
 	}
 }
 
-func podContainer(c corev1.Container) PodContainer {
-	return PodContainer{Name: c.Name, CPUMilli: c.Resources.Requests.Cpu().MilliValue(), MemBytes: c.Resources.Requests.Memory().Value()}
+func statusOf(st []corev1.ContainerStatus, name string) *corev1.ContainerStatus {
+	for i := range st {
+		if st[i].Name == name {
+			return &st[i]
+		}
+	}
+	return nil
+}
+
+// podContainer is the scheduler's request for c: the spec, or during an in-place resize the
+// larger of spec and what runs (only what runs when the resize is infeasible).
+func podContainer(c corev1.Container, cs *corev1.ContainerStatus, infeasible bool) PodContainer {
+	cpu, mem := c.Resources.Requests.Cpu().MilliValue(), c.Resources.Requests.Memory().Value()
+	if cs != nil {
+		var rc, rm int64
+		if cs.Resources != nil {
+			rc, rm = cs.Resources.Requests.Cpu().MilliValue(), cs.Resources.Requests.Memory().Value()
+		}
+		rc, rm = max(rc, cs.AllocatedResources.Cpu().MilliValue()), max(rm, cs.AllocatedResources.Memory().Value())
+		running := rc > 0 || rm > 0
+		switch {
+		case infeasible && running:
+			cpu, mem = rc, rm
+		case running:
+			cpu, mem = max(cpu, rc), max(mem, rm)
+		}
+	}
+	return PodContainer{Name: c.Name, CPUMilli: cpu, MemBytes: mem}
 }
 
 // workloadOf resolves the owning workload. A ReplicaSet is named <deployment>-<pod-template-hash>,

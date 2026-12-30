@@ -215,7 +215,7 @@ func TestSimulate(t *testing.T) {
 		{
 			name: "an init container larger than the app sets the pod's request",
 			mutate: func(n []Node, p []Pod) ([]Node, []Pod) {
-				p[1].InitCPUMilli = 1700 // api-1 counts 1700m, so b stays above the threshold
+				p[1].InitSteps = []InitStep{{CPUMilli: 1700}} // api-1 counts 1700m, so b stays above the threshold
 				return n, p
 			},
 			recs: []domain.Recommendation{rec("shop", "api", 600, 1)},
@@ -477,5 +477,68 @@ func TestSimulateAutoscalerBlockers(t *testing.T) {
 				t.Errorf("assumptions missing %q:\n%s", tt.assumption, strings.Join(got.Assumptions, "\n"))
 			}
 		})
+	}
+}
+
+// The scheduler's pod request (KEP-753 sidecars, KEP-2837 pod-level resources), per resource:
+// max(apps + all sidecars, each regular init + the sidecars started before it) + overhead.
+func TestPodRequestFormula(t *testing.T) {
+	app := Container{Name: "app", CPUMilli: 500, MemBytes: 100}
+	side := func(name string, cpu, mem int64) Container {
+		return Container{Name: name, CPUMilli: cpu, MemBytes: mem, Sidecar: true}
+	}
+	tests := []struct {
+		name             string
+		pod              Pod
+		wantCPU, wantMem int64
+	}{
+		{name: "apps only", pod: Pod{Containers: []Container{app}}, wantCPU: 500, wantMem: 100},
+		{name: "a large init container", pod: Pod{Containers: []Container{app}, InitSteps: []InitStep{{CPUMilli: 800, MemBytes: 50}}},
+			wantCPU: 800, wantMem: 100},
+		{
+			// proxy starts first and keeps running while migrate (600m) runs: 600 + 200 = 800 > 700.
+			name: "an init container runs alongside the sidecars declared before it",
+			pod: Pod{Containers: []Container{app, side("proxy", 200, 10)},
+				InitSteps: []InitStep{{CPUMilli: 600, MemBytes: 10, SidecarsBefore: 1}}},
+			wantCPU: 800, wantMem: 110,
+		},
+		{
+			name: "a sidecar declared after the init container does not count during it",
+			pod: Pod{Containers: []Container{app, side("proxy", 200, 10)},
+				InitSteps: []InitStep{{CPUMilli: 600, MemBytes: 10, SidecarsBefore: 0}}},
+			wantCPU: 700, wantMem: 110,
+		},
+		{
+			name: "two sidecars, the init between them",
+			pod: Pod{Containers: []Container{app, side("a", 100, 0), side("b", 300, 0)},
+				InitSteps: []InitStep{{CPUMilli: 850, SidecarsBefore: 1}}},
+			wantCPU: 950, wantMem: 100,
+		},
+		{
+			name: "pod-level requests replace the containers' sum; overhead still adds",
+			pod: Pod{Containers: []Container{app}, InitSteps: []InitStep{{CPUMilli: 900}},
+				PodCPUMilli: 2000, OverheadCPUMilli: 50, OverheadMemBytes: 5},
+			wantCPU: 2050, wantMem: 105,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cpu, mem := request(tt.pod)
+			if cpu != tt.wantCPU || mem != tt.wantMem {
+				t.Errorf("request = %dm %d, want %dm %d", cpu, mem, tt.wantCPU, tt.wantMem)
+			}
+		})
+	}
+}
+
+// A recommendation for a sidecar changes the init-phase term too.
+func TestApplyRecommendsSidecar(t *testing.T) {
+	ref := domain.WorkloadRef{Namespace: "shop", Kind: domain.Deployment, Name: "api"}
+	p := Pod{Workload: ref, Controller: "ReplicaSet",
+		Containers: []Container{{Name: "app", CPUMilli: 100}, {Name: "proxy", CPUMilli: 400, Sidecar: true}},
+		InitSteps:  []InitStep{{CPUMilli: 300, SidecarsBefore: 1}}}
+	r := domain.Recommendation{Workload: ref, Containers: []domain.ContainerRec{{Container: "proxy", Proposed: domain.Resources{CPURequestMilli: 100}}}}
+	if cpu, _ := request(apply([]Pod{p}, []domain.Recommendation{r})[0]); cpu != 400 {
+		t.Errorf("after the sidecar drops to 100m: request = %dm, want 400m (init 300 + sidecar 100)", cpu)
 	}
 }

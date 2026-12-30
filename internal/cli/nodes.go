@@ -65,13 +65,16 @@ func readSnapshot(ctx context.Context, inv Inventory, rates RatesFunc) *schedSna
 		cp := consolidate.Pod{
 			Namespace: p.Namespace, Name: p.Name, Node: p.Node, Workload: p.Workload,
 			Controller: p.Controller, Mirror: p.Mirror,
-			InitCPUMilli: p.InitCPUMilli, InitMemBytes: p.InitMemBytes,
+			PodCPUMilli: p.PodCPUMilli, PodMemBytes: p.PodMemBytes,
 			OverheadCPUMilli: p.OverheadCPUMilli, OverheadMemBytes: p.OverheadMemBytes,
 			NodeSelector: p.NodeSelector, HardConstraints: p.HardConstraints, Zonal: p.Zonal,
 			SafeToEvict: p.SafeToEvict, DoNotDisrupt: p.DoNotDisrupt, LocalStorage: p.LocalStorage, PDBs: p.PDBs,
 		}
 		for _, c := range p.Containers {
-			cp.Containers = append(cp.Containers, consolidate.Container{Name: c.Name, CPUMilli: c.CPUMilli, MemBytes: c.MemBytes})
+			cp.Containers = append(cp.Containers, consolidate.Container{Name: c.Name, CPUMilli: c.CPUMilli, MemBytes: c.MemBytes, Sidecar: c.Sidecar})
+		}
+		for _, s := range p.InitSteps {
+			cp.InitSteps = append(cp.InitSteps, consolidate.InitStep{CPUMilli: s.CPUMilli, MemBytes: s.MemBytes, SidecarsBefore: s.SidecarsBefore})
 		}
 		for _, t := range p.Tolerations {
 			cp.Tolerations = append(cp.Tolerations, consolidate.Toleration{Key: t.Key, Operator: t.Operator, Value: t.Value, Effect: t.Effect})

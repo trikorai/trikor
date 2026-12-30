@@ -9,6 +9,11 @@
   (`consolidation.skipNodesWithSystemPods` / `skipNodesWithLocalStorage`, default true). Each
   blocker is named in the assumptions. RBAC: the chart and `deploy/rbac` now grant read-only
   `poddisruptionbudgets` (`policy`); without it the estimate says PDBs were not checked.
+- **Node estimate counts pod requests like the scheduler:** a regular init container now runs
+  alongside the native sidecars declared before it (before, it was compared with the app
+  containers alone), pod-level `spec.resources.requests` replace the containers' sum, and during an
+  in-place resize the larger of spec and running requests counts (what runs, when the resize is
+  infeasible). Before, some pods were undercounted, which could overstate freeable nodes.
 
 ## v0.3.3 (2026-12-29)
 

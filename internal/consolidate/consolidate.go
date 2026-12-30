@@ -44,6 +44,13 @@ type Container struct {
 	Name     string
 	CPUMilli int64
 	MemBytes int64
+	Sidecar  bool // a native sidecar (restartable init container); sidecars keep declaration order
+}
+
+// InitStep is a regular init container: it runs alongside the first SidecarsBefore sidecars.
+type InitStep struct {
+	CPUMilli, MemBytes int64
+	SidecarsBefore     int
 }
 
 // Pod is one scheduled pod.
@@ -55,7 +62,9 @@ type Pod struct {
 	Mirror     bool   // a static pod
 	Containers []Container
 	// The largest init container and the RuntimeClass overhead, as the scheduler counts them.
-	InitCPUMilli, InitMemBytes         int64
+	InitSteps []InitStep
+	// PodCPUMilli, PodMemBytes: pod-level requests (spec.resources); 0 = not set.
+	PodCPUMilli, PodMemBytes           int64
 	OverheadCPUMilli, OverheadMemBytes int64
 	NodeSelector                       map[string]string
 	Tolerations                        []Toleration
@@ -228,12 +237,39 @@ func sameWorkload(a, b domain.WorkloadRef) bool {
 }
 
 // request is what the scheduler counts for a pod: max(app containers, largest init) + overhead.
+// request is the scheduler's pod request, per resource: pod-level requests when set; otherwise
+// max(apps + all sidecars, each regular init + the sidecars started before it). Plus overhead.
 func request(p Pod) (cpu, mem int64) {
+	var sideCPU, sideMem []int64 // running sums over sidecars, in declaration order
 	for _, c := range p.Containers {
-		cpu += c.CPUMilli
-		mem += c.MemBytes
+		cpu, mem = cpu+c.CPUMilli, mem+c.MemBytes
+		if c.Sidecar {
+			sideCPU = append(sideCPU, last(sideCPU)+c.CPUMilli)
+			sideMem = append(sideMem, last(sideMem)+c.MemBytes)
+		}
 	}
-	return max(cpu, p.InitCPUMilli) + p.OverheadCPUMilli, max(mem, p.InitMemBytes) + p.OverheadMemBytes
+	for _, s := range p.InitSteps {
+		n := min(s.SidecarsBefore, len(sideCPU))
+		var bc, bm int64
+		if n > 0 {
+			bc, bm = sideCPU[n-1], sideMem[n-1]
+		}
+		cpu, mem = max(cpu, s.CPUMilli+bc), max(mem, s.MemBytes+bm)
+	}
+	if p.PodCPUMilli > 0 {
+		cpu = p.PodCPUMilli
+	}
+	if p.PodMemBytes > 0 {
+		mem = p.PodMemBytes
+	}
+	return cpu + p.OverheadCPUMilli, mem + p.OverheadMemBytes
+}
+
+func last(s []int64) int64 {
+	if len(s) == 0 {
+		return 0
+	}
+	return s[len(s)-1]
 }
 
 type state struct {

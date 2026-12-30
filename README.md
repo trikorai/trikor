@@ -476,7 +476,9 @@ nodes: 1 could be freed (estimate; pool ng-1: ip-10-0-3-17, ~$70.08/month list p
 - trikor models the autoscaler's scale-down check. A node counts when its requested CPU and memory are
   under `utilizationThreshold` of allocatable and all its pods fit on the other nodes of its pool. It
   respects allocatable CPU, memory and pod count, `nodeSelector`, taints, cordoned nodes, and zones
-  for pods with volumes. DaemonSet pods don't move; bare and static pods keep their node.
+  for pods with volumes. DaemonSet pods don't move; bare and static pods keep their node. Pod
+  requests are counted the way the scheduler counts them: init containers and native sidecars,
+  pod-level `resources`, pod overhead, and in-place resizes in progress.
 - **Only the difference is credited.** trikor counts the freeable nodes with today's requests and
   again with the proposed ones, and reports `after − before`. A node that is already freeable today
   is kept by something trikor can't see, so it's never claimed.

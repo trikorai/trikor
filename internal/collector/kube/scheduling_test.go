@@ -3,6 +3,7 @@ package kube
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -124,8 +125,9 @@ func TestSchedulingSnapshot(t *testing.T) {
 	if len(api.Containers) != 2 || api.Containers[0].Name != "app" || api.Containers[0].CPUMilli != 250 || api.Containers[1].Name != "proxy" || api.Containers[1].CPUMilli != 100 {
 		t.Errorf("app + native sidecar containers = %+v", api.Containers)
 	}
-	if api.InitCPUMilli != 1000 || api.InitMemBytes != 1<<30 {
-		t.Errorf("largest init = %dm %d", api.InitCPUMilli, api.InitMemBytes)
+	// migrate is declared before proxy, so it runs with no sidecar.
+	if len(api.InitSteps) != 1 || api.InitSteps[0] != (InitStep{CPUMilli: 1000, MemBytes: 1 << 30, SidecarsBefore: 0}) || !api.Containers[1].Sidecar || api.Containers[0].Sidecar {
+		t.Errorf("init steps = %+v, containers = %+v", api.InitSteps, api.Containers)
 	}
 	if api.NodeSelector["disk"] != "ssd" || len(api.Tolerations) != 1 || api.Tolerations[0].Operator != "Exists" {
 		t.Errorf("selector/tolerations = %+v %+v", api.NodeSelector, api.Tolerations)
@@ -248,5 +250,69 @@ func TestDisruptionBudgetsForbidden(t *testing.T) {
 	_, err := NewInventory(cs, nil, "kind-gitsize").DisruptionBudgets(context.Background())
 	if !errors.Is(err, ErrForbidden) {
 		t.Fatalf("err = %v, want ErrForbidden", err)
+	}
+}
+
+// The scheduler's view of requests: sidecar order, pod-level resources, in-place resize.
+func TestSchedulingSnapshotRequests(t *testing.T) {
+	ctrl := true
+	rs := &metav1.OwnerReference{Kind: "ReplicaSet", Name: "a-1", Controller: &ctrl}
+	always := corev1.ContainerRestartPolicyAlways
+	app := corev1.Container{Name: "app", Resources: req("500m", "1Gi")}
+
+	ordered := schedPod("shop", "ordered", "n1", rs, nil, corev1.PodSpec{
+		InitContainers: []corev1.Container{
+			{Name: "mesh", Resources: req("200m", "64Mi"), RestartPolicy: &always},
+			{Name: "migrate", Resources: req("600m", "256Mi")},
+			{Name: "log", Resources: req("50m", "32Mi"), RestartPolicy: &always},
+			{Name: "warm", Resources: req("100m", "64Mi")},
+		},
+		Containers: []corev1.Container{app},
+	})
+	podLevel := schedPod("shop", "podlevel", "n1", rs, nil, corev1.PodSpec{
+		Containers: []corev1.Container{app},
+		Resources:  &corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}},
+	})
+	status := func(cpu, mem string) corev1.ContainerStatus {
+		r := req(cpu, mem)
+		return corev1.ContainerStatus{Name: "app", Resources: &r}
+	}
+	// Spec resized down to 500m, still running at 900m: the scheduler counts the larger.
+	resizing := schedPod("shop", "resizing", "n1", rs, nil, corev1.PodSpec{Containers: []corev1.Container{app}})
+	resizing.Status.ContainerStatuses = []corev1.ContainerStatus{status("900m", "512Mi")}
+	// An infeasible resize up to 500m: the scheduler counts what runs (300m).
+	infeasible := schedPod("shop", "infeasible", "n1", rs, nil, corev1.PodSpec{Containers: []corev1.Container{app}})
+	infeasible.Status.ContainerStatuses = []corev1.ContainerStatus{status("300m", "2Gi")}
+	infeasible.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodResizePending, Status: corev1.ConditionTrue, Reason: corev1.PodReasonInfeasible}}
+
+	cs := fake.NewClientset(schedNode("n1", nil), ordered, podLevel, resizing, infeasible)
+	_, pods, err := NewInventory(cs, nil, "kind-gitsize").SchedulingSnapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	by := map[string]SchedPod{}
+	for _, p := range pods {
+		by[p.Name] = p
+	}
+	o := by["ordered"]
+	names := []string{}
+	for _, c := range o.Containers {
+		names = append(names, fmt.Sprintf("%s:%v", c.Name, c.Sidecar))
+	}
+	if !slices.Equal(names, []string{"app:false", "mesh:true", "log:true"}) {
+		t.Errorf("containers = %v, want apps then sidecars in declaration order", names)
+	}
+	want := []InitStep{{CPUMilli: 600, MemBytes: 256 << 20, SidecarsBefore: 1}, {CPUMilli: 100, MemBytes: 64 << 20, SidecarsBefore: 2}}
+	if !slices.Equal(o.InitSteps, want) {
+		t.Errorf("init steps = %+v, want %+v", o.InitSteps, want)
+	}
+	if p := by["podlevel"]; p.PodCPUMilli != 2000 || p.PodMemBytes != 0 {
+		t.Errorf("pod-level = %dm %d", p.PodCPUMilli, p.PodMemBytes)
+	}
+	if c := by["resizing"].Containers[0]; c.CPUMilli != 900 || c.MemBytes != 1<<30 {
+		t.Errorf("resizing: %dm %d, want max(spec, running) = 900m 1Gi", c.CPUMilli, c.MemBytes)
+	}
+	if c := by["infeasible"].Containers[0]; c.CPUMilli != 300 || c.MemBytes != 2<<30 {
+		t.Errorf("infeasible resize: %dm %d, want what runs = 300m 2Gi", c.CPUMilli, c.MemBytes)
 	}
 }
