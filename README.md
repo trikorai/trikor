@@ -361,6 +361,11 @@ shows potential savings and idle cost over time, idle cost by namespace, request
 used per container, and why workloads are skipped. The optional PrometheusRule alerts when scans fail
 or go stale, and, if you set `prometheusRule.savingsThreshold`, when savings pass a dollar amount.
 
+`/metrics` has no authentication. To let only your Prometheus reach it, set
+`serve.networkPolicy.enabled=true`; by default it allows the `monitoring` namespace
+(`serve.networkPolicy.from` takes standard NetworkPolicy peers). It restricts ingress only, and needs
+a CNI that enforces NetworkPolicy.
+
 To open PRs on a schedule from the cluster, enable the CronJob (`prs.enabled=true`, `prs.repo=...`,
 a Secret with `GITHUB_TOKEN`). It runs as a dry run until you set `prs.createPR=true`. Each run
 stops after `prs.timeout` (default `30m`); on the CLI, `--timeout` does the same for any command

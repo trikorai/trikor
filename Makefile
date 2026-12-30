@@ -47,6 +47,11 @@ chart: build
 	helm lint charts/trikor
 	helm lint charts/trikor -f charts/trikor/ci/all-on-values.yaml
 	helm template trikor charts/trikor >/dev/null
+	@helm template trikor charts/trikor --show-only templates/networkpolicy.yaml 2>/dev/null | grep -q NetworkPolicy \
+	  && { echo "networkPolicy must be off by default"; exit 1; } || true
+	helm template trikor charts/trikor -f charts/trikor/ci/all-on-values.yaml --show-only templates/networkpolicy.yaml | grep -q 'kind: NetworkPolicy'
+	@! helm template trikor charts/trikor --set serve.networkPolicy.enabled=true --set 'serve.networkPolicy.from=null' >/dev/null 2>&1 \
+	  || { echo "an empty networkPolicy.from must be refused"; exit 1; }
 	@for v in "" "-f charts/trikor/ci/all-on-values.yaml"; do \
 	  helm template trikor charts/trikor $$v --show-only templates/configmap.yaml \
 	    | sed -n '/\.trikor\.yaml: |/,$$ s/^    //p' > bin/chart-config.yaml && \

@@ -1,0 +1,26 @@
+{{- if and .Values.serve.enabled .Values.serve.networkPolicy.enabled }}
+{{- if not .Values.serve.networkPolicy.from }}
+{{- fail "serve.networkPolicy.from must list who may scrape /metrics (an empty list would allow everyone)" }}
+{{- end }}
+# /metrics has no authentication: only the listed sources may reach it, and only on its port.
+# Ingress only; egress (API server, Prometheus, Git host) is not restricted.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "trikor.fullname" . }}
+  labels:
+    {{- include "trikor.labels" . | nindent 4 }}
+    app.kubernetes.io/component: serve
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "trikor.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: serve
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        {{- toYaml .Values.serve.networkPolicy.from | nindent 8 }}
+      ports:
+        - port: http
+          protocol: TCP
+{{- end }}

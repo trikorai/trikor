@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Chart: optional NetworkPolicy for `/metrics`** (`serve.networkPolicy.enabled`, off by default):
+  ingress to the serve pods only on the metrics port, only from `serve.networkPolicy.from`
+  (default: the `monitoring` namespace). An empty `from` is refused, since it would allow everyone.
 - **The GitHub Action verifies the release signature:** before trusting `checksums.txt`, it checks
   the release's keyless cosign bundle against trikor's release workflow for that exact tag, so a
   tampered release (archive and checksums swapped together) is refused. It uses the runner's

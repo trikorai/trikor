@@ -51,6 +51,14 @@ serve:
     interval: 5m
     scrapeTimeout: 30s
     labels: {} # e.g. release: kube-prometheus-stack, if your Prometheus selects by label
+  # /metrics is unauthenticated. Enable to let only these sources reach it (needs a CNI that
+  # enforces NetworkPolicy). Ingress to the serve pods only; egress is not restricted.
+  networkPolicy:
+    enabled: false
+    from:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: monitoring
 
 # Alerts on trikor itself (scan failing / stale) and on available savings. Needs Operator CRDs.
 prometheusRule:

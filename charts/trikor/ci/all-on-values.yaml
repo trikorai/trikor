@@ -7,6 +7,8 @@ config:
     cpuHeadroom: 0.25
     minMonthlySaving: 2
 serve:
+  networkPolicy:
+    enabled: true
   serviceMonitor:
     enabled: true
     labels:
