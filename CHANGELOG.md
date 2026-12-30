@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **The GitHub Action verifies the release signature:** before trusting `checksums.txt`, it checks
+  the release's keyless cosign bundle against trikor's release workflow for that exact tag, so a
+  tampered release (archive and checksums swapped together) is refused. It uses the runner's
+  `cosign`, or downloads cosign v3.1.7 and checks it against a SHA-256 fixed in the action. New
+  input `verify-signature` (default `true`).
 - **The Action's PR comment can't mention people or inject HTML:** workload names, file paths and
   messages come from the PR's own files. Names and paths are now code spans (the fence grows past
   any backtick inside), and prose gets a zero-width space after `@`, with `<`/`>` as entities and

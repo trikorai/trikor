@@ -87,8 +87,13 @@ func ghEnv(t *testing.T) map[string]string {
 
 // --- install.sh ---
 
-// releaseServer serves trikor_<v>_<os>_<arch>.tar.gz and checksums.txt like a GitHub release.
+// releaseServer serves trikor_<v>_<os>_<arch>.tar.gz, checksums.txt and its Sigstore bundle like
+// a GitHub release.
 func releaseServer(t *testing.T, version string, corrupt bool) *httptest.Server {
+	return releaseServerWith(t, version, corrupt, true)
+}
+
+func releaseServerWith(t *testing.T, version string, corrupt, bundle bool) *httptest.Server {
 	t.Helper()
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
@@ -121,6 +126,9 @@ func releaseServer(t *testing.T, version string, corrupt bool) *httptest.Server 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v"+version+"/"+name, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(archive) })
 	mux.HandleFunc("/v"+version+"/checksums.txt", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(sums)) })
+	if bundle {
+		mux.HandleFunc("/v"+version+"/checksums.txt.sigstore.json", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"bundle":1}`)) })
+	}
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return srv
@@ -153,6 +161,7 @@ func TestInstall(t *testing.T) {
 			env["ACTION_REF"], env["INPUT_VERSION"] = tt.ref, tt.version
 			env["RUNNER_OS"], env["RUNNER_ARCH"] = tt.os, tt.arch
 			env["TRIKOR_DOWNLOAD_BASE"] = srv.URL
+			env["_PATH"], env["COSIGN_LOG"] = fakeCosign(t, 0)
 			out, code := run(t, "install.sh", env)
 			if tt.wantFail {
 				if code == 0 || !strings.Contains(out, tt.want) {
@@ -172,6 +181,87 @@ func TestInstall(t *testing.T) {
 				t.Fatalf("installed %q runs as %q, %v", bin, got, err)
 			}
 		})
+	}
+}
+
+// fakeCosign puts a cosign on PATH that logs its arguments and exits with code.
+func fakeCosign(t *testing.T, code int) (dir, log string) {
+	t.Helper()
+	dir = t.TempDir()
+	log = filepath.Join(t.TempDir(), "cosign.log")
+	writeExec(t, dir, "cosign", fmt.Sprintf("echo \"$*\" >> %q\nexit %d\n", log, code))
+	return dir, log
+}
+
+// The release's checksums.txt is trusted only after cosign verifies its Sigstore bundle against
+// trikor's release workflow for that exact tag.
+func TestInstallVerifiesSignature(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("bash steps")
+	}
+	tests := []struct {
+		name       string
+		cosignExit int
+		noBundle   bool
+		verify     string // INPUT_VERIFY_SIGNATURE
+		want       string
+		wantFail   bool
+		wantCalled bool
+	}{
+		{name: "verified", want: "checksum and signature verified", wantCalled: true},
+		{name: "explicitly on", verify: "true", want: "checksum and signature verified", wantCalled: true},
+		{name: "bad signature: refused", cosignExit: 1, want: "signature verification failed", wantFail: true, wantCalled: true},
+		{name: "no bundle in the release: refused", noBundle: true, want: "checksums.txt.sigstore.json", wantFail: true},
+		{name: "turned off: checksum only, and says so", verify: "false", want: "signature not verified"},
+		{name: "invalid value: refused", verify: "maybe", want: "verify-signature must be true or false", wantFail: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := releaseServerWith(t, "0.3.0", false, !tt.noBundle)
+			env := ghEnv(t)
+			env["ACTION_REF"], env["RUNNER_OS"], env["RUNNER_ARCH"] = "v0.3.0", "Linux", "X64"
+			env["TRIKOR_DOWNLOAD_BASE"], env["INPUT_VERIFY_SIGNATURE"] = srv.URL, tt.verify
+			env["_PATH"], env["COSIGN_LOG"] = fakeCosign(t, tt.cosignExit)
+			out, code := run(t, "install.sh", env)
+			if (code != 0) != tt.wantFail || !strings.Contains(out, tt.want) {
+				t.Fatalf("exit %d, want fail=%v with %q:\n%s", code, tt.wantFail, tt.want, out)
+			}
+			if tt.wantFail && read(t, env["GITHUB_PATH"]) != "" {
+				t.Error("nothing may be added to PATH after a refusal")
+			}
+			args, _ := os.ReadFile(env["COSIGN_LOG"])
+			if called := len(args) > 0; called != tt.wantCalled {
+				t.Fatalf("cosign called = %v, want %v (%s)", called, tt.wantCalled, args)
+			}
+			if tt.wantCalled {
+				for _, a := range []string{"verify-blob", "--bundle", "checksums.txt.sigstore.json",
+					"--certificate-identity https://github.com/trikorai/trikor/.github/workflows/release.yml@refs/tags/v0.3.0",
+					"--certificate-oidc-issuer https://token.actions.githubusercontent.com"} {
+					if !strings.Contains(string(args), a) {
+						t.Errorf("cosign args lack %q: %s", a, args)
+					}
+				}
+			}
+		})
+	}
+}
+
+// Without cosign on the runner, a pinned cosign is downloaded and must match its pinned SHA-256.
+func TestInstallCosignDownloadChecked(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("bash steps")
+	}
+	srv := releaseServer(t, "0.3.0", false)
+	fake := http.NewServeMux()
+	fake.HandleFunc("/v3.1.7/cosign-linux-amd64", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("not cosign")) })
+	cs := httptest.NewServer(fake)
+	t.Cleanup(cs.Close)
+	env := ghEnv(t)
+	env["ACTION_REF"], env["RUNNER_OS"], env["RUNNER_ARCH"] = "v0.3.0", "Linux", "X64"
+	env["TRIKOR_DOWNLOAD_BASE"], env["TRIKOR_COSIGN_DOWNLOAD_BASE"] = srv.URL, cs.URL
+	out, code := run(t, "install.sh", env)
+	if code == 0 || !strings.Contains(out, "cosign checksum mismatch") || read(t, env["GITHUB_PATH"]) != "" {
+		t.Fatalf("a tampered cosign must be refused: exit %d\n%s", code, out)
 	}
 }
 

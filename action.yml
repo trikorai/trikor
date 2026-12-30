@@ -30,6 +30,9 @@ inputs:
   version:
     description: trikor release to install (like 0.3.0). Default is the action's own tag.
     default: ""
+  verify-signature:
+    description: "Verify the release's keyless cosign signature (trikor's release workflow, that tag) before trusting its checksums. Uses the runner's cosign, or downloads a pinned, checksummed one."
+    default: "true"
   binary:
     description: Use this trikor binary instead of downloading one.
     default: ""
@@ -54,6 +57,7 @@ runs:
       env:
         INPUT_BINARY: ${{ inputs.binary }}
         INPUT_VERSION: ${{ inputs.version }}
+        INPUT_VERIFY_SIGNATURE: ${{ inputs.verify-signature }}
         ACTION_REF: ${{ github.action_ref }}
 
     - id: run

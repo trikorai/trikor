@@ -275,9 +275,11 @@ jobs:
 - **Pull requests from forks** get a read-only token, so there is no comment. The annotations and the
   job summary still show the report. Don't switch to `pull_request_target` for this: it runs with a
   write token next to the fork's code.
-- The action downloads the trikor release that matches its tag and checks it against the
-  release's `checksums.txt`. Linux and macOS runners. Outputs: `exit-code` (0/1/2) and `report` (the
-  Markdown file).
+- The action downloads the trikor release that matches its tag. It first verifies the keyless cosign
+  signature of the release's `checksums.txt` (identity: trikor's release workflow at that exact
+  tag), then checks the archive against it. It uses the runner's `cosign`, or downloads a pinned
+  cosign whose SHA-256 is fixed in the action. `verify-signature: false` falls back to the checksum
+  alone. Linux and macOS runners. Outputs: `exit-code` (0/1/2) and `report` (the Markdown file).
 
 Without the action, it's one command: `trikor check --base origin/${{ github.base_ref }} deploy/ -o github`.
 
