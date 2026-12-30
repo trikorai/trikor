@@ -374,6 +374,16 @@ Uses `net/http` + `encoding/json` (no `prometheus/client_golang` dependency). De
   `max_over_time(kube_pod_owner[14d])`. Without kube-state-metrics `OTHER` is empty: name matching
   alone, as before. GPU queries (report-only) still match by name.
 - Aggregate across pods: take the **max of per-pod p95** (conservative) — not the average.
+- **Batched per namespace** (`prom.Source.NamespaceUsage`): the same inner expressions, without
+  the pod selector, grouped `by (pod, container)` for the whole namespace (13 queries per
+  namespace: the 11 stats, `kube_pod_owner` over the window, and the GPU request). trikor then
+  applies the pod pattern, the owner exclusion and the max or sum across pods in Go
+  (`ownerMatch` mirrors `ownerSelector`; a test checks they agree). Coverage stays one query per
+  container: it needs the union of a workload's pods over time. A namespace whose batch fails
+  (e.g. Prometheus' sample limit) falls back to per-container queries. One difference: the batch
+  excludes another owner's pod for the whole window, where per-step `unless` would keep it at
+  steps where kube-state-metrics had no record of it. A lab test compares both engines on every
+  container (`go test -tags lab -run TestLiveBatchEqualsPerContainer ./internal/collector/prom/`).
 - Queries run concurrently with a bounded worker pool (`errgroup` + semaphore); cache results per run.
 - Optional `OpenCostSource` implementing `MetricsSource`/`PriceModel` for users already running OpenCost.
 

@@ -5,10 +5,12 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/trikorai/trikor/internal/collector/kube"
+	"github.com/trikorai/trikor/internal/collector/prom"
 	"github.com/trikorai/trikor/internal/domain"
 	"github.com/trikorai/trikor/internal/recommender"
 )
@@ -246,5 +248,62 @@ func TestContextFromEnv(t *testing.T) {
 	t.Setenv("TRIKOR_CONTEXT", "")
 	if _, err := run(t, "scan", "-n", "shop"); err == nil || !strings.Contains(err.Error(), "TRIKOR_CONTEXT") {
 		t.Errorf("no context: the error must name --context and TRIKOR_CONTEXT: %v", err)
+	}
+}
+
+// batchMetrics answers NamespaceUsage for namespaces not in fail, and counts both paths.
+type batchMetrics struct {
+	fail          map[string]bool
+	batched, once *atomic.Int32 // called from parallel workers
+}
+
+func (b batchMetrics) NamespaceUsage(_ context.Context, ns string, ws []domain.Workload, window time.Duration) (map[prom.Key]domain.UsageStats, error) {
+	if b.fail[ns] {
+		return nil, errors.New("query processing would load too many samples")
+	}
+	b.batched.Add(1)
+	out := map[prom.Key]domain.UsageStats{}
+	for _, w := range ws {
+		for _, c := range w.Containers {
+			out[prom.Key{Workload: w.Ref, Container: c.Name}] = domain.UsageStats{Window: window, DataCoverage: 1, CPUP95Milli: 77}
+		}
+	}
+	return out, nil
+}
+
+func (b batchMetrics) Usage(_ context.Context, _ domain.WorkloadRef, _ string, window time.Duration) (domain.UsageStats, error) {
+	b.once.Add(1)
+	return domain.UsageStats{Window: window, DataCoverage: 1, CPUP95Milli: 11}, nil
+}
+
+// Batched per namespace when the source can; a namespace whose batch fails falls back to one
+// query set per container; every container gets its usage either way.
+func TestCollectUsageBatches(t *testing.T) {
+	w := func(ns, name string) domain.Workload {
+		return domain.Workload{Ref: domain.WorkloadRef{Namespace: ns, Kind: domain.Deployment, Name: name}, Containers: []domain.Container{{Name: "app"}, {Name: "proxy"}}}
+	}
+	ws := []domain.Workload{w("a", "x"), w("a", "y"), w("b", "z")}
+	var batched, once atomic.Int32
+	rows, err := collectUsage(context.Background(), batchMetrics{fail: map[string]bool{"b": true}, batched: &batched, once: &once}, ws, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 6 || batched.Load() != 1 || once.Load() != 2 {
+		t.Fatalf("rows %d, batched namespaces %d, per-container calls %d; want 6, 1, 2", len(rows), batched.Load(), once.Load())
+	}
+	for _, r := range rows {
+		want := int64(77)
+		if r.workload.Ref.Namespace == "b" {
+			want = 11
+		}
+		if r.usage.CPUP95Milli != want {
+			t.Errorf("%s/%s: p95 %d, want %d", r.workload.Ref, r.container.Name, r.usage.CPUP95Milli, want)
+		}
+	}
+	// A canceled run does not fall back: it stops.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := collectUsage(ctx, batchMetrics{fail: map[string]bool{"a": true, "b": true}, batched: &batched, once: &once}, ws, time.Hour); err == nil {
+		t.Error("a canceled context must stop, not fall back")
 	}
 }

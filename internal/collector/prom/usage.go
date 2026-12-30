@@ -54,22 +54,7 @@ func (s *Source) Usage(ctx context.Context, w domain.WorkloadRef, container stri
 		return domain.UsageStats{}, fmt.Errorf("usage %s/%s %w", w, container, err)
 	}
 
-	expected := float64(window / Step)
-	out := domain.UsageStats{
-		Window:         window,
-		DataCoverage:   math.Min(1, vals["coverage"]/expected),
-		CPUP50Milli:    cores(vals["cpu_p50"]),
-		CPUP95Milli:    cores(vals["cpu_p95"]),
-		CPUP99Milli:    cores(vals["cpu_p99"]),
-		CPUMaxMilli:    cores(vals["cpu_max"]),
-		MemP50Bytes:    int64(math.Ceil(vals["mem_p50"])),
-		MemP95Bytes:    int64(math.Ceil(vals["mem_p95"])),
-		MemP99Bytes:    int64(math.Ceil(vals["mem_p99"])),
-		MemMaxBytes:    int64(math.Ceil(vals["mem_max"])),
-		OOMKills:       int(math.Round(vals["oom_kills"])),
-		Restarts:       int(math.Round(vals["restarts"])),
-		CPUThrottlePct: vals["throttle"],
-	}
+	out := statsFrom(vals, window)
 	// GPU is report-only (§17). Missing DCGM is fine; AttachGPU leaves GPU nil.
 	if err := s.AttachGPU(ctx, w, container, window, &out); err != nil {
 		return domain.UsageStats{}, err
@@ -105,6 +90,27 @@ func (s *Source) runAll(ctx context.Context, qs []NamedQuery, at time.Time) (map
 		out[q.Name] = vals[i]
 	}
 	return out, nil
+}
+
+// statsFrom turns the queries' values (by NamedQuery name) into usage stats. Shared by Usage and
+// NamespaceUsage, so both engines round the same way.
+func statsFrom(vals map[string]float64, window time.Duration) domain.UsageStats {
+	expected := float64(window / Step)
+	return domain.UsageStats{
+		Window:         window,
+		DataCoverage:   math.Min(1, vals["coverage"]/expected),
+		CPUP50Milli:    cores(vals["cpu_p50"]),
+		CPUP95Milli:    cores(vals["cpu_p95"]),
+		CPUP99Milli:    cores(vals["cpu_p99"]),
+		CPUMaxMilli:    cores(vals["cpu_max"]),
+		MemP50Bytes:    int64(math.Ceil(vals["mem_p50"])),
+		MemP95Bytes:    int64(math.Ceil(vals["mem_p95"])),
+		MemP99Bytes:    int64(math.Ceil(vals["mem_p99"])),
+		MemMaxBytes:    int64(math.Ceil(vals["mem_max"])),
+		OOMKills:       int(math.Round(vals["oom_kills"])),
+		Restarts:       int(math.Round(vals["restarts"])),
+		CPUThrottlePct: vals["throttle"],
+	}
 }
 
 // scalar returns the single value of an aggregated query; empty or NaN results are 0.

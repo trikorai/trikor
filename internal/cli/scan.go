@@ -6,10 +6,14 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
+	"sync"
 	"text/tabwriter"
 	"time"
+
+	"github.com/trikorai/trikor/internal/collector/prom"
 
 	"github.com/spf13/cobra"
 
@@ -339,8 +343,15 @@ type usageRow struct {
 	idle      float64
 }
 
-// collectUsage fetches usage for every container with a fixed pool of workers.
-// The first error cancels the rest.
+// NamespaceMetrics is a MetricsSource that can read a whole namespace in a fixed number of
+// queries (prom.Source): far fewer round trips than a query set per container.
+type NamespaceMetrics interface {
+	NamespaceUsage(ctx context.Context, ns string, ws []domain.Workload, window time.Duration) (map[prom.Key]domain.UsageStats, error)
+}
+
+// collectUsage fetches usage for every container with a fixed pool of workers: one namespace per
+// worker when src batches (NamespaceMetrics), else one container per worker. The first error
+// cancels the rest.
 func collectUsage(ctx context.Context, src MetricsSource, ws []domain.Workload, window time.Duration) ([]usageRow, error) {
 	rows := []usageRow{} // non-nil even when empty: nil means "no Prometheus" to callers
 	for _, w := range ws {
@@ -348,15 +359,61 @@ func collectUsage(ctx context.Context, src MetricsSource, ws []domain.Workload, 
 			rows = append(rows, usageRow{workload: w, container: c})
 		}
 	}
-	err := forEachLimit(ctx, len(rows), usageConcurrency, func(ctx context.Context, i int) error {
-		u, err := src.Usage(ctx, rows[i].workload.Ref, rows[i].container.Name, window)
-		rows[i].usage = u // each worker writes only its own index: no data race
+	todo := make([]int, len(rows)) // rows still needing a per-container read
+	for i := range rows {
+		todo[i] = i
+	}
+	if b, ok := src.(NamespaceMetrics); ok {
+		var err error
+		if todo, err = collectByNamespace(ctx, b, ws, rows, window); err != nil {
+			return nil, fmt.Errorf("collect usage: %w", err)
+		}
+	}
+	err := forEachLimit(ctx, len(todo), usageConcurrency, func(ctx context.Context, i int) error {
+		r := &rows[todo[i]]
+		u, err := src.Usage(ctx, r.workload.Ref, r.container.Name, window)
+		r.usage = u // each worker writes only its own row: no data race
 		return err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("collect usage: %w", err)
 	}
 	return rows, nil
+}
+
+// collectByNamespace fills rows one namespace at a time. A namespace whose batch fails (e.g.
+// Prometheus' sample limit on a very large namespace) is returned in fallback, to be read per
+// container as before; a canceled run stops instead.
+func collectByNamespace(ctx context.Context, b NamespaceMetrics, ws []domain.Workload, rows []usageRow, window time.Duration) (fallback []int, err error) {
+	byNS := map[string][]domain.Workload{}
+	rowsOf := map[string][]int{}
+	for _, w := range ws {
+		byNS[w.Ref.Namespace] = append(byNS[w.Ref.Namespace], w)
+	}
+	for i, r := range rows {
+		rowsOf[r.workload.Ref.Namespace] = append(rowsOf[r.workload.Ref.Namespace], i)
+	}
+	nss := slices.Sorted(maps.Keys(byNS))
+	var mu sync.Mutex
+	err = forEachLimit(ctx, len(nss), usageConcurrency, func(ctx context.Context, i int) error {
+		ns := nss[i]
+		got, err := b.NamespaceUsage(ctx, ns, byNS[ns], window)
+		if err != nil {
+			if ctx.Err() != nil {
+				return err
+			}
+			mu.Lock()
+			fallback = append(fallback, rowsOf[ns]...)
+			mu.Unlock()
+			return nil
+		}
+		for _, ri := range rowsOf[ns] { // each namespace writes only its own rows
+			rows[ri].usage = got[prom.Key{Workload: rows[ri].workload.Ref, Container: rows[ri].container.Name}]
+		}
+		return nil
+	})
+	slices.Sort(fallback)
+	return fallback, err
 }
 
 func printUsage(out io.Writer, rows []usageRow, window time.Duration, cpuRate, memRate float64, unknown []string) error {
