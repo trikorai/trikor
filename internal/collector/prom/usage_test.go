@@ -142,11 +142,11 @@ func TestQueries(t *testing.T) {
 		byName[q.Name] = q.PromQL
 	}
 	want := map[string][]string{
-		"cpu_p95": {"max(quantile_over_time(0.95, (sum by (pod) (rate(container_cpu_usage_seconds_total{", "[1209600s:300s]"},
+		"cpu_p95": {"max(quantile_over_time(0.95, ((sum by (pod) (rate(container_cpu_usage_seconds_total{", "[1209600s:300s]"},
 		// The peak comes from every raw sample (a spike between subquery steps must count).
-		"mem_max":   {`max(max_over_time(container_memory_working_set_bytes{namespace="shop",container="app",pod=~"web\\.v2-[a-z0-9]+-[a-z0-9]+"}[1209600s]))`},
-		"mem_p50":   {"max(quantile_over_time(0.5, (max by (pod) (container_memory_working_set_bytes{"},
-		"coverage":  {"count_over_time((sum(rate("},
+		"mem_max":   {`max(max by (pod) (max_over_time(container_memory_working_set_bytes{namespace="shop",container="app",pod=~"web\\.v2-[a-z0-9]+-[a-z0-9]+"}[1209600s])) unless on (pod) `},
+		"mem_p50":   {"max(quantile_over_time(0.5, ((max by (pod) (container_memory_working_set_bytes{"},
+		"coverage":  {"count_over_time((sum((sum by (pod) (rate("},
 		"oom_kills": {`reason="OOMKilled"`, "[1209600s]"},
 	}
 	for name, subs := range want {
@@ -181,5 +181,38 @@ func TestUsageWindowShorterThanStep(t *testing.T) {
 	_, err := src.Usage(context.Background(), checkout, "api", time.Minute)
 	if err == nil || !strings.Contains(err.Error(), "shorter than") {
 		t.Fatalf("err = %v, want window-too-short error", err)
+	}
+}
+
+// Pods that match the name pattern but belong to another owner (a Job api-db, a CronJob's
+// pods, a bare pod) are excluded via kube-state-metrics' kube_pod_owner; without it the
+// exclusion set is empty and the queries match by name as before.
+func TestQueriesExcludeOtherOwners(t *testing.T) {
+	tests := []struct {
+		kind domain.WorkloadKind
+		ours string
+	}{
+		{domain.Deployment, `owner_kind="ReplicaSet",owner_name=~"api-[a-z0-9]+"`},
+		{domain.StatefulSet, `owner_kind="StatefulSet",owner_name="api"`},
+		{domain.DaemonSet, `owner_kind="DaemonSet",owner_name="api"`},
+		{domain.Job, `owner_kind="Job",owner_name="api"`},
+		{domain.CronJob, `owner_kind="Job",owner_name=~"api-[0-9]+"`},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.kind), func(t *testing.T) {
+			ref := domain.WorkloadRef{Namespace: "shop", Kind: tt.kind, Name: "api"}
+			for _, q := range Queries(ref, "app", 14*24*time.Hour) {
+				if !strings.Contains(q.PromQL, "unless on (pod)") || !strings.Contains(q.PromQL, tt.ours) {
+					t.Errorf("%s must exclude other owners' pods (ours: %s):\n%s", q.Name, tt.ours, q.PromQL)
+				}
+			}
+		})
+	}
+	// The peak still reads raw samples: the exclusion is applied after the range, per pod.
+	ref := domain.WorkloadRef{Namespace: "shop", Kind: domain.Deployment, Name: "api"}
+	for _, q := range Queries(ref, "app", time.Hour) {
+		if q.Name == "mem_max" && (strings.Contains(q.PromQL, ":300s]") || !strings.Contains(q.PromQL, "max by (pod) (max_over_time(container_memory_working_set_bytes{")) {
+			t.Errorf("mem_max must stay a raw-sample range, excluded per pod:\n%s", q.PromQL)
+		}
 	}
 }

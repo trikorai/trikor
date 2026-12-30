@@ -14,6 +14,11 @@
   containers alone), pod-level `spec.resources.requests` replace the containers' sum, and during an
   in-place resize the larger of spec and running requests counts (what runs, when the resize is
   infeasible). Before, some pods were undercounted, which could overstate freeable nodes.
+- **Usage counts only the workload's own pods:** pods are still found by the controller's naming
+  scheme, but pods of another owner that match it are now excluded via kube-state-metrics'
+  `kube_pod_owner`. Before, a Job `api-db` (or a DaemonSet `api-exporter`) could add its usage to
+  Deployment `api`. Without kube-state-metrics, matching is by name alone, as before. On the lab, the
+  12 Online Boutique workloads give identical values with and without the change.
 
 ## v0.3.3 (2026-12-29)
 

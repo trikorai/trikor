@@ -360,11 +360,19 @@ Uses `net/http` + `encoding/json` (no `prometheus/client_golang` dependency). De
 | CPU p95 over window | `quantile_over_time(0.95, (<cpu usage query>)[14d:5m])` |
 | Memory working set | `max by (pod) (container_memory_working_set_bytes{namespace=NS, container=C, pod=~POD_RE})` |
 | Memory p99 | `quantile_over_time(0.99, (...)[14d:5m])` (instant samples, as the HPA model expects) |
-| Memory max | `max(max_over_time(container_memory_working_set_bytes{...}[14d]))`: every raw sample, so a spike between 5m steps counts |
+| Memory max | `max(max by (pod) (max_over_time(container_memory_working_set_bytes{...}[14d])) unless on (pod) OTHER_14d)`: every raw sample, so a spike between 5m steps counts |
 | OOM kills | `increase(kube_pod_container_status_restarts_total[14d])` joined with `kube_pod_container_status_last_terminated_reason{reason="OOMKilled"}` |
 | CPU throttling | `rate(container_cpu_cfs_throttled_periods_total[5m]) / rate(container_cpu_cfs_periods_total[5m])` |
 | Data coverage | `count_over_time(...)` vs expected samples |
 
+- **Pod ownership:** `POD_RE` is the controller's naming scheme (`<deploy>-<rs-hash>-<suffix>`, …), so
+  pods of another owner can match it (a Job `api-db` for Deployment `api`, a DaemonSet
+  `x-exporter` for Deployment `x`). Every per-pod expression is therefore `(… unless on (pod) OTHER)`,
+  where `OTHER` is the pods matching `POD_RE` whose `kube_pod_owner` (kube-state-metrics) is not this
+  workload (a Deployment's ReplicaSets `<name>-[a-z0-9]+`, a CronJob's Jobs `<name>-[0-9]+`, or the
+  StatefulSet/DaemonSet/Job by name). Window-wide expressions use `OTHER_14d`, the same over
+  `max_over_time(kube_pod_owner[14d])`. Without kube-state-metrics `OTHER` is empty: name matching
+  alone, as before. GPU queries (report-only) still match by name.
 - Aggregate across pods: take the **max of per-pod p95** (conservative) — not the average.
 - Queries run concurrently with a bounded worker pool (`errgroup` + semaphore); cache results per run.
 - Optional `OpenCostSource` implementing `MetricsSource`/`PriceModel` for users already running OpenCost.

@@ -102,9 +102,18 @@ func Queries(w domain.WorkloadRef, container string, window time.Duration) []Nam
 	step := promDuration(Step)
 	sub := "[" + win + ":" + step + "]"
 
-	cpu := fmt.Sprintf(`sum by (pod) (rate(container_cpu_usage_seconds_total{%s}[5m]))`, sel)
-	mem := fmt.Sprintf(`max by (pod) (container_memory_working_set_bytes{%s})`, sel)
-	throttle := fmt.Sprintf(`sum by (pod) (rate(container_cpu_cfs_throttled_periods_total{%s}[5m])) / sum by (pod) (rate(container_cpu_cfs_periods_total{%s}[5m]))`, sel, sel)
+	// Pods that match the name pattern but belong to another owner (kube-state-metrics'
+	// kube_pod_owner): a Job api-db's pods are not Deployment api's. Without kube-state-metrics
+	// the set is empty, and pods match by name alone.
+	pods := fmt.Sprintf(`namespace=%s,pod=~%s`, strconv.Quote(w.Namespace), strconv.Quote(PodRegex(w)))
+	own := pods + "," + ownerSelector(w)
+	other := fmt.Sprintf(`(group by (pod) (kube_pod_owner{%s}) unless on (pod) group by (pod) (kube_pod_owner{%s}))`, pods, own)
+	otherInWin := fmt.Sprintf(`(group by (pod) (max_over_time(kube_pod_owner{%s}[%s])) unless on (pod) group by (pod) (max_over_time(kube_pod_owner{%s}[%s])))`, pods, win, own, win)
+	ours := func(perPod string) string { return "(" + perPod + " unless on (pod) " + other + ")" }
+
+	cpu := ours(fmt.Sprintf(`sum by (pod) (rate(container_cpu_usage_seconds_total{%s}[5m]))`, sel))
+	mem := ours(fmt.Sprintf(`max by (pod) (container_memory_working_set_bytes{%s})`, sel))
+	throttle := ours(fmt.Sprintf(`sum by (pod) (rate(container_cpu_cfs_throttled_periods_total{%s}[5m])) / sum by (pod) (rate(container_cpu_cfs_periods_total{%s}[5m]))`, sel, sel))
 	q := func(fn, inner string) string { return fmt.Sprintf(`max(%s((%s)%s))`, fn, inner, sub) }
 	qq := func(p, inner string) string { return fmt.Sprintf(`max(quantile_over_time(%s, (%s)%s))`, p, inner, sub) }
 
@@ -118,13 +127,31 @@ func Queries(w domain.WorkloadRef, container string, window time.Duration) []Nam
 		{"mem_p99", qq("0.99", mem)},
 		// The peak reads every raw sample: an instant lookup per 5m step (as the percentiles use)
 		// misses a spike between two steps, and the request must cover the real peak.
-		{"mem_max", fmt.Sprintf(`max(max_over_time(container_memory_working_set_bytes{%s}[%s]))`, sel, win)},
+		{"mem_max", fmt.Sprintf(`max(max by (pod) (max_over_time(container_memory_working_set_bytes{%s}[%s])) unless on (pod) %s)`, sel, win, otherInWin)},
 		{"throttle", q("avg_over_time", throttle)},
 		// Collapse pods so rollouts (new pod names) don't reduce coverage.
-		{"coverage", fmt.Sprintf(`count_over_time((sum(rate(container_cpu_usage_seconds_total{%s}[5m])))%s)`, sel, sub)},
-		{"restarts", fmt.Sprintf(`sum(increase(kube_pod_container_status_restarts_total{%s}[%s]))`, sel, win)},
+		{"coverage", fmt.Sprintf(`count_over_time((sum(%s))%s)`, cpu, sub)},
+		{"restarts", fmt.Sprintf(`sum(increase(kube_pod_container_status_restarts_total{%s}[%s]) unless on (pod) %s)`, sel, win, otherInWin)},
 		// Restarts of containers whose last termination (at any point in the window) was OOMKilled.
-		{"oom_kills", fmt.Sprintf(`sum(increase(kube_pod_container_status_restarts_total{%s}[%s]) and on (namespace, pod, container) max_over_time(kube_pod_container_status_last_terminated_reason{reason="OOMKilled",%s}[%s]) > 0)`, sel, win, sel, win)},
+		{"oom_kills", fmt.Sprintf(`sum((increase(kube_pod_container_status_restarts_total{%s}[%s]) and on (namespace, pod, container) max_over_time(kube_pod_container_status_last_terminated_reason{reason="OOMKilled",%s}[%s]) > 0) unless on (pod) %s)`, sel, win, sel, win, otherInWin)},
+	}
+}
+
+// ownerSelector matches kube_pod_owner series whose owner is w: a Deployment's pods belong to
+// its ReplicaSets (<name>-<hash>, no further "-"), a CronJob's to its Jobs (<name>-<minutes>).
+func ownerSelector(w domain.WorkloadRef) string {
+	name := regexp.QuoteMeta(w.Name)
+	switch w.Kind {
+	case domain.Deployment:
+		return `owner_kind="ReplicaSet",owner_name=~` + strconv.Quote(name+`-[a-z0-9]+`)
+	case domain.CronJob:
+		return `owner_kind="Job",owner_name=~` + strconv.Quote(name+`-[0-9]+`)
+	case domain.StatefulSet:
+		return `owner_kind="StatefulSet",owner_name=` + strconv.Quote(w.Name)
+	case domain.Job:
+		return `owner_kind="Job",owner_name=` + strconv.Quote(w.Name)
+	default:
+		return `owner_kind="DaemonSet",owner_name=` + strconv.Quote(w.Name)
 	}
 }
 
