@@ -38,6 +38,8 @@ type Locator struct {
 	// Pull downloads remote charts (spec.source.chart); nil = helm.pullRemoteCharts is off and
 	// such Applications are refused with a hint.
 	Pull helmprobe.Puller
+	// Search is the clone's shared manifest index (nil = each search walks the repo).
+	Search *search.Index
 
 	apps []unstructured.Unstructured // cached per run
 	read bool
@@ -91,7 +93,7 @@ func (l *Locator) Locate(ctx context.Context, w domain.Workload) (*domain.Source
 	case fileExists(filepath.Join(dir, "Chart.yaml")):
 		return l.helmLocation(ctx, app, src, path, w, base)
 	default:
-		loc, err := search.Locator{RepoDir: l.RepoDir, Scope: path, Strategy: "argocd"}.Locate(ctx, w)
+		loc, err := search.Locator{RepoDir: l.RepoDir, Scope: path, Strategy: "argocd", Index: l.Search}.Locate(ctx, w)
 		if err != nil || loc != nil {
 			if loc != nil {
 				loc.RepoURL, loc.Revision = l.RepoURL, revision

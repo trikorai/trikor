@@ -21,6 +21,8 @@ type Locator struct {
 	RepoDir  string
 	Scope    string // sub-directory to search, relative to RepoDir ("" = whole repo)
 	Strategy string // recorded on the location; defaults to "search"
+	// Index, shared by every locator of one clone, reads the repo once; nil = read it per call.
+	Index *Index
 }
 
 // Name implements locator.Locator.
@@ -41,18 +43,23 @@ type match struct {
 // Locate returns the single manifest defining w. Several candidates that cannot be told
 // apart by namespace is an error (trikor never guesses which environment to edit).
 func (l Locator) Locate(_ context.Context, w domain.Workload) (*domain.SourceLocation, error) {
-	root := filepath.Join(l.RepoDir, l.Scope)
-	var matches []match
-	err := Walk(root, func(path string) error {
-		m, ok := matchFile(path, w)
-		if ok {
-			rel, _ := filepath.Rel(l.RepoDir, path)
-			matches = append(matches, match{rel: filepath.ToSlash(rel), namespaced: m})
-		}
-		return nil
-	})
+	idx := l.Index
+	if idx == nil {
+		idx = NewIndex(l.RepoDir)
+	}
+	docs, err := idx.manifests(l.Scope)
 	if err != nil {
-		return nil, fmt.Errorf("search %s: %w", root, err)
+		return nil, err
+	}
+	var matches []match
+	for _, d := range docs {
+		// One match per file (its documents are contiguous): the first one defining w.
+		if len(matches) > 0 && matches[len(matches)-1].rel == d.rel {
+			continue
+		}
+		if namespaced, ok := d.matches(string(w.Ref.Kind), w.Ref.Name, w.Ref.Namespace); ok {
+			matches = append(matches, match{rel: d.rel, namespaced: namespaced})
+		}
 	}
 	if len(matches) == 0 {
 		return nil, nil
@@ -75,7 +82,7 @@ func (l Locator) Locate(_ context.Context, w domain.Workload) (*domain.SourceLoc
 	}
 	file := matches[0].rel
 	// Overlays anywhere in the repo count, not only inside Scope (ArgoCD/Flux scope to one app).
-	kustomizations, err := findKustomizations(l.RepoDir)
+	kustomizations, err := idx.kustomizations()
 	if err != nil {
 		return nil, err
 	}
@@ -158,25 +165,6 @@ func findKustomizations(repoDir string) ([]string, error) {
 		return nil, fmt.Errorf("find kustomizations in %s: %w", repoDir, err)
 	}
 	return out, nil
-}
-
-// matchFile reports whether path defines w, and whether it also matched the namespace exactly.
-func matchFile(path string, w domain.Workload) (namespaced, ok bool) {
-	src, err := os.ReadFile(path)
-	if err != nil || !strings.Contains(string(src), w.Ref.Name) {
-		return false, false // cheap pre-filter before parsing
-	}
-	docs, err := yamledit.ParseDocs(src)
-	if err != nil {
-		return false, false // templated or invalid YAML is not a plain manifest
-	}
-	for _, d := range docs {
-		if yamledit.MatchesWorkload(d, string(w.Ref.Kind), w.Ref.Name, w.Ref.Namespace) {
-			ns := yamledit.LookupPath(d, "metadata.namespace")
-			return ns != nil && ns.Value == w.Ref.Namespace, true
-		}
-	}
-	return false, false
 }
 
 // sharedBaseOverlay returns a kustomization in another directory that includes file's

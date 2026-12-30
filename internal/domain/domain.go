@@ -14,8 +14,8 @@ const (
 	Deployment  WorkloadKind = "Deployment"
 	StatefulSet WorkloadKind = "StatefulSet"
 	DaemonSet   WorkloadKind = "DaemonSet"
-	CronJob     WorkloadKind = "CronJob" // report-only in v0.1
-	Job         WorkloadKind = "Job"     // report-only in v0.1 (Jobs owned by a CronJob are not listed)
+	CronJob     WorkloadKind = "CronJob" // report-only
+	Job         WorkloadKind = "Job"     // report-only (Jobs owned by a CronJob are not listed)
 )
 
 // WorkloadRef uniquely identifies a workload across clusters.

@@ -67,6 +67,8 @@ type Locator struct {
 	// nil = helm.pullRemoteCharts is off and such releases are refused unless a block is keyed by
 	// the container's name.
 	Pull helmprobe.Puller
+	// Search is the clone's shared manifest index (nil = each search walks the repo).
+	Search *search.Index
 
 	lists     map[schema.GroupVersionResource][]unstructured.Unstructured // cached per run
 	forbidden map[schema.GroupVersionResource]bool                        // lists refused by RBAC
@@ -244,7 +246,7 @@ func (l *Locator) locateKustomization(ctx context.Context, k *unstructured.Unstr
 		base.FilePath, base.Format = path, domain.Kustomize
 		return &base, nil
 	}
-	loc, err := search.Locator{RepoDir: l.RepoDir, Scope: path, Strategy: "flux"}.Locate(ctx, w)
+	loc, err := search.Locator{RepoDir: l.RepoDir, Scope: path, Strategy: "flux", Index: l.Search}.Locate(ctx, w)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe(k), err)
 	}

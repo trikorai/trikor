@@ -126,13 +126,14 @@ func newLocator(_ context.Context, repoDir, repoURL, kubeconfig, kubeContext str
 		allowed = kube.DefaultAllowedContexts
 	}
 	helm := helmprobe.ExecRenderer{}
+	idx := search.NewIndex(repoDir) // one walk of this clone, shared by every locator
 	chain := locator.Chain{}
 	if repoURL != "" {
 		dyn, err := kube.NewDynamicClient(kubeconfig, kubeContext, allowed)
 		if err != nil {
 			return nil, err
 		}
-		argo := &argocd.Locator{Client: dyn, RepoDir: repoDir, RepoURL: repoURL, Helm: helm}
+		argo := &argocd.Locator{Client: dyn, RepoDir: repoDir, RepoURL: repoURL, Helm: helm, Search: idx}
 		if pullCharts {
 			p, err := charts.puller()
 			if err != nil {
@@ -140,7 +141,7 @@ func newLocator(_ context.Context, repoDir, repoURL, kubeconfig, kubeContext str
 			}
 			argo.Pull = p // only set when enabled: a nil interface means "off"
 		}
-		fl := &flux.Locator{Client: dyn, RepoDir: repoDir, RepoURL: repoURL, Helm: helm}
+		fl := &flux.Locator{Client: dyn, RepoDir: repoDir, RepoURL: repoURL, Helm: helm, Search: idx}
 		if argo.Pull != nil {
 			fl.Pull = argo.Pull // same helm.pullRemoteCharts switch and cache
 		}
@@ -148,7 +149,7 @@ func newLocator(_ context.Context, repoDir, repoURL, kubeconfig, kubeContext str
 	}
 	return append(chain,
 		&helmlabels.Locator{RepoDir: repoDir, RepoURL: repoURL, Helm: helm},
-		search.Locator{RepoDir: repoDir},
+		search.Locator{RepoDir: repoDir, Index: idx},
 	), nil
 }
 

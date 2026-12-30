@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/trikorai/trikor/internal/domain"
 	"github.com/trikorai/trikor/internal/locator/helmprobe"
@@ -38,6 +39,11 @@ type Locator struct {
 	// file has no chart next to it) only an existing "<container>.resources" key, or a plain
 	// "resources" key for a single-container workload, is accepted.
 	Helm helmprobe.Renderer
+
+	// The repo index is read once per locator (one clone; planning happens before patching).
+	once   sync.Once
+	idx    *repoIndex
+	idxErr error
 }
 
 // Name implements locator.Locator.
@@ -50,7 +56,8 @@ func (l *Locator) Locate(ctx context.Context, w domain.Workload) (*domain.Source
 	if rel == "" {
 		return nil, nil
 	}
-	idx, err := indexRepo(l.RepoDir)
+	l.once.Do(func() { l.idx, l.idxErr = indexRepo(l.RepoDir) })
+	idx, err := l.idx, l.idxErr
 	if err != nil {
 		return nil, fmt.Errorf("helm release %s: %w", rel, err)
 	}

@@ -95,6 +95,7 @@ type corpusRepo struct {
 	dir     string
 	tally   *tally
 	results []result
+	index   *search.Index // one per repo, as trikor shares one per clone
 }
 
 func (c *corpusRepo) record(mode, target string, err error) {
@@ -288,7 +289,10 @@ func (c *corpusRepo) manifests() {
 
 func (c *corpusRepo) manifest(f found) error {
 	w := domain.Workload{Ref: f.ref, Containers: f.containers}
-	loc, err := search.Locator{RepoDir: c.dir}.Locate(context.Background(), w)
+	if c.index == nil {
+		c.index = search.NewIndex(c.dir)
+	}
+	loc, err := search.Locator{RepoDir: c.dir, Index: c.index}.Locate(context.Background(), w)
 	if err != nil {
 		return fmt.Errorf("locate: %w", err)
 	}

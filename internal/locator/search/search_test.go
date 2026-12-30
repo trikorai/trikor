@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -254,4 +255,78 @@ func TestFindKustomizationsSkipsSymlinks(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0] != filepath.Join(root, "a", "kustomization.yaml") {
 		t.Fatalf("findKustomizations = %v, %v; want only a/kustomization.yaml", got, err)
 	}
+}
+
+// A shared Index walks and parses the repo once per scope, however many workloads are located
+// (a clone does not change while trikor plans), and finds the same files as a fresh walk.
+func TestIndexIsBuiltOnce(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dep := func(name, ns string) string {
+		return "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: " + name + "\n  namespace: " + ns + "\nspec: {}\n"
+	}
+	write("apps/a.yaml", dep("api", "shop"))
+	write("apps/b.yaml", dep("web", "shop"))
+	idx := NewIndex(dir)
+	shared := Locator{RepoDir: dir, Index: idx}
+	ref := func(name string) domain.Workload {
+		return domain.Workload{Ref: domain.WorkloadRef{Namespace: "shop", Kind: domain.Deployment, Name: name}}
+	}
+	for _, name := range []string{"api", "web"} {
+		got, err := shared.Locate(context.Background(), ref(name))
+		fresh, ferr := Locator{RepoDir: dir}.Locate(context.Background(), ref(name))
+		if err != nil || ferr != nil || got == nil || fresh == nil || got.FilePath != fresh.FilePath {
+			t.Fatalf("%s: indexed %+v %v, fresh %+v %v", name, got, err, fresh, ferr)
+		}
+	}
+	// A file added after the index was built is not seen through it: proof the walk ran once.
+	write("apps/c.yaml", dep("late", "shop"))
+	if got, err := shared.Locate(context.Background(), ref("late")); err != nil || got != nil {
+		t.Errorf("index rebuilt: %+v %v", got, err)
+	}
+	if got, _ := (Locator{RepoDir: dir}).Locate(context.Background(), ref("late")); got == nil {
+		t.Error("without an index, every Locate walks the repo")
+	}
+}
+
+// BenchmarkLocate: 200 workloads in a 400-file repo, located one by one as a PR run does.
+func BenchmarkLocate(b *testing.B) {
+	dir := b.TempDir()
+	for i := range 400 {
+		p := filepath.Join(dir, fmt.Sprintf("apps/team%d/app%d.yaml", i%20, i))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			b.Fatal(err)
+		}
+		body := fmt.Sprintf("apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: app%d\n  namespace: shop\nspec:\n  template:\n    spec:\n      containers:\n      - name: app\n        image: x\n", i)
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			b.Fatal(err)
+		}
+	}
+	locateAll := func(l Locator) {
+		for i := range 200 {
+			w := domain.Workload{Ref: domain.WorkloadRef{Namespace: "shop", Kind: domain.Deployment, Name: fmt.Sprintf("app%d", i)}}
+			if loc, err := l.Locate(context.Background(), w); err != nil || loc == nil {
+				b.Fatalf("app%d: %v %v", i, loc, err)
+			}
+		}
+	}
+	b.Run("walk-per-workload", func(b *testing.B) {
+		for b.Loop() {
+			locateAll(Locator{RepoDir: dir})
+		}
+	})
+	b.Run("shared-index", func(b *testing.B) {
+		for b.Loop() {
+			locateAll(Locator{RepoDir: dir, Index: NewIndex(dir)})
+		}
+	})
 }

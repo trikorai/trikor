@@ -321,3 +321,17 @@ func TestIndexRepoSkipsSymlinks(t *testing.T) {
 		t.Fatalf("index = %+v, %v; want nothing indexed", idx, err)
 	}
 }
+
+// The chart index is read once per locator, not once per workload.
+func TestIndexReadOnce(t *testing.T) {
+	dir := t.TempDir()
+	l := &Locator{RepoDir: dir}
+	w := domain.Workload{Ref: domain.WorkloadRef{Namespace: "shop", Kind: domain.Deployment, Name: "api"},
+		Labels: map[string]string{"app.kubernetes.io/instance": "api", "app.kubernetes.io/managed-by": "Helm"}}
+	_, _ = l.Locate(context.Background(), w)
+	first := l.idx
+	_, _ = l.Locate(context.Background(), w)
+	if first == nil || l.idx != first {
+		t.Errorf("index rebuilt: %p then %p", first, l.idx)
+	}
+}
