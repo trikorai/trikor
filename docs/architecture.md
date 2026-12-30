@@ -786,7 +786,12 @@ trikor version
 
 `-o json` is the legacy list of raw recommendations (kept for compatibility; `[]` when empty).
 `-o json-v1` is the versioned document `trikor.recommendations/v1` (golden:
-`test/golden/schema/recommendations-v1.json`): `assumptions` (pricing source, cluster rates,
+`test/golden/schema/recommendations-v1.json`). Each container has a `receipt` (additive in v0.4):
+window and coverage, then for each request `basis`, `observed`, `headroom`, `target` (the formula),
+`proposed` and `guards` (`max_reduction_per_pr`, `min_change`, `min_value`, `throttled_no_reduction`,
+`oom_never_reduced`, `hpa_memory_no_reduction`), and for each limit `rule`, `outcome`
+(none|kept|raised|lowered|added|removed), `proposed` and `guards`. Every value comes from
+`internal/recommender`. Also: `assumptions` (pricing source, cluster rates,
 per-workload blend, unpriced types; policy percentile/headroom/step cap/coverage), `savings`
 (`requested_resource_cost` with `kind: estimate` and its basis, total request change in
 millicores/bytes, `reclaimable_infrastructure` and `verified_billing` with `available: false`

@@ -655,3 +655,29 @@ func TestRollbackCheckedAgainstGit(t *testing.T) {
 		t.Fatalf("rightsizing consulted history: %v", res[0].Err)
 	}
 }
+
+// The PR body explains each value from its receipt, in a collapsed section.
+func TestBodyReceipt(t *testing.T) {
+	r := rec("checkout", 24.8, domain.High)
+	r.Containers[0].Receipt = &domain.Receipt{
+		CPURequest: domain.ValueReceipt{Basis: "p95", Observed: 200, Headroom: 0.15, Target: 230, Proposed: 500, Guards: []string{"max_reduction_per_pr"}},
+		MemRequest: domain.ValueReceipt{Basis: "oom: peak × 1.3", Observed: 320 << 20, Headroom: 0.3, Target: 416 << 20, Proposed: 1 << 30, Guards: []string{"oom_never_reduced"}},
+		CPULimit:   domain.LimitReceipt{Rule: "keep-ratio", Outcome: "kept", Proposed: 2000},
+		MemLimit:   domain.LimitReceipt{Rule: "equal-to-request", Outcome: "none"},
+	}
+	body := Body(group(r), "x", schema.Assumptions{})
+	for _, want := range []string{
+		"<details><summary>How these numbers were computed</summary>",
+		"- `checkout/api` CPU request: p95 200m × 1.15 → 230m; proposed 500m (capped at the per-PR reduction limit, maxReductionPerPR)",
+		"- `checkout/api` memory request: oom: peak × 1.3 320Mi → 416Mi; proposed 1024Mi (not reduced: OOM-killed in the window)",
+		"- `checkout/api` CPU limit: keep-ratio → kept at 2000m",
+		"</details>",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body lacks %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "memory limit:") {
+		t.Error("a limit that does not exist (outcome none) is not listed")
+	}
+}

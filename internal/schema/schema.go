@@ -171,6 +171,36 @@ type Container struct {
 	Proposed Resources `json:"proposed"`
 	Usage    Usage     `json:"usage"`
 	Reasons  []string  `json:"reasons"`
+	Receipt  *Receipt  `json:"receipt,omitempty"` // how each value was reached; omitted when not computed
+}
+
+// Receipt is the derivation of a container's proposal (CPU in millicores, memory in bytes):
+// observed (per basis) × (1 + headroom), rounded, is target; guards explain any gap to proposed.
+type Receipt struct {
+	WindowSeconds int64        `json:"window_seconds"`
+	DataCoverage  float64      `json:"data_coverage"`
+	CPURequest    ValueReceipt `json:"cpu_request"`
+	MemoryRequest ValueReceipt `json:"memory_request"`
+	CPULimit      LimitReceipt `json:"cpu_limit"`
+	MemoryLimit   LimitReceipt `json:"memory_limit"`
+}
+
+// ValueReceipt is one request's derivation.
+type ValueReceipt struct {
+	Basis    string   `json:"basis"`
+	Observed int64    `json:"observed"`
+	Headroom float64  `json:"headroom"`
+	Target   int64    `json:"target"`
+	Proposed int64    `json:"proposed"`
+	Guards   []string `json:"guards"`
+}
+
+// LimitReceipt is one limit's rule and outcome (none|kept|raised|lowered|added|removed).
+type LimitReceipt struct {
+	Rule     string   `json:"rule"`
+	Outcome  string   `json:"outcome"`
+	Proposed int64    `json:"proposed"`
+	Guards   []string `json:"guards"`
 }
 
 // Resources are requests and limits; 0 = unset.
@@ -263,7 +293,7 @@ func recommendation(r domain.Recommendation) Recommendation {
 	for _, c := range r.Containers {
 		out.Containers = append(out.Containers, Container{
 			Name: c.Container, Current: resources(c.Current), Proposed: resources(c.Proposed),
-			Usage: usage(c.Usage), Reasons: list(c.Reasons),
+			Usage: usage(c.Usage), Reasons: list(c.Reasons), Receipt: receipt(c),
 		})
 	}
 	return out
@@ -306,4 +336,21 @@ func Encode(w io.Writer, v any) error {
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
 	return enc.Encode(v)
+}
+
+func receipt(c domain.ContainerRec) *Receipt {
+	r := c.Receipt
+	if r == nil {
+		return nil
+	}
+	val := func(v domain.ValueReceipt) ValueReceipt {
+		return ValueReceipt{Basis: v.Basis, Observed: v.Observed, Headroom: v.Headroom, Target: v.Target, Proposed: v.Proposed, Guards: list(v.Guards)}
+	}
+	lim := func(l domain.LimitReceipt) LimitReceipt {
+		return LimitReceipt{Rule: l.Rule, Outcome: l.Outcome, Proposed: l.Proposed, Guards: list(l.Guards)}
+	}
+	return &Receipt{
+		WindowSeconds: int64(c.Usage.Window / time.Second), DataCoverage: c.Usage.DataCoverage,
+		CPURequest: val(r.CPURequest), MemoryRequest: val(r.MemRequest), CPULimit: lim(r.CPULimit), MemoryLimit: lim(r.MemLimit),
+	}
 }

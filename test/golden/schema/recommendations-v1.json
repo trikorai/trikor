@@ -94,7 +94,41 @@
           },
           "reasons": [
             "cpu: p95 200m, +15% headroom → 230m (was 1000m)"
-          ]
+          ],
+          "receipt": {
+            "window_seconds": 1209600,
+            "data_coverage": 0.9,
+            "cpu_request": {
+              "basis": "p95",
+              "observed": 200,
+              "headroom": 0.15,
+              "target": 230,
+              "proposed": 500,
+              "guards": [
+                "max_reduction_per_pr"
+              ]
+            },
+            "memory_request": {
+              "basis": "max(p99, peak)",
+              "observed": 1073741824,
+              "headroom": 0.2,
+              "target": 1291845632,
+              "proposed": 1291845632,
+              "guards": []
+            },
+            "cpu_limit": {
+              "rule": "keep-ratio",
+              "outcome": "lowered",
+              "proposed": 1000,
+              "guards": []
+            },
+            "memory_limit": {
+              "rule": "equal-to-request",
+              "outcome": "lowered",
+              "proposed": 1291845632,
+              "guards": []
+            }
+          }
         }
       ],
       "allocation": {

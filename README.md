@@ -55,6 +55,17 @@ The body shows the evidence and the arithmetic behind each value, for example:
 - `api` cpu request: capped at -50% per PR → 500m (target 230m in a later PR)
 ```
 
+A collapsed **How these numbers were computed** section gives each value's receipt: what was observed,
+the formula, and every safety rule that changed the result:
+
+```
+- `checkout/api` CPU request: p95 200m × 1.15 → 230m; proposed 500m (capped at the per-PR reduction limit, maxReductionPerPR)
+- `checkout/api` memory limit: equal-to-request → lowered to 1232Mi
+```
+
+`-o json-v1` carries the same receipt per container (`receipt`: `basis`, `observed`, `headroom`,
+`target`, `proposed`, `guards`, and each limit's `rule` and `outcome`).
+
 It separates the requested-resource change, its estimated cost (−$24.82/month), and real
 infrastructure savings, which it reports as unavailable without billing data.
 

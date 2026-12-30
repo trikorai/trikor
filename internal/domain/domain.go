@@ -141,6 +141,35 @@ type ContainerRec struct {
 	Proposed  Resources
 	Usage     UsageStats
 	Reasons   []string // human-readable, deterministic "why" lines
+	Receipt   *Receipt // how each value was reached; nil when not computed
+}
+
+// Receipt records how the recommender reached each proposed value: its input, the formula's
+// target, and every guard that changed it. All values come from the recommender's own math.
+type Receipt struct {
+	CPURequest ValueReceipt // millicores
+	MemRequest ValueReceipt // bytes
+	CPULimit   LimitReceipt
+	MemLimit   LimitReceipt
+}
+
+// ValueReceipt is one request's derivation: Observed (per Basis) × (1+Headroom), rounded, is
+// Target; Guards (e.g. max_reduction_per_pr, oom_never_reduced) explain any gap to Proposed.
+type ValueReceipt struct {
+	Basis    string // "p95", "max(p99, peak)", "oom: peak × 1.3", "no current request", …
+	Observed int64
+	Headroom float64
+	Target   int64
+	Proposed int64
+	Guards   []string
+}
+
+// LimitReceipt is one limit's rule (policy) and outcome: none, kept, raised, lowered, added, removed.
+type LimitReceipt struct {
+	Rule     string
+	Outcome  string
+	Proposed int64
+	Guards   []string // e.g. max_reduction_per_pr when the cap stopped it short of the rule
 }
 
 // Recommendation is the recommender's output for one workload.

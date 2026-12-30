@@ -28,6 +28,12 @@ func sample() []domain.Recommendation {
 					Restarts: 1, CPUThrottlePct: 0.01,
 				},
 				Reasons: []string{"cpu: p95 200m, +15% headroom → 230m (was 1000m)"},
+				Receipt: &domain.Receipt{
+					CPURequest: domain.ValueReceipt{Basis: "p95", Observed: 200, Headroom: 0.15, Target: 230, Proposed: 500, Guards: []string{"max_reduction_per_pr"}},
+					MemRequest: domain.ValueReceipt{Basis: "max(p99, peak)", Observed: 1024 * mi, Headroom: 0.2, Target: 1232 * mi, Proposed: 1232 * mi},
+					CPULimit:   domain.LimitReceipt{Rule: "keep-ratio", Outcome: "lowered", Proposed: 1000},
+					MemLimit:   domain.LimitReceipt{Rule: "equal-to-request", Outcome: "lowered", Proposed: 1232 * mi},
+				},
 			}},
 			MonthlySavings:        40.5,
 			Allocation:            map[string]string{"team": "payments"},

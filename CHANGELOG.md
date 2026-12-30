@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Decision receipts:** every container's recommendation now records how each value was reached:
+  the observed input (`p95`, `max(p99, peak)`, `oom: peak × 1.3`), headroom, the formula's target,
+  the proposal, and each safety rule that changed it (`max_reduction_per_pr`, `oom_never_reduced`,
+  …), plus each limit's rule and outcome. In `-o json-v1` as `containers[].receipt` (additive), and in
+  the PR body as a collapsed "How these numbers were computed" section.
 - **Rollbacks are checked against Git:** `verify --rollback` restores values from the PR
   description's baseline, which anyone with access to the PR can edit. The rollback's diff must
   now undo only what trikor's original commit changed in each file, or it is refused. The commit is

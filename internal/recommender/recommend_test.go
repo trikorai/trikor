@@ -2,6 +2,7 @@ package recommender
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -916,6 +917,94 @@ func TestCPULimitSafety(t *testing.T) {
 				if strings.Contains(reasons, no) {
 					t.Errorf("unexpected %q:\n%s", no, reasons)
 				}
+			}
+		})
+	}
+}
+
+// Every container's receipt records the inputs, the formula's intermediate target and each guard
+// that changed the value; Proposed always equals the actual proposal.
+func TestReceipt(t *testing.T) {
+	tests := []struct {
+		name      string
+		mutate    func(w *domain.Workload, u map[string]domain.UsageStats)
+		cpuBasis  string
+		cpuObs    int64
+		cpuGuards []string
+		memBasis  string
+		memObs    int64
+		memGuards []string
+		cpuLimit  [2]string // rule, outcome
+		memLimit  [2]string
+	}{
+		{name: "both requests capped at -50% per PR; cpu limit kept, memory limit follows the request",
+			cpuBasis: "p95", cpuObs: 200, cpuGuards: []string{"max_reduction_per_pr"},
+			memBasis: "max(p99, peak)", memObs: 320 * mi, memGuards: []string{"max_reduction_per_pr"},
+			cpuLimit: [2]string{"keep-ratio", "kept"}, memLimit: [2]string{"equal-to-request", "lowered"}},
+		{name: "OOM-killed: memory never reduced",
+			mutate: func(_ *domain.Workload, u map[string]domain.UsageStats) {
+				setUsage(u, func(s *domain.UsageStats) { s.OOMKills, s.Restarts = 1, 1 })
+			},
+			cpuBasis: "p95", cpuObs: 200, cpuGuards: []string{"max_reduction_per_pr"},
+			memBasis: "oom: peak × 1.3", memObs: 320 * mi, memGuards: []string{"oom_never_reduced"},
+			cpuLimit: [2]string{"keep-ratio", "kept"}, memLimit: [2]string{"equal-to-request", "kept"}},
+		{name: "throttled: cpu request not reduced, limit raised",
+			mutate: func(_ *domain.Workload, u map[string]domain.UsageStats) {
+				setUsage(u, func(s *domain.UsageStats) { s.CPUThrottlePct = 0.3 })
+			},
+			cpuBasis: "p95", cpuObs: 200, cpuGuards: []string{"throttled_no_reduction"},
+			memBasis: "max(p99, peak)", memObs: 320 * mi, memGuards: []string{"max_reduction_per_pr"},
+			cpuLimit: [2]string{"keep-ratio", "raised"}, memLimit: [2]string{"equal-to-request", "lowered"}},
+		{name: "a change under the noise threshold is not made",
+			mutate: func(w *domain.Workload, u map[string]domain.UsageStats) {
+				w.Containers[0].Current.CPURequestMilli = 240
+				setUsage(u, func(s *domain.UsageStats) { s.CPUP95Milli = 200 })
+			},
+			cpuBasis: "p95", cpuObs: 200, cpuGuards: []string{"min_change"},
+			memBasis: "max(p99, peak)", memObs: 320 * mi, memGuards: []string{"max_reduction_per_pr"},
+			cpuLimit: [2]string{"keep-ratio", "kept"}, memLimit: [2]string{"equal-to-request", "lowered"}},
+		{name: "no limits: outcome none",
+			mutate: func(w *domain.Workload, _ map[string]domain.UsageStats) {
+				w.Containers[0].Current.CPULimitMilli, w.Containers[0].Current.MemLimitBytes = 0, 0
+			},
+			cpuBasis: "p95", cpuObs: 200, cpuGuards: []string{"max_reduction_per_pr"},
+			memBasis: "max(p99, peak)", memObs: 320 * mi, memGuards: []string{"max_reduction_per_pr"},
+			cpuLimit: [2]string{"keep-ratio", "none"}, memLimit: [2]string{"equal-to-request", "none"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w, u := base()
+			if tt.mutate != nil {
+				tt.mutate(&w, u)
+			}
+			p := DefaultPolicy()
+			p.MinMonthlySaving = 0
+			r := Recommend(w, u, p, testRates)
+			if len(r.Containers) == 0 || r.Containers[0].Receipt == nil {
+				t.Fatalf("no receipt: skipped=%v %v", r.Skipped, r.Rejections)
+			}
+			c := r.Containers[0]
+			rc := c.Receipt
+			check := func(what string, v domain.ValueReceipt, basis string, obs, proposed int64, guards []string) {
+				t.Helper()
+				if v.Basis != basis || v.Observed != obs || v.Proposed != proposed || !slices.Equal(v.Guards, guards) || v.Target <= 0 {
+					t.Errorf("%s receipt = %+v, want basis %q observed %d proposed %d guards %v\n%s", what, v, basis, obs, proposed, guards, strings.Join(c.Reasons, "\n"))
+				}
+			}
+			check("cpu request", rc.CPURequest, tt.cpuBasis, tt.cpuObs, c.Proposed.CPURequestMilli, tt.cpuGuards)
+			check("memory request", rc.MemRequest, tt.memBasis, tt.memObs, c.Proposed.MemRequestBytes, tt.memGuards)
+			if rc.CPURequest.Headroom != p.CPUHeadroom || (tt.memBasis != "oom: peak × 1.3" && rc.MemRequest.Headroom != p.MemHeadroom) {
+				t.Errorf("headroom = %v / %v", rc.CPURequest.Headroom, rc.MemRequest.Headroom)
+			}
+			if got := [2]string{rc.CPULimit.Rule, rc.CPULimit.Outcome}; got != tt.cpuLimit || rc.CPULimit.Proposed != c.Proposed.CPULimitMilli {
+				t.Errorf("cpu limit receipt = %+v, want %v", rc.CPULimit, tt.cpuLimit)
+			}
+			if got := [2]string{rc.MemLimit.Rule, rc.MemLimit.Outcome}; got != tt.memLimit || rc.MemLimit.Proposed != c.Proposed.MemLimitBytes {
+				t.Errorf("memory limit receipt = %+v, want %v", rc.MemLimit, tt.memLimit)
+			}
+			// A limit the cap stopped short of its rule says so.
+			if rc.MemLimit.Outcome == "lowered" && rc.MemLimit.Proposed > rc.MemRequest.Proposed && !slices.Contains(rc.MemLimit.Guards, "max_reduction_per_pr") {
+				t.Errorf("memory limit above the request without the cap guard: %+v", rc.MemLimit)
 			}
 		})
 	}

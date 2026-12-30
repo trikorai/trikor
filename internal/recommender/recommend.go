@@ -83,7 +83,8 @@ type containerOutcome struct {
 	proposedMissing bool
 	// missingLeft: a request is missing and policy.missingRequests left it alone.
 	missingLeft bool
-	admitted    domain.Resources // what the running pod got (LimitRange defaults); 0 = unknown
+	admitted    domain.Resources            // what the running pod got (LimitRange defaults); 0 = unknown
+	limitGuards struct{ cpu, mem []string } // guards that changed each limit, for the receipt
 }
 
 // transientKinds run pods for part of the window only: report-only in v0.1, no cost estimate.
@@ -259,7 +260,7 @@ func recommendContainer(c domain.Container, u domain.UsageStats, p Policy, w dom
 	cur := c.Current
 	o := containerOutcome{
 		admitted: c.PodRequests,
-		rec:      domain.ContainerRec{Container: c.Name, Current: cur, Proposed: cur, Usage: u},
+		rec:      domain.ContainerRec{Container: c.Name, Current: cur, Proposed: cur, Usage: u, Receipt: &domain.Receipt{}},
 		// Written as !(x <= t) so a NaN throttle fraction counts as throttled (fail closed).
 		throttled: !(u.CPUThrottlePct <= p.ThrottleThreshold),
 		oom:       u.OOMKills > 0,
@@ -267,6 +268,7 @@ func recommendContainer(c domain.Container, u domain.UsageStats, p Policy, w dom
 	o.recommendCPU(u, p)
 	o.recommendMemory(u, p, w)
 	prop := o.rec.Proposed
+	o.finishReceipt(p)
 	// Adding a CPU limit where none existed (match-request) is a constraint, not an increase.
 	o.increase = prop.CPURequestMilli > cur.CPURequestMilli || prop.MemRequestBytes > cur.MemRequestBytes ||
 		(cur.CPULimitMilli > 0 && prop.CPULimitMilli > cur.CPULimitMilli)
@@ -291,7 +293,13 @@ func (o *containerOutcome) recommendCPU(u domain.UsageStats, p Policy) {
 
 	stat, label := cpuStat(u, p.CPUPercentile)
 	target := max(p.MinCPUMilli, roundUp(ceilMul(stat, 1+p.CPUHeadroom), p.RoundCPUMilli))
+	rc := &o.rec.Receipt.CPURequest
+	*rc = domain.ValueReceipt{Basis: label, Observed: stat, Headroom: p.CPUHeadroom, Target: target}
+	if target == p.MinCPUMilli && roundUp(ceilMul(stat, 1+p.CPUHeadroom), p.RoundCPUMilli) < p.MinCPUMilli {
+		rc.Guards = append(rc.Guards, "min_value")
+	}
 	if o.throttled && target < cur.CPURequestMilli {
+		rc.Guards = append(rc.Guards, "throttled_no_reduction")
 		target = cur.CPURequestMilli
 		if math.IsNaN(u.CPUThrottlePct) {
 			o.addReason("cpu: throttling data unavailable (treated as throttled) — request not reduced")
@@ -301,7 +309,7 @@ func (o *containerOutcome) recommendCPU(u domain.UsageStats, p Policy) {
 	} else {
 		o.addReason("cpu: %s %s, +%.0f%% headroom → %s (was %s)", label, fmtCPU(stat), p.CPUHeadroom*100, fmtCPU(target), fmtCPU(cur.CPURequestMilli))
 	}
-	prop.CPURequestMilli = o.limitStep("cpu request", cur.CPURequestMilli, target, p, p.RoundCPUMilli, fmtCPU)
+	prop.CPURequestMilli = o.limitStep("cpu request", cur.CPURequestMilli, target, p, p.RoundCPUMilli, fmtCPU, &rc.Guards)
 
 	if cur.CPULimitMilli == 0 && p.CPULimits != "match-request" {
 		return
@@ -328,7 +336,7 @@ func (o *containerOutcome) recommendCPU(u domain.UsageStats, p Policy) {
 		}
 	}
 	if cur.CPULimitMilli > 0 {
-		prop.CPULimitMilli = o.limitStep("cpu limit", cur.CPULimitMilli, prop.CPULimitMilli, p, p.RoundCPUMilli, fmtCPU)
+		prop.CPULimitMilli = o.limitStep("cpu limit", cur.CPULimitMilli, prop.CPULimitMilli, p, p.RoundCPUMilli, fmtCPU, &o.limitGuards.cpu)
 	}
 }
 
@@ -393,22 +401,30 @@ func (o *containerOutcome) recommendMemory(u domain.UsageStats, p Policy, w doma
 	}
 
 	var target int64
+	rc := &o.rec.Receipt.MemRequest
 	if o.oom {
-		target = max(cur.MemRequestBytes, roundUp(ceilMul(u.MemMaxBytes, oomMemFactor), p.RoundMemBytes))
+		formula := roundUp(ceilMul(u.MemMaxBytes, oomMemFactor), p.RoundMemBytes)
+		*rc = domain.ValueReceipt{Basis: fmt.Sprintf("oom: peak × %.1f", oomMemFactor), Observed: u.MemMaxBytes, Headroom: oomMemFactor - 1, Target: formula}
+		if formula < cur.MemRequestBytes {
+			rc.Guards = append(rc.Guards, "oom_never_reduced")
+		}
+		target = max(cur.MemRequestBytes, formula)
 		o.addReason("memory: %d restart(s) in window, at least one OOMKilled — max %s × %.1f → %s, never reduced (was %s)",
 			u.OOMKills, fmtMem(u.MemMaxBytes), oomMemFactor, fmtMem(target), fmtMem(cur.MemRequestBytes))
 	} else {
 		peak := max(u.MemP99Bytes, u.MemMaxBytes) // never below the max observed working set
 		target = max(p.MinMemBytes, roundUp(ceilMul(peak, 1+p.MemHeadroom), p.RoundMemBytes))
+		*rc = domain.ValueReceipt{Basis: "max(p99, peak)", Observed: peak, Headroom: p.MemHeadroom, Target: target}
 		o.addReason("memory: p99 %s, max %s, +%.0f%% headroom → %s (was %s)",
 			fmtMem(u.MemP99Bytes), fmtMem(u.MemMaxBytes), p.MemHeadroom*100, fmtMem(target), fmtMem(cur.MemRequestBytes))
 	}
 	scaled := memoryScaled(w)
 	if scaled && target < cur.MemRequestBytes {
+		rc.Guards = append(rc.Guards, "hpa_memory_no_reduction")
 		target = cur.MemRequestBytes
 		o.addReason("memory: HPA scales on memory utilization (target %s) — request not reduced", memTarget(w))
 	}
-	prop.MemRequestBytes = o.limitStep("memory request", cur.MemRequestBytes, target, p, p.RoundMemBytes, fmtMem)
+	prop.MemRequestBytes = o.limitStep("memory request", cur.MemRequestBytes, target, p, p.RoundMemBytes, fmtMem, &rc.Guards)
 
 	// Memory limit = request (guaranteed memory), but only where a limit already exists,
 	// and never cut by more than the step cap. After an OOM kill the limit is never reduced:
@@ -424,7 +440,7 @@ func (o *containerOutcome) recommendMemory(u domain.UsageStats, p Policy, w doma
 			o.addReason("memory limit: request raised, limit kept at %s", fmtMem(cur.MemLimitBytes))
 		}
 	default:
-		prop.MemLimitBytes = max(prop.MemRequestBytes, o.limitStep("memory limit", cur.MemLimitBytes, prop.MemRequestBytes, p, p.RoundMemBytes, fmtMem))
+		prop.MemLimitBytes = max(prop.MemRequestBytes, o.limitStep("memory limit", cur.MemLimitBytes, prop.MemRequestBytes, p, p.RoundMemBytes, fmtMem, &o.limitGuards.mem))
 	}
 	if cur.MemLimitBytes > 0 && prop.MemLimitBytes != cur.MemLimitBytes && prop.MemLimitBytes == prop.MemRequestBytes {
 		o.addReason("memory limit: matches the request → %s (was %s)", fmtMem(prop.MemLimitBytes), fmtMem(cur.MemLimitBytes))
@@ -433,18 +449,27 @@ func (o *containerOutcome) recommendMemory(u domain.UsageStats, p Policy, w doma
 
 // limitStep applies the per-PR reduction cap and the noise filter to one value.
 // Increases pass through unchanged.
-func (o *containerOutcome) limitStep(what string, cur, target int64, p Policy, round int64, format func(int64) string) int64 {
+// guards (may be nil) records which guard changed the value, for the receipt.
+func (o *containerOutcome) limitStep(what string, cur, target int64, p Policy, round int64, format func(int64) string, guards *[]string) int64 {
+	guard := func(g string) {
+		if guards != nil {
+			*guards = append(*guards, g)
+		}
+	}
 	if target >= cur {
 		return target
 	}
 	if float64(cur-target) < float64(cur)*p.MinChangePct {
+		guard("min_change")
 		return cur // < MinChangePct reduction: not worth a reviewer's time
 	}
 	floor := roundUp(ceilMul(cur, 1-p.MaxReductionPerPR), round)
 	if floor >= cur {
+		guard("max_reduction_per_pr")
 		return cur // rounding the floor up reached the current value: no reduction allowed this PR
 	}
 	if target < floor {
+		guard("max_reduction_per_pr")
 		o.addReason("%s: capped at -%.0f%% per PR → %s (target %s in a later PR)", what, p.MaxReductionPerPR*100, format(floor), format(target))
 		return floor
 	}
@@ -824,4 +849,34 @@ func shortDuration(d time.Duration) string {
 		return fmt.Sprintf("%dd", days)
 	}
 	return fmt.Sprintf("%dd%dh", days, hours)
+}
+
+// finishReceipt records the final values and each limit's outcome.
+func (o *containerOutcome) finishReceipt(p Policy) {
+	rc, cur, prop := o.rec.Receipt, o.rec.Current, o.rec.Proposed
+	for _, v := range []*domain.ValueReceipt{&rc.CPURequest, &rc.MemRequest} {
+		if v.Basis == "" {
+			v.Basis = "no current request"
+		}
+	}
+	rc.CPURequest.Proposed, rc.MemRequest.Proposed = prop.CPURequestMilli, prop.MemRequestBytes
+	rc.CPULimit = domain.LimitReceipt{Rule: p.CPULimits, Outcome: limitOutcome(cur.CPULimitMilli, prop.CPULimitMilli), Proposed: prop.CPULimitMilli, Guards: o.limitGuards.cpu}
+	rc.MemLimit = domain.LimitReceipt{Rule: "equal-to-request", Outcome: limitOutcome(cur.MemLimitBytes, prop.MemLimitBytes), Proposed: prop.MemLimitBytes, Guards: o.limitGuards.mem}
+}
+
+func limitOutcome(cur, prop int64) string {
+	switch {
+	case cur == 0 && prop == 0:
+		return "none"
+	case cur == 0:
+		return "added"
+	case prop == 0:
+		return "removed"
+	case prop > cur:
+		return "raised"
+	case prop < cur:
+		return "lowered"
+	default:
+		return "kept"
+	}
 }
