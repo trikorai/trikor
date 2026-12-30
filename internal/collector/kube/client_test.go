@@ -117,3 +117,15 @@ func TestInClusterContext(t *testing.T) {
 		})
 	}
 }
+
+// client-go's default (QPS 5, burst 10) made a 50-namespace scan wait about a minute on the
+// client side alone (e2e-scale). trikor only reads, so it uses kubectl-like limits.
+func TestRestConfigRateLimits(t *testing.T) {
+	cfg, err := restConfig(tempKubeconfig(t), "kind-gitsize", DefaultAllowedContexts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.QPS != clientQPS || cfg.Burst != clientBurst || clientQPS < 50 {
+		t.Errorf("QPS %v burst %d, want %v / %d", cfg.QPS, cfg.Burst, clientQPS, clientBurst)
+	}
+}

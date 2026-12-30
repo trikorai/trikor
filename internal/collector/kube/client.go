@@ -34,6 +34,14 @@ func CheckContext(kubeContext string, allowed []string) error {
 
 // restConfig loads an explicit, allowed context. kubeconfigPath may be empty to use the
 // default loading rules ($KUBECONFIG, ~/.kube/config).
+// Client-side rate limits. client-go's default (QPS 5, burst 10) throttles a large scan to a
+// crawl: one list per kind per namespace is hundreds of calls. trikor only reads; kubectl uses
+// similar limits, and the API server's priority and fairness still protects the cluster.
+const (
+	clientQPS   = 50
+	clientBurst = 100
+)
+
 func restConfig(kubeconfigPath, kubeContext string, allowed []string) (*rest.Config, error) {
 	if err := CheckContext(kubeContext, allowed); err != nil {
 		return nil, err
@@ -51,6 +59,7 @@ func restConfig(kubeconfigPath, kubeContext string, allowed []string) (*rest.Con
 		return nil, fmt.Errorf("load kubeconfig context %s: %w", kubeContext, err)
 	}
 	cfg.UserAgent = "trikor (read-only)"
+	cfg.QPS, cfg.Burst = clientQPS, clientBurst
 	return cfg, nil
 }
 
@@ -65,6 +74,7 @@ func podConfig(kubeconfigPath string) (*rest.Config, error) {
 		return nil, fmt.Errorf("context %q needs trikor running in a pod: %w", InClusterContext, err)
 	}
 	cfg.UserAgent = "trikor (read-only)"
+	cfg.QPS, cfg.Burst = clientQPS, clientBurst
 	return cfg, nil
 }
 
