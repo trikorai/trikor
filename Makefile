@@ -5,7 +5,7 @@ COMMIT   ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
 DATE     ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS  := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)
 
-.PHONY: build test lint fmt tidy vuln check e2e corpus chart image dashboard clean release-snapshot
+.PHONY: build test lint fmt tidy vuln check e2e e2e-matrix corpus chart image dashboard clean release-snapshot
 
 build:
 	go build -ldflags "$(LDFLAGS)" -o $(BIN) $(PKG)
@@ -31,6 +31,10 @@ check: test lint
 # ~/gitsize-lab-gitops, Prometheus port-forwarded). Read-only; `pr` is a dry run. See test/e2e/run.sh.
 e2e: build
 	sh test/e2e/run.sh
+
+# GitOps ownership matrix (manifests, ArgoCD, ArgoCD remote chart, Flux OCI) against the lab.
+e2e-matrix: build
+	sh test/e2e/matrix.sh
 
 # Real-world GitOps corpus (docs/architecture.md §15): shallow-clones the public repos in
 # test/corpus/repos.txt into test/corpus/repos/ (gitignored), then runs locator → patcher →
