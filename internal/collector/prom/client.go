@@ -73,7 +73,11 @@ func decode(body []byte, status int) ([]Sample, error) {
 		return nil, fmt.Errorf("decode prometheus response (HTTP %d): %w", status, err)
 	}
 	if r.Status != "success" {
-		return nil, fmt.Errorf("prometheus error (HTTP %d, %s): %s", status, r.ErrorType, r.Error)
+		where := fmt.Sprintf("HTTP %d", status)
+		if r.ErrorType != "" {
+			where += ", " + r.ErrorType
+		}
+		return nil, fmt.Errorf("prometheus error (%s): %s", where, r.Error)
 	}
 	if r.Data.ResultType != "vector" {
 		return nil, fmt.Errorf("unexpected result type %q, want vector", r.Data.ResultType)

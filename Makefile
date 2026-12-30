@@ -5,7 +5,7 @@ COMMIT   ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
 DATE     ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS  := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)
 
-.PHONY: build test lint fmt tidy vuln check e2e e2e-matrix corpus chart image dashboard clean release-snapshot
+.PHONY: build test lint fmt tidy vuln check e2e e2e-matrix e2e-faults corpus chart image dashboard clean release-snapshot
 
 build:
 	go build -ldflags "$(LDFLAGS)" -o $(BIN) $(PKG)
@@ -35,6 +35,11 @@ e2e: build
 # GitOps ownership matrix (manifests, ArgoCD, ArgoCD remote chart, Flux OCI) against the lab.
 e2e-matrix: build
 	sh test/e2e/matrix.sh
+
+# Fault injection against the lab: Prometheus down/500/hanging, API down, shipped RBAC and weaker
+# copies (created in kind-gitsize only, deleted after), random Ctrl-C during pr.
+e2e-faults: build
+	bash test/e2e/faults.sh
 
 # Real-world GitOps corpus (docs/architecture.md §15): shallow-clones the public repos in
 # test/corpus/repos.txt into test/corpus/repos/ (gitignored), then runs locator → patcher →

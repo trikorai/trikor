@@ -76,3 +76,21 @@ func TestClientUnreachable(t *testing.T) {
 		t.Fatal("want connection error")
 	}
 }
+
+// An error response without errorType (a proxy, a broken server) reads cleanly.
+func TestClientErrorWithoutType(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"status":"error","error":"injected"}`:                              "prometheus error (HTTP 500): injected",
+		`{"status":"error","errorType":"timeout","error":"query timed out"}`: "prometheus error (HTTP 500, timeout): query timed out",
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(body))
+		}))
+		_, err := NewClient(srv.URL, nil).Query(context.Background(), "up", time.Now())
+		srv.Close()
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %v, want %q", err, want)
+		}
+	}
+}
