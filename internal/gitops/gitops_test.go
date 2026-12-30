@@ -546,3 +546,42 @@ func TestCommitPathEdgeCases(t *testing.T) {
 		t.Errorf("refused commit left staged files: %q", staged)
 	}
 }
+
+// A multi-file rollback check fetches history (or the PR ref) once per clone, not once per file:
+// after one --deepen the clone is still shallow, and each further file would deepen again.
+func TestOriginalChangeFetchesOnce(t *testing.T) {
+	src := origin(t)
+	ctx := context.Background()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = src
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	for _, f := range []string{"a.yaml", "b.yaml"} {
+		if err := os.WriteFile(filepath.Join(src, f), []byte("cpu: 500m\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("add", ".")
+	git("-c", "user.name=trikor", "-c", "user.email="+AuthorEmail, "commit", "-qm", "trikor: rightsize")
+	git("update-ref", "refs/pull/9/head", "HEAD")
+	git("-c", "user.name=p", "-c", "user.email=p@example.com", "commit", "-q", "--allow-empty", "-m", "later")
+	for _, ref := range []string{"", "refs/pull/9/head"} {
+		r, err := Clone(ctx, "file://"+src, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range []string{"a.yaml", "b.yaml", "a.yaml"} {
+			if c, _, err := r.OriginalChange(ctx, ref, f); err != nil || c == "" {
+				t.Fatalf("ref %q %s: %q %v", ref, f, c, err)
+			}
+		}
+		if r.fetches != 1 {
+			t.Errorf("ref %q: %d fetches for 3 lookups, want 1", ref, r.fetches)
+		}
+		_ = r.Cleanup()
+	}
+}

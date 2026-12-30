@@ -27,6 +27,16 @@ const (
 type Repo struct {
 	dir   string
 	token string // HTTPS token, sent as an HTTP header via env (never in argv or URLs)
+
+	// Rollback checks, once per clone: history deepened, and each PR ref's verified tip.
+	deepened bool
+	prTips   map[string]prTip
+	fetches  int // network fetches made by OriginalChange (tests)
+}
+
+type prTip struct {
+	commit string
+	err    error
 }
 
 // Clone makes a shallow clone of src (a URL or a local path) into a new temp dir.
@@ -274,28 +284,22 @@ func (r *Repo) OriginalChange(ctx context.Context, ref, file string) (commit, di
 		if !prRef.MatchString(ref) {
 			return "", "", fmt.Errorf("original change: %q is not a pull/merge request head ref", ref)
 		}
-		// --depth 2: the tip and its parent, so the diff is the PR's change.
-		if _, err := r.git(ctx, "fetch", "-q", "--depth", "2", "origin", ref); err != nil {
-			return "", "", fmt.Errorf("fetch %s: %w", ref, err)
-		}
-		if commit, err = r.git(ctx, "rev-parse", "--verify", "FETCH_HEAD^{commit}"); err != nil {
+		if commit, err = r.prTip(ctx, ref); err != nil {
 			return "", "", err
-		}
-		who, err := r.git(ctx, "log", "-1", "--format=%ae%x00%ce", commit)
-		if err != nil {
-			return "", "", err
-		}
-		if a, c, _ := strings.Cut(who, "\x00"); a != AuthorEmail || c != AuthorEmail {
-			return "", "", fmt.Errorf("%s's tip %.12s is not trikor's commit (author %s, committer %s): its values cannot be trusted", ref, commit, a, c)
 		}
 	} else {
-		// Clones are shallow: fetch enough history to find trikor's commit and its parent.
-		if shallow, err := r.git(ctx, "rev-parse", "--is-shallow-repository"); err != nil {
-			return "", "", err
-		} else if shallow == "true" {
-			if _, err := r.git(ctx, "fetch", "-q", "--deepen", strconv.Itoa(historyDepth), "origin"); err != nil {
-				return "", "", fmt.Errorf("fetch history: %w", err)
+		// Clones are shallow: fetch enough history, once, to find trikor's commit and its parent
+		// (after one --deepen the clone is still shallow; deepening per file would refetch).
+		if !r.deepened {
+			if shallow, err := r.git(ctx, "rev-parse", "--is-shallow-repository"); err != nil {
+				return "", "", err
+			} else if shallow == "true" {
+				r.fetches++
+				if _, err := r.git(ctx, "fetch", "-q", "--deepen", strconv.Itoa(historyDepth), "origin"); err != nil {
+					return "", "", fmt.Errorf("fetch history: %w", err)
+				}
 			}
+			r.deepened = true
 		}
 		commit, err = r.git(ctx, "log", "-1", "--format=%H", "--fixed-strings", "--author=<"+AuthorEmail+">", "HEAD", "--", file)
 		if err != nil || commit == "" {
@@ -311,4 +315,40 @@ func (r *Repo) OriginalChange(ctx context.Context, ref, file string) (commit, di
 		return "", "", err
 	}
 	return commit, diff, nil
+}
+
+// prTip fetches ref (with its parent: --depth 2, so the diff is the PR's change) once per clone and
+// returns its tip, which must be authored and committed by trikor. A refusal is remembered too:
+// the ref does not change during a run.
+func (r *Repo) prTip(ctx context.Context, ref string) (string, error) {
+	if t, ok := r.prTips[ref]; ok {
+		return t.commit, t.err
+	}
+	commit, err := r.fetchPRTip(ctx, ref)
+	if r.prTips == nil {
+		r.prTips = map[string]prTip{}
+	}
+	if ctx.Err() == nil { // a canceled fetch says nothing about the ref
+		r.prTips[ref] = prTip{commit, err}
+	}
+	return commit, err
+}
+
+func (r *Repo) fetchPRTip(ctx context.Context, ref string) (string, error) {
+	r.fetches++
+	if _, err := r.git(ctx, "fetch", "-q", "--depth", "2", "origin", ref); err != nil {
+		return "", fmt.Errorf("fetch %s: %w", ref, err)
+	}
+	commit, err := r.git(ctx, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
+	if err != nil {
+		return "", err
+	}
+	who, err := r.git(ctx, "log", "-1", "--format=%ae%x00%ce", commit)
+	if err != nil {
+		return "", err
+	}
+	if a, c, _ := strings.Cut(who, "\x00"); a != AuthorEmail || c != AuthorEmail {
+		return "", fmt.Errorf("%s's tip %.12s is not trikor's commit (author %s, committer %s): its values cannot be trusted", ref, commit, a, c)
+	}
+	return commit, nil
 }

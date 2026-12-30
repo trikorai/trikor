@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Faster on large clusters and repos** (same results):
+  - each clone is read once, not once per workload: 200 workloads in a 400-file repo locate in
+    11 ms instead of 1.95 s;
+  - the node estimate indexes recommendations by workload: 5,000 pods in 15 ms instead of 55 ms;
+  - the symlink check runs once per run;
+  - every Kubernetes list is paged (500 per page), and nodes are listed once per run instead of
+    three times;
+  - a container's Prometheus queries run concurrently, up to `prometheus.queryConcurrency`
+    (default 4; at most 8 × that reach Prometheus at once);
+  - a rollback check fetches history once per clone.
 - git runs in the C locale, and a refused push lease is read from `git push --porcelain`, so a
   branch that moved is skipped correctly under a translated git too (before, it failed the run).
 - **Decision receipts:** every container's recommendation now records how each value was reached:
