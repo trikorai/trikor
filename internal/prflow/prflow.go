@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/trikorai/trikor/internal/difflines"
@@ -155,7 +156,19 @@ type Runner struct {
 	// RollbackRef is the original PR's head ref (refs/pull/N/head), where trikor's commit
 	// survives a squash merge; "" = search the base branch's history.
 	RollbackRef string
+
+	tree *treeCheck // the clone's symlink check, once per Run
 }
+
+// treeCheck caches repofs.CheckTree for one Run: every group starts from the same base commit
+// and trikor writes only regular files (repofs.WriteFile), so the result cannot change.
+type treeCheck struct {
+	once sync.Once
+	err  error
+}
+
+// checkTree is repofs.CheckTree; a variable so tests can count calls.
+var checkTree = repofs.CheckTree
 
 // HistoryRepo is a Repo that can find trikor's original commit for a file (optional; without it
 // a rollback says its values were not checked against Git).
@@ -165,6 +178,7 @@ type HistoryRepo interface {
 
 // Run processes each group on its own branch; a failing group is reported and reset.
 func (r Runner) Run(ctx context.Context, groups []Group) []Result {
+	r.tree = &treeCheck{}
 	out := make([]Result, 0, len(groups))
 	for _, g := range groups {
 		res := r.runGroup(ctx, g)
@@ -271,7 +285,7 @@ func (r Runner) applyOne(ctx context.Context, p Patcher, loc domain.SourceLocati
 	if !filepath.IsLocal(loc.FilePath) {
 		return nil, fmt.Errorf("location %q is outside the repository", loc.FilePath)
 	}
-	if err := insideRepo(r.Repo.Dir(), loc); err != nil {
+	if err := r.insideRepo(loc); err != nil {
 		return nil, err
 	}
 	before, err := r.Validator.Snapshot(ctx, r.Repo.Dir(), loc)
@@ -362,7 +376,8 @@ func Labels(g Group) []string {
 
 // insideRepo refuses a location whose file, or a chart dir or values file it renders, resolves
 // outside the clone through a symlink: patchers write through the path, even in a dry run.
-func insideRepo(dir string, loc domain.SourceLocation) error {
+func (r Runner) insideRepo(loc domain.SourceLocation) error {
+	dir := r.Repo.Dir()
 	paths := []string{loc.FilePath}
 	if c := loc.Chart; c != nil {
 		if c.Dir != "" {
@@ -377,7 +392,12 @@ func insideRepo(dir string, loc domain.SourceLocation) error {
 	}
 	if loc.Format == domain.Kustomize {
 		// kubectl kustomize follows symlinks, and bases can be anywhere in the repo.
-		if err := repofs.CheckTree(dir); err != nil {
+		tc := r.tree
+		if tc == nil {
+			tc = &treeCheck{} // a Runner used without Run
+		}
+		tc.once.Do(func() { tc.err = checkTree(dir) })
+		if err := tc.err; err != nil {
 			return fmt.Errorf("location %q: the repository has a %w", loc.FilePath, err)
 		}
 	}

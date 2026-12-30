@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"sigs.k8s.io/kustomize/kyaml/yaml"
 
@@ -29,7 +30,11 @@ type Renderer interface {
 }
 
 // ExecRenderer shells out to `helm template` (no cluster access).
-type ExecRenderer struct{ Bin string }
+type ExecRenderer struct {
+	Bin string
+	// Trees caches chart symlink checks for one clone; nil checks on every render.
+	Trees *TreeCache
+}
 
 // Render implements Renderer (Helm's default namespace).
 func (r ExecRenderer) Render(ctx context.Context, release, chartDir string, valueFiles []string, extra []byte) ([]byte, error) {
@@ -57,7 +62,7 @@ func (r ExecRenderer) RenderIn(ctx context.Context, release, namespace, chartDir
 		}
 	}
 	// helm follows symlinks inside the chart: none may lead outside it.
-	if err := repofs.CheckTree(chartDir); err != nil {
+	if err := r.Trees.check(chartDir); err != nil {
 		return nil, fmt.Errorf("helm chart %s: %w", chartDir, err)
 	}
 	tmp, err := os.CreateTemp("", "trikor-probe-*.yaml")
@@ -306,4 +311,28 @@ func setsPath(file, path string) bool {
 	}
 	n := yamledit.LookupPath(docs[0], path)
 	return n != nil && !yamledit.IsEmptyValue(n)
+}
+
+// checkTree is repofs.CheckTree; a variable so tests can count calls.
+var checkTree = repofs.CheckTree
+
+// TreeCache remembers chart directories whose symlink check passed, for one clone: a probe
+// renders the same chart several times per container, and the clone does not gain symlinks while
+// trikor plans. Failures are not cached (always refused again). Safe for concurrent use.
+type TreeCache struct{ ok sync.Map }
+
+// check runs checkTree(dir) unless c (nil = no cache) already saw it pass.
+func (c *TreeCache) check(dir string) error {
+	if c != nil {
+		if _, ok := c.ok.Load(dir); ok {
+			return nil
+		}
+	}
+	if err := checkTree(dir); err != nil {
+		return err
+	}
+	if c != nil {
+		c.ok.Store(dir, struct{}{})
+	}
+	return nil
 }

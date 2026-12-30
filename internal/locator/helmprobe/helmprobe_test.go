@@ -310,3 +310,38 @@ func TestCandidatesSkipSymlinkedTemplates(t *testing.T) {
 		}
 	}
 }
+
+// With a TreeCache, a chart directory's symlink check runs once per clone; a failing chart is
+// never cached, so it is refused every time.
+func TestRenderTreeCache(t *testing.T) {
+	calls := 0
+	orig := checkTree
+	t.Cleanup(func() { checkTree = orig })
+	fail := map[string]bool{}
+	checkTree = func(dir string) error {
+		calls++
+		if fail[dir] {
+			return errors.New("symlink leads outside")
+		}
+		return nil
+	}
+	r := ExecRenderer{Trees: &TreeCache{}}
+	good, bad := t.TempDir(), t.TempDir()
+	fail[bad] = true
+	for range 3 {
+		_, _ = r.RenderIn(context.Background(), "rel", "", good, nil, nil) // helm may be absent: the check comes first
+		if _, err := r.RenderIn(context.Background(), "rel", "", bad, nil, nil); err == nil || !strings.Contains(err.Error(), "symlink leads outside") {
+			t.Fatalf("a bad chart must always be refused: %v", err)
+		}
+	}
+	if calls != 1+3 {
+		t.Errorf("checks = %d, want 1 for the good chart and 3 for the bad one", calls)
+	}
+	calls = 0
+	for range 2 {
+		_, _ = (ExecRenderer{}).RenderIn(context.Background(), "rel", "", good, nil, nil)
+	}
+	if calls != 2 {
+		t.Errorf("without a cache every render checks: %d", calls)
+	}
+}

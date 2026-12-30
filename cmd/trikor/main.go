@@ -125,8 +125,8 @@ func newLocator(_ context.Context, repoDir, repoURL, kubeconfig, kubeContext str
 	if len(allowed) == 0 {
 		allowed = kube.DefaultAllowedContexts
 	}
-	helm := helmprobe.ExecRenderer{}
-	idx := search.NewIndex(repoDir) // one walk of this clone, shared by every locator
+	helm := helmprobe.ExecRenderer{Trees: &helmprobe.TreeCache{}} // one clone: check each chart once
+	idx := search.NewIndex(repoDir)                               // one walk of this clone, shared by every locator
 	chain := locator.Chain{}
 	if repoURL != "" {
 		dyn, err := kube.NewDynamicClient(kubeconfig, kubeContext, allowed)

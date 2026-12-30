@@ -691,3 +691,38 @@ func TestBodyReceipt(t *testing.T) {
 		t.Error("a limit that does not exist (outcome none) is not listed")
 	}
 }
+
+// The whole-repo symlink check for Kustomize runs once per Run, not once per workload: groups
+// all start from the same base, and trikor writes only regular files. A bad tree still fails
+// every Kustomize group.
+func TestTreeCheckedOncePerRun(t *testing.T) {
+	calls := 0
+	orig := checkTree
+	t.Cleanup(func() { checkTree = orig })
+	var treeErr error
+	checkTree = func(string) error { calls++; return treeErr }
+	kgroup := func(name string) Group {
+		loc := domain.SourceLocation{FilePath: "overlays/" + name, Format: domain.Kustomize, Strategy: "search"}
+		return Group{Loc: loc, Recs: []domain.Recommendation{rec(name, 5, domain.High), rec(name+"-b", 5, domain.High)}, Locs: []domain.SourceLocation{loc, loc}}
+	}
+	run := func() []Result {
+		return Runner{Repo: &fakeRepo{dir: t.TempDir()}, Base: "main", Patchers: []Patcher{&fakePatcher{}}, Validator: fakeValidator{}}.Run(context.Background(), []Group{kgroup("a"), kgroup("b"), kgroup("c")})
+	}
+	for _, r := range run() {
+		if r.Err != nil {
+			t.Fatal(r.Err)
+		}
+	}
+	if calls != 1 {
+		t.Errorf("tree checked %d times for 6 Kustomize workloads, want once", calls)
+	}
+	calls, treeErr = 0, errors.New("symlink apps/x.yaml leads outside the repo")
+	for _, r := range run() {
+		if r.Err == nil || !strings.Contains(r.Err.Error(), "leads outside the repo") {
+			t.Errorf("a bad tree must fail every Kustomize group: %v", r.Err)
+		}
+	}
+	if calls != 1 {
+		t.Errorf("a failed check is reused too (the tree does not change): %d calls", calls)
+	}
+}
