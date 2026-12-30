@@ -160,7 +160,7 @@ type Runner struct {
 // HistoryRepo is a Repo that can find trikor's original commit for a file (optional; without it
 // a rollback says its values were not checked against Git).
 type HistoryRepo interface {
-	OriginalChange(ctx context.Context, ref, file string) (commit string, removed, added []string, err error)
+	OriginalChange(ctx context.Context, ref, file string) (commit, diff string, err error)
 }
 
 // Run processes each group on its own branch; a failing group is reported and reset.
@@ -385,7 +385,7 @@ func insideRepo(dir string, loc domain.SourceLocation) error {
 }
 
 // checkRollback compares the rollback's diff with trikor's original commit for each file: it must
-// only undo what that commit changed. The values come from the original PR's description, which
+// only undo what that commit changed, line for line. The values come from the original PR's description, which
 // anyone with access to that PR can edit, so a mismatch refuses the rollback.
 func (r Runner) checkRollback(ctx context.Context, files []string) (string, error) {
 	h, ok := r.Repo.(HistoryRepo)
@@ -394,7 +394,7 @@ func (r Runner) checkRollback(ctx context.Context, files []string) (string, erro
 	}
 	var checked []string
 	for _, f := range files {
-		commit, origRemoved, origAdded, err := h.OriginalChange(ctx, r.RollbackRef, f)
+		commit, origDiff, err := h.OriginalChange(ctx, r.RollbackRef, f)
 		if err != nil {
 			return "", fmt.Errorf("rollback %s: %w", f, err)
 		}
@@ -405,12 +405,15 @@ func (r Runner) checkRollback(ctx context.Context, files []string) (string, erro
 		if err != nil {
 			return "", err
 		}
-		removed, added := difflines.Changed(diff)
-		if len(removed) == 0 || !difflines.Within(removed, origAdded) || !difflines.Within(added, origRemoved) {
-			return "", fmt.Errorf("rollback of %s does not undo trikor's commit %.12s (it would set %q where that commit had replaced %q): refusing; the original PR's description may have been edited", f, commit, added, origRemoved)
+		// After trikor's commit the file is that commit's result, so both diffs describe the same
+		// file: each rollback block must reverse an original block at the same line, with the
+		// same text and indentation. That pins every value to its workload, container and field.
+		undo, orig := difflines.Blocks(diff, difflines.Old), difflines.Blocks(origDiff, difflines.New)
+		if !difflines.Undoes(undo, orig) {
+			return "", fmt.Errorf("rollback of %s does not undo trikor's commit %.12s line for line: refusing; the original PR's description may have been edited, or the file changed since", f, commit)
 		}
 		how := "exactly what"
-		if len(removed) < len(origAdded) {
+		if len(undo) < len(orig) {
 			how = "only part of what (the regressed workloads)"
 		}
 		checked = append(checked, fmt.Sprintf("undoes %s trikor's commit %.12s changed in %s", how, commit, f))

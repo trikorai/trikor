@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -399,11 +398,11 @@ func TestOriginalChange(t *testing.T) {
 	if _, err := r.git(ctx, "-c", "user.name=p", "-c", "user.email=p@example.com", "commit", "-q", "-m", "person"); err != nil {
 		t.Fatal(err)
 	}
-	commit, removed, added, err := r.OriginalChange(ctx, "", "a.yaml")
-	if err != nil || commit == "" || !slices.Equal(removed, []string{"cpu: 1"}) || !slices.Equal(added, []string{"cpu: 500m"}) {
-		t.Fatalf("OriginalChange = %q %v %v, %v", commit, removed, added, err)
+	commit, diff, err := r.OriginalChange(ctx, "", "a.yaml")
+	if err != nil || commit == "" || !changed(diff, "cpu: 1", "cpu: 500m") {
+		t.Fatalf("OriginalChange = %q %q, %v", commit, diff, err)
 	}
-	if commit, _, _, err := r.OriginalChange(ctx, "", "b.yaml"); err != nil || commit != "" {
+	if commit, _, err := r.OriginalChange(ctx, "", "b.yaml"); err != nil || commit != "" {
 		t.Errorf("a file trikor never changed: %q, %v", commit, err)
 	}
 
@@ -416,15 +415,15 @@ func TestOriginalChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = fresh.Cleanup() }()
-	if _, _, added, err := fresh.OriginalChange(ctx, "refs/pull/7/head", "a.yaml"); err != nil || !slices.Equal(added, []string{"cpu: 500m"}) {
-		t.Errorf("via PR ref: %v, %v", added, err)
+	if _, diff, err := fresh.OriginalChange(ctx, "refs/pull/7/head", "a.yaml"); err != nil || !changed(diff, "cpu: 1", "cpu: 500m") {
+		t.Errorf("via PR ref: %q, %v", diff, err)
 	}
 	// The PR's tip is someone else's commit: not trusted.
-	if _, _, _, err := fresh.OriginalChange(ctx, "refs/pull/8/head", "a.yaml"); err == nil || !strings.Contains(err.Error(), "not trikor's") {
+	if _, _, err := fresh.OriginalChange(ctx, "refs/pull/8/head", "a.yaml"); err == nil || !strings.Contains(err.Error(), "not trikor's") {
 		t.Errorf("a PR tip by someone else must be refused, got %v", err)
 	}
 	for _, bad := range []string{"-x", "refs/heads/main", "refs/pull/x/head"} {
-		if _, _, _, err := fresh.OriginalChange(ctx, bad, "a.yaml"); err == nil {
+		if _, _, err := fresh.OriginalChange(ctx, bad, "a.yaml"); err == nil {
 			t.Errorf("ref %q must be refused", bad)
 		}
 	}
@@ -457,9 +456,9 @@ func TestOriginalChangeShallowClone(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = r.Cleanup() }()
-	commit, removed, added, err := r.OriginalChange(ctx, "", "a.yaml")
-	if err != nil || commit == "" || !slices.Equal(removed, []string{"cpu: 1"}) || !slices.Equal(added, []string{"cpu: 500m"}) {
-		t.Fatalf("shallow clone: %q %q %q %v", commit, removed, added, err)
+	commit, diff, err := r.OriginalChange(ctx, "", "a.yaml")
+	if err != nil || commit == "" || !changed(diff, "cpu: 1", "cpu: 500m") {
+		t.Fatalf("shallow clone: %q %q %v", commit, diff, err)
 	}
 }
 
@@ -482,4 +481,9 @@ func TestLeaseRefused(t *testing.T) {
 			t.Errorf("%s: leaseRefused = %v, want %v", tt.name, got, tt.want)
 		}
 	}
+}
+
+// changed: diff replaces line from with to.
+func changed(diff, from, to string) bool {
+	return strings.Contains(diff, "\n-"+from+"\n") && strings.Contains(diff, "\n+"+to)
 }

@@ -587,25 +587,29 @@ func TestRunKeepsForeignBranch(t *testing.T) {
 	})
 }
 
-// historyRepo is a fakeRepo with Git history: the original trikor commit's changed lines.
+// historyRepo is a fakeRepo with Git history: the original trikor commit's diff of the file.
 type historyRepo struct {
 	*fakeRepo
-	commit         string
-	removed, added []string
-	err            error
-	ref            string // the ref OriginalChange was asked for
+	commit, diff string
+	err          error
+	ref          string // the ref OriginalChange was asked for
 }
 
-func (h *historyRepo) OriginalChange(_ context.Context, ref, _ string) (string, []string, []string, error) {
+func (h *historyRepo) OriginalChange(_ context.Context, ref, _ string) (string, string, error) {
 	h.ref = ref
-	return h.commit, h.removed, h.added, h.err
+	return h.commit, h.diff, h.err
 }
 
-// A rollback is checked against trikor's original commit: it must undo exactly what that commit
-// changed. The PR description's values (editable by anyone on the PR) are never trusted alone.
+// A rollback is checked against trikor's original commit: each change must reverse one of that
+// commit's changes at the same line, text and indentation. The PR description's values
+// (editable by anyone on the PR) are never trusted alone.
 func TestRollbackCheckedAgainstGit(t *testing.T) {
-	// The rollback's own diff: live 250m back to 500m.
-	rollbackDiff := "--- a/apps/shop.yaml\n+++ b/apps/shop.yaml\n@@ -1 +1 @@\n-          cpu: 250m\n+          cpu: 500m\n"
+	// The rollback's own diff: checkout's cpu (line 10) from 250m back to 500m.
+	rollbackDiff := "--- a/apps/shop.yaml\n+++ b/apps/shop.yaml\n@@ -10 +10 @@\n-          cpu: 250m\n+          cpu: 500m\n"
+	orig := func(pos, from, to string) string {
+		return "--- a/apps/shop.yaml\n+++ b/apps/shop.yaml\n@@ -" + pos + " +" + pos + " @@\n-          cpu: " + from + "\n+          cpu: " + to + "\n"
+	}
+	both := orig("10", "500m", "250m") + "@@ -30 +30 @@\n-          cpu: 900m\n+          cpu: 450m\n"
 	tests := []struct {
 		name           string
 		repo           *historyRepo
@@ -613,15 +617,21 @@ func TestRollbackCheckedAgainstGit(t *testing.T) {
 		wantErr        string
 		wantProvenance string
 	}{
-		{name: "matches the original commit: verified",
-			repo:           &historyRepo{commit: "0123456789abcdef", removed: []string{"cpu: 500m"}, added: []string{"cpu: 250m"}},
+		{name: "reverses the original change: verified",
+			repo:           &historyRepo{commit: "0123456789abcdef", diff: orig("10", "500m", "250m")},
 			wantProvenance: "checked against Git: undoes exactly what trikor's commit 0123456789ab changed in apps/shop.yaml"},
+		{name: "one of two workloads rolled back: part of it",
+			repo:           &historyRepo{commit: "0123456789abcdef", diff: both},
+			wantProvenance: "undoes only part of what (the regressed workloads)"},
 		{name: "via the PR ref", ref: "refs/pull/7/head",
-			repo:           &historyRepo{commit: "0123456789abcdef", removed: []string{"cpu: 500m"}, added: []string{"cpu: 250m"}},
+			repo:           &historyRepo{commit: "0123456789abcdef", diff: orig("10", "500m", "250m")},
 			wantProvenance: "checked against Git"},
-		{name: "edited baseline (values differ from the commit): refused",
-			repo:    &historyRepo{commit: "0123456789abcdef", removed: []string{"cpu: 400m"}, added: []string{"cpu: 250m"}},
-			wantErr: "does not undo trikor's commit 0123456789ab"},
+		{name: "edited baseline (another value): refused",
+			repo:    &historyRepo{commit: "0123456789abcdef", diff: orig("10", "400m", "250m")},
+			wantErr: "does not undo trikor's commit 0123456789ab line for line"},
+		{name: "the same change, but another workload's line: refused",
+			repo:    &historyRepo{commit: "0123456789abcdef", diff: orig("20", "500m", "250m")},
+			wantErr: "does not undo trikor's commit"},
 		{name: "no trikor commit found: goes ahead, says so",
 			repo:           &historyRepo{},
 			wantProvenance: "not checked against Git"},
