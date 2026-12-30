@@ -103,7 +103,7 @@ pricing ─────────────┘   (deterministic)  (ArgoCD/Fl
   - Never fights an autoscaler: workloads under an active VPA (any mode but `Off`) are skipped,
     memory is never lowered when an HPA scales on memory, KEDA external triggers are not modeled,
     and if trikor can't check for VPA/KEDA it refuses instead of guessing.
-  - CronJobs, Jobs and GPU workloads are report-only in v0.1. Per-kind policy profiles
+  - CronJobs, Jobs and GPU workloads are report-only. Per-kind policy profiles
     (`stateless`, `stateful`, `cronjob`, `jvm`, `gpu`) live in `.trikor.yaml`.
   - Each change is capped at 50% per PR.
   - HPA-aware: changes that would only trigger scale-out are skipped.
@@ -413,7 +413,7 @@ it never computes them.
 
 ## Supported setups
 
-| Source | v0.1 status |
+| Source | Status |
 |---|---|
 | Raw manifests | Supported. Tested end to end on the lab cluster (dry run) and on a corpus of public GitOps repos |
 | Kustomize (bases and overlays) | Supported. Golden-file tests and the public-repo corpus |
@@ -425,7 +425,7 @@ it never computes them.
 
 ## Roadmap
 
-Shipped in v0.1:
+Shipped:
 
 - [x] `scan`: waste report from Prometheus usage and node pricing
 - [x] `recommend`: deterministic rightsizing with safety rules (`-o json-v1` for machines)

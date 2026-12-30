@@ -1,4 +1,4 @@
-# trikor — Architecture (v0.1)
+# trikor — Architecture
 
 > GitOps-native Kubernetes rightsizing: scan a cluster, compute safe resource values,
 > and open Pull Requests against the exact Helm / Kustomize / manifest file that owns each workload.
@@ -139,8 +139,8 @@ const (
     Deployment  WorkloadKind = "Deployment"
     StatefulSet WorkloadKind = "StatefulSet"
     DaemonSet   WorkloadKind = "DaemonSet"
-    CronJob     WorkloadKind = "CronJob" // report-only in v0.1
-    Job         WorkloadKind = "Job"     // report-only in v0.1; Jobs owned by a CronJob are not listed
+    CronJob     WorkloadKind = "CronJob" // report-only
+    Job         WorkloadKind = "Job"     // report-only; Jobs owned by a CronJob are not listed
 )
 
 type WorkloadRef struct {
@@ -214,7 +214,7 @@ type UsageStats struct {
     GPU            *GPUStats // nil if container requests no GPU
 }
 
-// Filled from NVIDIA DCGM exporter metrics. Report-only in v0.1; rightsizing PRs in v0.2.
+// Filled from NVIDIA DCGM exporter metrics. Report-only; GPU rightsizing PRs are not built yet (§17).
 type GPUStats struct {
     Requested      int64   // nvidia.com/gpu count
     UtilP95Pct     float64 // DCGM_FI_DEV_GPU_UTIL
@@ -441,7 +441,7 @@ minCPU: 10m          minMem: 32Mi             roundCPU: 5m   roundMem: 8Mi
 6a. **VPA:** any `updateMode` other than `Off` (`Auto`, `Recreate`, `Initial`,
    `InPlaceOrRecreate`) rewrites requests, so the workload is skipped: trikor never fights a VPA.
    `Off` only recommends: no conflict, noted in the reasons. Detection gaps skip too (fail closed).
-6b. **CronJobs and Jobs** are report-only in v0.1: requests are computed (the cronjob profile
+6b. **CronJobs and Jobs** are report-only: requests are computed (the cronjob profile
    accepts sparse data, coverage ≈ duty cycle) but no cost or unit totals are given (pods run
    only part of the window, so requests × replicas × 730 h would overstate it) and no PR is opened.
 7. **JVM containers:** if `-Xmx`/`MaxRAMPercentage` is detected, memory changes are flagged
@@ -466,9 +466,9 @@ wins per field, and the applied names appear as a reason (`policy profile: state
 |---|---|
 | stateless | the base policy |
 | stateful | memHeadroom 0.30, maxReductionPerPR 0.25, minCoverage 0.90 |
-| cronjob | reportOnly (always, in v0.1), minCoverage 0.02 |
+| cronjob | reportOnly (always), minCoverage 0.02 |
 | jvm | memHeadroom 0.30, maxReductionPerPR 0.25 |
-| gpu | reportOnly (v0.1 default; may be set false) |
+| gpu | reportOnly (default; may be set false) |
 
 Every rule appends a deterministic line to `Reasons`, e.g.
 `"memory: p99 412Mi, max 455Mi, +20% headroom → 546Mi (was 2Gi)"`. These lines are the PR
@@ -591,7 +591,7 @@ Chain, in order:
 
 If no strategy matches → workload is reported but not PR'd ("owner not found in Git").
 
-v0.1 priority: ArgoCD + Kustomize + raw manifests first, Helm values second. ApplicationSets
+Priority: ArgoCD + Kustomize + raw manifests first, Helm values second. ApplicationSets
 (resolve generated Applications via their CRs, not the generator), Helmfile, and umbrella charts
 are reported as "unsupported" with a clear message until the corpus shows which to add next.
 
@@ -602,7 +602,7 @@ Charts name resource keys differently (`resources`, `api.resources`, `deployment
 1. Collect candidate paths: common conventions + any `.Values.<path>.resources` references parsed
    from the chart's templates.
 2. For each candidate, render the chart with a **sentinel value** (e.g. `cpu: 777m`) at that path.
-   v0.1 shells out to the user's `helm template` binary (`exec.Command`) behind a `Renderer`
+   trikor shells out to the user's `helm template` binary (`exec.Command`) behind a `Renderer`
    interface — avoids Helm SDK pain with chart dependencies and custom functions. Swap to the
    in-process SDK later without touching callers.
 3. The candidate whose render puts `777m` into the target container's resources is the correct key.
@@ -824,7 +824,7 @@ policy:
   profiles:                  # §8.1; only the fields set here change
     stateful: {memHeadroom: 0.30, maxReductionPerPR: 0.25, minCoverage: 0.90}
     jvm: {memHeadroom: 0.30}
-    gpu: {reportOnly: true}  # cronjob is always report-only in v0.1
+    gpu: {reportOnly: true}  # cronjob is always report-only
 git:
   provider: github
   repo: github.com/me/gitops-demo
@@ -922,10 +922,10 @@ check:                       # trikor check (§8.2); no cluster needed
 
 ## 17. GPU track (designed in from day 1, shipped in steps)
 
-- **v0.1 (week 9, report-only):** if DCGM exporter is present, detect **idle and underused GPUs**
+- **Shipped (report-only):** if DCGM exporter is present, detect **idle and underused GPUs**
   (`IdleHoursPct`, low `UtilP95Pct`, low memory use) and show their monthly cost in `scan`/`report`.
   No PRs. Cheap to build, strong launch headline.
-- **v0.2 (month 4–5):** GPU recommendations as PRs:
+- **Next:** GPU recommendations as PRs:
   - Workloads with low util + low memory → propose time-slicing / MIG profile or a smaller GPU type
     (node selector / node pool change in Helm values or Terraform).
   - Idle inference deployments → propose scale-to-zero (KEDA) or off-hours schedules.
