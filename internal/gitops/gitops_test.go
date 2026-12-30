@@ -487,3 +487,62 @@ func TestLeaseRefused(t *testing.T) {
 func changed(diff, from, to string) bool {
 	return strings.Contains(diff, "\n-"+from+"\n") && strings.Contains(diff, "\n+"+to)
 }
+
+// Paths git would quote (spaces, non-ASCII) commit normally; "." and directories are refused by
+// Diff too; a refused commit leaves nothing staged.
+func TestCommitPathEdgeCases(t *testing.T) {
+	src := origin(t)
+	ctx := context.Background()
+	r, err := Clone(ctx, src, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Cleanup() }()
+	if err := r.Checkout(ctx, "trikor/edge", "main"); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"my app/values.yaml", "café/values.yaml"} {
+		p := filepath.Join(r.Dir(), name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("cpu: 1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Commit(ctx, "add "+name, []string{name}); err != nil {
+			t.Errorf("Commit(%q): %v", name, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(r.Dir(), "stray.yaml"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{".", "my app"} {
+		if _, err := r.Diff(ctx, []string{bad}); err == nil {
+			t.Errorf("Diff(%q) must be refused", bad)
+		}
+	}
+	// A commit refused by the staged-files check (the directory slipped past by a direct caller)
+	// must not leave its files in the index.
+	if err := os.WriteFile(filepath.Join(r.Dir(), "my app", "other.yaml"), []byte("y\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Commit(ctx, "dir", []string{"my app"}); err == nil {
+		t.Fatal("a directory path must be refused")
+	}
+	if staged, _ := r.git(ctx, "diff", "--cached", "--name-only"); staged != "" {
+		t.Errorf("refused commit left staged files: %q", staged)
+	}
+	// Something else already staged: the staged-files check refuses, then unstages everything.
+	if _, err := r.git(ctx, "add", "stray.yaml"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(r.Dir(), "a.yaml"), []byte("cpu: 2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Commit(ctx, "patch", []string{"a.yaml"}); err == nil || !strings.Contains(err.Error(), "stray.yaml") {
+		t.Fatalf("a pre-staged stray file must refuse the commit: %v", err)
+	}
+	if staged, _ := r.git(ctx, "diff", "--cached", "--name-only"); staged != "" {
+		t.Errorf("refused commit left staged files: %q", staged)
+	}
+}

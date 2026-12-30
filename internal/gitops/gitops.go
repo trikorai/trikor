@@ -77,7 +77,7 @@ func (r *Repo) Checkout(ctx context.Context, branch, base string) error {
 // The clone is fresh, so every ignored file in it was written by trikor (e.g. a patch under a
 // gitignored path): Diff, Commit and Reset therefore include ignored files (--force / -x).
 func (r *Repo) Diff(ctx context.Context, paths []string) (string, error) {
-	if err := checkPaths(paths); err != nil {
+	if err := r.checkPaths(paths); err != nil {
 		return "", fmt.Errorf("diff: %w", err)
 	}
 	// --force: a new file under an ignored path (a Kustomize patch) must still show.
@@ -87,14 +87,18 @@ func (r *Repo) Diff(ctx context.Context, paths []string) (string, error) {
 	return r.git(ctx, append([]string{"--no-pager", "diff", "--no-color", "--"}, paths...)...)
 }
 
-// checkPaths: at least one path, each repo-relative and inside the repo.
-func checkPaths(paths []string) error {
+// checkPaths: at least one path, each a repo-relative file inside the repo (never "." or a
+// directory, which would sweep in everything below it).
+func (r *Repo) checkPaths(paths []string) error {
 	if len(paths) == 0 {
 		return errors.New("no files to stage")
 	}
 	for _, p := range paths {
-		if !filepath.IsLocal(p) || strings.HasPrefix(p, "-") {
+		if !filepath.IsLocal(p) || strings.HasPrefix(p, "-") || filepath.Clean(p) == "." {
 			return fmt.Errorf("path %q is not a file inside the repository", p)
+		}
+		if fi, err := os.Lstat(filepath.Join(r.dir, p)); err == nil && fi.IsDir() {
+			return fmt.Errorf("path %q is a directory, not a file", p)
 		}
 	}
 	return nil
@@ -113,13 +117,14 @@ func (r *Repo) Reset(ctx context.Context) error {
 // else in the clone (a render's leftovers, a downloaded chart) stays out; a path that staged other
 // files (a directory) is refused.
 func (r *Repo) Commit(ctx context.Context, msg string, paths []string) error {
-	if err := checkPaths(paths); err != nil {
+	if err := r.checkPaths(paths); err != nil {
 		return fmt.Errorf("commit: %w", err)
 	}
 	if _, err := r.git(ctx, append([]string{"add", "--force", "--"}, paths...)...); err != nil {
 		return err
 	}
-	staged, err := r.git(ctx, "diff", "--cached", "--name-only", "--no-renames")
+	// -z: names as they are; without it git quotes non-ASCII and special characters.
+	staged, err := r.git(ctx, "diff", "--cached", "--name-only", "--no-renames", "-z")
 	if err != nil {
 		return err
 	}
@@ -127,8 +132,9 @@ func (r *Repo) Commit(ctx context.Context, msg string, paths []string) error {
 	for _, p := range paths {
 		want[filepath.ToSlash(filepath.Clean(p))] = true
 	}
-	for f := range strings.SplitSeq(staged, "\n") {
+	for f := range strings.SplitSeq(staged, "\x00") {
 		if f != "" && !want[f] {
+			_, _ = r.git(ctx, "reset", "-q") // leave nothing staged for the next caller
 			return fmt.Errorf("commit: %q would be committed but no patcher wrote it", f)
 		}
 	}
@@ -261,7 +267,7 @@ var prRef = regexp.MustCompile(`^refs/(pull|merge-requests)/[0-9]+/head$`)
 // newest commit on HEAD authored by trikor that touched file. It returns the commit's diff of
 // file. commit "" = none found.
 func (r *Repo) OriginalChange(ctx context.Context, ref, file string) (commit, diff string, err error) {
-	if err := checkPaths([]string{file}); err != nil {
+	if err := r.checkPaths([]string{file}); err != nil {
 		return "", "", err
 	}
 	if ref != "" {
