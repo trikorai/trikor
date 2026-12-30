@@ -46,3 +46,19 @@ func TestUndoes(t *testing.T) {
 func equalBlock(a, b Block) bool {
 	return a.Pos == b.Pos && slices.Equal(a.Removed, b.Removed) && slices.Equal(a.Added, b.Added)
 }
+
+// Blocks never panics and never yields a negative position, whatever the diff text.
+func FuzzBlocks(f *testing.F) {
+	for _, s := range []string{"@@ -1 +1 @@\n-a\n+b\n", "@@ -x +y @@\n-a", "@@\n+", "--- a\n+++ b\n@@ -3,4 +3,5 @@ h\n a\n-b\n+c\n d\n"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, d string) {
+		for _, side := range []Side{Old, New} {
+			for _, b := range Blocks(d, side) {
+				if b.Pos < 0 {
+					t.Fatalf("negative position %d in %q", b.Pos, d)
+				}
+			}
+		}
+	})
+}

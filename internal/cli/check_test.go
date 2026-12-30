@@ -358,3 +358,41 @@ func insideCode(s string, i int) bool {
 	}
 	return open != ""
 }
+
+// The PR-comment escapers hold for any input: prose cannot mention, inject HTML or break a line;
+// a code span cannot be closed early by a backtick inside it.
+func FuzzMarkdownEscapes(f *testing.F) {
+	for _, s := range []string{"@octocat", "a`b", "``", "<img src=x>", "x|y\nz", "@@", "`", " ` "} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		txt := mdText(s)
+		if strings.ContainsAny(txt, "<>\r\n") {
+			t.Fatalf("mdText(%q) = %q keeps <, > or a newline", s, txt)
+		}
+		for i := 0; i < len(txt); i++ {
+			if txt[i] == '@' && !strings.HasPrefix(txt[i+1:], "\u200b") {
+				t.Fatalf("mdText(%q) = %q has a bare @", s, txt)
+			}
+		}
+		code := mdCode(s)
+		if s == "" {
+			if code != "" {
+				t.Fatalf("mdCode(\"\") = %q, want empty", code)
+			}
+			return
+		}
+		n := 0
+		for n < len(code) && code[n] == '`' {
+			n++
+		}
+		fence := strings.Repeat("`", n)
+		if n == 0 || !strings.HasSuffix(code, fence) || len(code) < 2*n {
+			t.Fatalf("mdCode(%q) = %q is not one fenced span", s, code)
+		}
+		inner := code[n : len(code)-n]
+		if strings.Contains(inner, fence) || strings.ContainsAny(inner, "\r\n") {
+			t.Fatalf("mdCode(%q) = %q can be closed early", s, code)
+		}
+	})
+}

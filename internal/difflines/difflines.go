@@ -75,15 +75,17 @@ func Blocks(diff string, side Side) []Block {
 // hunkStart parses "@@ -a[,b] +c[,d] @@" into the first old and new line numbers.
 func hunkStart(h string) (oldN, newN int, ok bool) {
 	f := strings.Fields(h)
-	if len(f) < 3 {
+	if len(f) < 3 || f[0] != "@@" || !strings.HasPrefix(f[1], "-") || !strings.HasPrefix(f[2], "+") {
 		return 0, 0, false
 	}
-	num := func(s string) int {
+	num := func(s string) (int, bool) {
 		s, _, _ = strings.Cut(s[1:], ",")
-		n, _ := strconv.Atoi(s)
-		return n
+		n, err := strconv.Atoi(s)
+		return n, err == nil && n >= 0
 	}
-	return num(f[1]), num(f[2]), true
+	o, okO := num(f[1])
+	n, okN := num(f[2])
+	return o, n, okO && okN
 }
 
 // Undoes reports whether every block of undo (positioned on the old side, i.e. the current file)

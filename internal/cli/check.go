@@ -430,6 +430,9 @@ func ghProp(s string) string {
 // mdCode puts s in a code span, where GitHub renders no mention, link or HTML. The fence is longer
 // than any backtick run in s; "|" stays escaped, as GitHub tables still split on it.
 func mdCode(s string) string {
+	if s == "" {
+		return "" // "``" would render as two literal backticks
+	}
 	s = strings.NewReplacer("\r", " ", "\n", " ", "|", `\|`).Replace(s)
 	longest, run := 0, 0
 	for _, c := range s {
