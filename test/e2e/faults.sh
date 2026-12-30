@@ -57,7 +57,10 @@ class H(http.server.BaseHTTPRequestHandler):
             time.sleep(600)
         self.send_response(500); self.end_headers(); self.wfile.write(b'{"status":"error","error":"injected"}')
     do_GET = do_POST
-http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+class S(http.server.ThreadingHTTPServer):
+    request_queue_size = 128  # trikor runs many queries at once; the default backlog is 5
+    def handle_error(self, *a): pass  # a client gone (Ctrl-C, --timeout) is expected here
+S(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 EOF
 python3 -I "$OUT/fakeprom.py" 19091 500 & SRV=$!; disown "$SRV"
 sleep 1
@@ -158,7 +161,7 @@ mark="$OUT/mark"; touch "$mark"
 set -m
 interrupted=0
 for i in $(seq 1 12); do
-	delay=$(python3 -I -c "import random; print(round(random.uniform(0.05, 0.5), 2))")
+	delay=$(python3 -I -c "import random; print(round(random.uniform(0.02, 0.25), 2))")
 	set +e
 	"$G" pr "${base[@]}" --prometheus "$PROM" --repo "$REPO" --confidence low --min-saving 0 > "$OUT/f8-$i.txt" 2>&1 &
 	pid=$!

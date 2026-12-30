@@ -153,7 +153,10 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_response(200); self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
     do_GET = do_POST
-http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+class S(http.server.ThreadingHTTPServer):
+    request_queue_size = 128
+    def handle_error(self, *a): pass
+S(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 PY
 python3 -I "$OUT/instantprom.py" 19093 & IP=$!; disown "$IP"
 sleep 1
