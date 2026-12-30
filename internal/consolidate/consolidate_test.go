@@ -1,6 +1,7 @@
 package consolidate
 
 import (
+	"fmt"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -573,6 +574,93 @@ func TestPDBBudgetConsumedAcrossNodes(t *testing.T) {
 		r := run(nodes, pods, DefaultThreshold, Options{PDBAllowed: map[string]int32{"shop/api": allowed}})
 		if got := len(r.freeable["pool-1"]); got != want {
 			t.Errorf("disruptionsAllowed %d: freed %d nodes, want %d", allowed, got, want)
+		}
+	}
+}
+
+// BenchmarkSimulate: a 5,000-pod, 200-node cluster with 1,000 recommendations.
+func BenchmarkSimulate(b *testing.B) {
+	var nodes []Node
+	for i := range 200 {
+		nodes = append(nodes, node(fmt.Sprintf("n%03d", i), fmt.Sprintf("pool-%d", i%4), 16000, 64))
+	}
+	var pods []Pod
+	var recs []domain.Recommendation
+	for i := range 5000 {
+		app := fmt.Sprintf("app%d", i%1000)
+		pods = append(pods, pod("shop", app, fmt.Sprintf("%s-%d", app, i), fmt.Sprintf("n%03d", i%200), 300, 1))
+	}
+	for i := range 1000 {
+		recs = append(recs, rec("shop", fmt.Sprintf("app%d", i), 150, 1))
+	}
+	for b.Loop() {
+		Simulate(nodes, pods, recs, Options{})
+	}
+}
+
+// applyReference is apply before indexing (a nested scan of every recommendation per pod).
+func applyReference(pods []Pod, recs []domain.Recommendation) []Pod {
+	same := func(a, b domain.WorkloadRef) bool {
+		return a.Name != "" && a.Namespace == b.Namespace && a.Kind == b.Kind && a.Name == b.Name
+	}
+	out := make([]Pod, len(pods))
+	for i, p := range pods {
+		out[i] = p
+		out[i].Containers = slices.Clone(p.Containers)
+		for _, r := range recs {
+			if r.Skipped || !same(p.Workload, r.Workload) {
+				continue
+			}
+			for _, cr := range r.Containers {
+				for j := range out[i].Containers {
+					c := &out[i].Containers[j]
+					if c.Name != cr.Container {
+						continue
+					}
+					if v := cr.Proposed.CPURequestMilli; v > 0 {
+						c.CPUMilli = v
+					}
+					if v := cr.Proposed.MemRequestBytes; v > 0 {
+						c.MemBytes = v
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// The indexed apply gives exactly the old result on random clusters: other cluster names,
+// skipped and duplicate recommendations, pods without a workload, unknown containers.
+func TestApplyMatchesReference(t *testing.T) {
+	r := rand.New(rand.NewPCG(7, 11))
+	for trial := range 500 {
+		var pods []Pod
+		for i := range r.IntN(30) {
+			p := pod("shop", fmt.Sprintf("app%d", r.IntN(6)), fmt.Sprintf("p%d", i), "a", int64(100+r.IntN(900)), 1)
+			if r.IntN(5) == 0 {
+				p.Workload = domain.WorkloadRef{}
+			}
+			if r.IntN(3) == 0 {
+				p.Containers = append(p.Containers, Container{Name: "side", CPUMilli: 50})
+			}
+			pods = append(pods, p)
+		}
+		var recs []domain.Recommendation
+		for range r.IntN(10) {
+			rc := rec([]string{"shop", "other"}[r.IntN(2)], fmt.Sprintf("app%d", r.IntN(8)), int64(r.IntN(600)), int64(r.IntN(3)))
+			rc.Workload.Cluster = []string{"c", "d", ""}[r.IntN(3)]
+			rc.Skipped = r.IntN(6) == 0
+			if r.IntN(3) == 0 {
+				rc.Containers = append(rc.Containers, domain.ContainerRec{Container: "side", Proposed: domain.Resources{CPURequestMilli: int64(r.IntN(100))}})
+			}
+			recs = append(recs, rc)
+		}
+		got, want := apply(pods, recs), applyReference(pods, recs)
+		for i := range want {
+			if !slices.Equal(got[i].Containers, want[i].Containers) {
+				t.Fatalf("trial %d pod %d: %+v, want %+v", trial, i, got[i].Containers, want[i].Containers)
+			}
 		}
 	}
 }

@@ -205,26 +205,34 @@ func assumptions(th float64, r result, o Options) []string {
 
 // apply returns pods with each non-skipped recommendation's proposed requests.
 func apply(pods []Pod, recs []domain.Recommendation) []Pod {
+	// Index the recommendations by workload (cluster ignored, as sameWorkload does), in order,
+	// so each pod looks up its own instead of scanning them all.
+	byWorkload := map[domain.WorkloadRef][]domain.ContainerRec{}
+	for _, r := range recs {
+		if r.Skipped || r.Workload.Name == "" {
+			continue
+		}
+		k := workloadKey(r.Workload)
+		byWorkload[k] = append(byWorkload[k], r.Containers...)
+	}
 	out := make([]Pod, len(pods))
 	for i, p := range pods {
 		out[i] = p
 		out[i].Containers = slices.Clone(p.Containers)
-		for _, r := range recs {
-			if r.Skipped || !sameWorkload(p.Workload, r.Workload) {
-				continue
-			}
-			for _, cr := range r.Containers {
-				for j := range out[i].Containers {
-					c := &out[i].Containers[j]
-					if c.Name != cr.Container {
-						continue
-					}
-					if v := cr.Proposed.CPURequestMilli; v > 0 {
-						c.CPUMilli = v
-					}
-					if v := cr.Proposed.MemRequestBytes; v > 0 {
-						c.MemBytes = v
-					}
+		if p.Workload.Name == "" {
+			continue
+		}
+		for _, cr := range byWorkload[workloadKey(p.Workload)] {
+			for j := range out[i].Containers {
+				c := &out[i].Containers[j]
+				if c.Name != cr.Container {
+					continue
+				}
+				if v := cr.Proposed.CPURequestMilli; v > 0 {
+					c.CPUMilli = v
+				}
+				if v := cr.Proposed.MemRequestBytes; v > 0 {
+					c.MemBytes = v
 				}
 			}
 		}
@@ -232,11 +240,10 @@ func apply(pods []Pod, recs []domain.Recommendation) []Pod {
 	return out
 }
 
-func sameWorkload(a, b domain.WorkloadRef) bool {
-	return a.Name != "" && a.Namespace == b.Namespace && a.Kind == b.Kind && a.Name == b.Name
+func workloadKey(w domain.WorkloadRef) domain.WorkloadRef {
+	return domain.WorkloadRef{Namespace: w.Namespace, Kind: w.Kind, Name: w.Name}
 }
 
-// request is what the scheduler counts for a pod: max(app containers, largest init) + overhead.
 // request is the scheduler's pod request, per resource: pod-level requests when set; otherwise
 // max(apps + all sidecars, each regular init + the sidecars started before it). Plus overhead.
 func request(p Pod) (cpu, mem int64) {
@@ -431,22 +438,26 @@ type move struct {
 
 // place puts the node's movable pods, largest first, on the first other node they fit.
 func place(c *state, members []*state) ([]move, bool) {
-	var movers []Pod
+	// Each pod's request once: the sort compares it O(n log n) times.
+	type mover struct {
+		p        Pod
+		cpu, mem int64
+	}
+	var movers []mover
 	for _, p := range c.pods {
 		if p.Controller != "DaemonSet" {
-			movers = append(movers, p)
+			cpu, mem := request(p)
+			movers = append(movers, mover{p, cpu, mem})
 		}
 	}
-	slices.SortStableFunc(movers, func(a, b Pod) int {
-		ac, am := request(a)
-		bc, bm := request(b)
-		return cmp.Or(cmp.Compare(bc, ac), cmp.Compare(bm, am), cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name))
+	slices.SortStableFunc(movers, func(a, b mover) int {
+		return cmp.Or(cmp.Compare(b.cpu, a.cpu), cmp.Compare(b.mem, a.mem), cmp.Compare(a.p.Namespace, b.p.Namespace), cmp.Compare(a.p.Name, b.p.Name))
 	})
 	type extra struct{ cpu, mem, pods int64 }
 	added := map[*state]*extra{}
 	var moves []move
-	for _, p := range movers {
-		cpu, mem := request(p)
+	for _, m := range movers {
+		p, cpu, mem := m.p, m.cpu, m.mem
 		placed := false
 		for _, t := range members { // members are in node-name order
 			if t == c || t.removed || t.node.Unschedulable {
