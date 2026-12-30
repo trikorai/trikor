@@ -85,6 +85,7 @@ run f4 recommend --context kind-gitsize --kubeconfig "$OUT/dead-kubeconfig" -n b
 ok "F4 Kubernetes API unreachable: exit $(code f4), names the server"
 
 # F5-F7: the shipped ClusterRole, bound to a ServiceAccount, and two weakened copies.
+k wait --for=delete "namespace/$NS" --timeout=120s > /dev/null 2>&1 || true # a previous run's, still terminating
 k create namespace "$NS" > /dev/null
 server=$(k config view --raw --minify -o jsonpath='{.clusters[0].cluster.server}')
 ca=$(k config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}')

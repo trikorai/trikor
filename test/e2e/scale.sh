@@ -25,6 +25,7 @@ k() { kubectl --kubeconfig "$KC" --context kind-gitsize "$@"; }
 # Order matters: kwok must keep running until its simulated pods are gone (nothing else confirms
 # that they stopped), or their namespaces hang in Terminating.
 cleanup() {
+	[ -n "${IP:-}" ] && kill "$IP" 2>/dev/null || true
 	echo "  cleaning up the fixture, then kwok"
 	k delete namespace -l trikor-scale=1 --timeout=600s > /dev/null 2>&1 || echo "  WARN scale namespaces still terminating" >&2
 	k delete node -l type=kwok --timeout=120s > /dev/null 2>&1 || true
@@ -99,16 +100,30 @@ done
 [ "$running" -ge "$total" ] || fail "only $running of $total pods running after 10 minutes"
 ok "fixture: $NODES nodes, $total pods Running (simulated)"
 
-# timed NAME CMD...: runs trikor under /usr/bin/time, recording seconds and peak memory.
+# timed NAME CMD...: runs trikor, recording wall seconds and peak memory (BSD time -l on macOS,
+# GNU time -v on Linux; memory reads "?" when neither is there).
+if /usr/bin/time -l true > /dev/null 2>&1; then TIMEFLAG=-l
+elif /usr/bin/time -v true > /dev/null 2>&1; then TIMEFLAG=-v
+else TIMEFLAG=
+fi
+now() { python3 -I -c 'import time; print(time.time())'; }
 timed() {
 	name=$1; shift
 	set +e
-	/usr/bin/time -l "$G" "$@" > "$OUT/$name.txt" 2> "$OUT/$name.time"
+	t0=$(now)
+	if [ -n "$TIMEFLAG" ]; then
+		/usr/bin/time "$TIMEFLAG" "$G" "$@" > "$OUT/$name.txt" 2> "$OUT/$name.time"
+	else
+		"$G" "$@" > "$OUT/$name.txt" 2> "$OUT/$name.time"
+	fi
 	echo $? > "$OUT/$name.code"
+	t1=$(now)
 	set -e
-	secs=$(awk '/real/ {print $1; exit}' "$OUT/$name.time")
-	rss=$(awk '/maximum resident set size/ {printf "%.0f", $1/1048576; exit}' "$OUT/$name.time")
-	echo "$secs s, $rss MiB peak"
+	secs=$(awk -v a="$t0" -v b="$t1" 'BEGIN {printf "%.2f", b - a}')
+	# BSD: "<bytes>  maximum resident set size"; GNU: "Maximum resident set size (kbytes): <kB>".
+	rss=$(awk 'tolower($0) ~ /maximum resident set size/ {
+		if ($0 ~ /kbytes/) printf "%.0f", $NF/1024; else printf "%.0f", $1/1048576; exit }' "$OUT/$name.time")
+	echo "$secs s, ${rss:-?} MiB peak"
 }
 cat > "$OUT/config.yaml" <<EOF
 kube:
@@ -124,7 +139,7 @@ ok "scan completes ($scanres)"
 
 recres=$(timed rec recommend "${args[@]}" -o json-v1 --confidence low --min-saving 0 --show-skipped)
 [ "$(cat "$OUT/rec.code")" = 0 ] || fail "recommend failed (rec.txt)"
-python3 -I - "$OUT/rec.txt" "$NODES" "$((NAMESPACES * DEPLOYS))" > "$OUT/rec.check" <<'EOF'
+python3 -I - "$OUT/rec.txt" "$NODES" "$((NAMESPACES * DEPLOYS))" > "$OUT/rec.check" <<'EOF' || fail "node estimate check (rec.check)"
 import json, sys
 d = json.load(open(sys.argv[1]))
 c = d["counts"]
@@ -139,7 +154,6 @@ print("available, %d pools" % len(pools))
 for a in r.get("assumptions", []):
     assert "could not be read" not in a, a
 EOF
-[ $? = 0 ] || fail "node estimate check (rec.check)"
 ok "recommend with the node estimate at scale: $(cat "$OUT/rec.check") ($recres)"
 
 # Where the time goes: the same scan against an instant, empty Prometheus isolates the
@@ -161,7 +175,7 @@ PY
 python3 -I "$OUT/instantprom.py" 19093 & IP=$!; disown "$IP"
 sleep 1
 kres=$(timed kscan scan --config "$OUT/config.yaml" --context kind-gitsize --kubeconfig "$KC" --prometheus http://127.0.0.1:19093 --window 10m)
-kill "$IP" 2>/dev/null || true
+kill "$IP" 2>/dev/null || true; IP=
 echo "  info scan with an instant Prometheus (Kubernetes side only): $kres"
 
 nodes_api=$(k get nodes --no-headers | wc -l | tr -d ' ')

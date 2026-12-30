@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -251,15 +252,19 @@ func TestContextFromEnv(t *testing.T) {
 	}
 }
 
-// batchMetrics answers NamespaceUsage for namespaces not in fail, and counts both paths.
+// batchMetrics answers NamespaceUsage for namespaces not in fail or broken, and counts both
+// paths. fail answers Prometheus' sample-limit error, broken a transport error.
 type batchMetrics struct {
-	fail          map[string]bool
+	fail, broken  map[string]bool
 	batched, once *atomic.Int32 // called from parallel workers
 }
 
 func (b batchMetrics) NamespaceUsage(_ context.Context, ns string, ws []domain.Workload, window time.Duration) (map[prom.Key]domain.UsageStats, error) {
 	if b.fail[ns] {
-		return nil, errors.New("query processing would load too many samples")
+		return nil, fmt.Errorf("usage of namespace %s cpu_p95: %w", ns, &prom.APIError{Status: 422, Type: "execution", Msg: "query processing would load too many samples into memory"})
+	}
+	if b.broken[ns] {
+		return nil, errors.New("prometheus query: dial tcp 127.0.0.1:1: connection refused")
 	}
 	b.batched.Add(1)
 	out := map[prom.Key]domain.UsageStats{}
@@ -305,5 +310,12 @@ func TestCollectUsageBatches(t *testing.T) {
 	cancel()
 	if _, err := collectUsage(ctx, batchMetrics{fail: map[string]bool{"a": true, "b": true}, batched: &batched, once: &once}, ws, time.Hour); err == nil {
 		t.Error("a canceled context must stop, not fall back")
+	}
+	// A broken Prometheus fails at once: retrying per container would only multiply the failures.
+	batched.Store(0)
+	once.Store(0)
+	_, err = collectUsage(context.Background(), batchMetrics{broken: map[string]bool{"b": true}, batched: &batched, once: &once}, ws, time.Hour)
+	if err == nil || !strings.Contains(err.Error(), "connection refused") || once.Load() != 0 {
+		t.Errorf("err %v, per-container calls %d; want the connection error and no fallback", err, once.Load())
 	}
 }

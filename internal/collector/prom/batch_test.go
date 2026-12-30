@@ -2,6 +2,7 @@ package prom
 
 import (
 	"context"
+	"errors"
 	"math"
 	"regexp"
 	"strconv"
@@ -22,10 +23,12 @@ func pc(pod, container string, v float64) Sample {
 	return Sample{Labels: map[string]string{"pod": pod, "container": container}, Value: v}
 }
 
-// NamespaceUsage applies Queries' rules in Go: the pod-name pattern (full match), the owner
-// exclusion, the container, and max (usage) or sum (restarts) across the workload's pods.
+// NamespaceUsage applies Queries' rules in Go: the pod-name pattern (full match), the container,
+// and max (usage) or sum (restarts) across the workload's pods. A workload whose pattern matches
+// another owner's pod (api vs the Job api-db) is read with Usage's own queries instead.
 func TestNamespaceUsage(t *testing.T) {
 	win := 30 * time.Minute
+	web := domain.Workload{Ref: domain.WorkloadRef{Namespace: "shop", Kind: domain.Deployment, Name: "web"}, Containers: []domain.Container{{Name: "app"}}}
 	api := domain.Workload{Ref: domain.WorkloadRef{Namespace: "shop", Kind: domain.Deployment, Name: "api"}, Containers: []domain.Container{{Name: "app"}}}
 	byName := map[string]string{}
 	for _, q := range BatchQueries("shop", win) {
@@ -36,32 +39,55 @@ func TestNamespaceUsage(t *testing.T) {
 	}
 	v := vecQuerier{
 		byName["cpu_p95"]: {
-			pc("api-abc12-x1", "app", 0.2), pc("api-abc12-y2", "app", 0.3),
-			pc("api-db-zz9", "app", 5),     // a Job api-db's pod: matches the pattern, another owner
-			pc("api-zz-k1", "app", 0.25),   // no owner record: kept, as Queries does
-			pc("api-abc12-x1", "proxy", 9), // another container
-			pc("api-v2-abc-x", "app", 7),   // api-v2's pod: does not match the pattern
+			pc("web-abc12-x1", "app", 0.2), pc("web-abc12-y2", "app", 0.3),
+			pc("web-zz-k1", "app", 0.25),   // no owner record: kept, as Queries does
+			pc("web-abc12-x1", "proxy", 9), // another container
+			pc("web-v2-abc-x", "app", 7),   // web-v2's pod: does not match the pattern
+			pc("api-abc12-x1", "app", 0.1), pc("api-db-zz9", "app", 5),
 		},
-		byName["throttle"]: {pc("api-abc12-x1", "app", math.NaN()), pc("api-abc12-y2", "app", 0.1)},
-		byName["restarts"]: {pc("api-abc12-x1", "app", 1), pc("api-abc12-y2", "app", 2), pc("api-db-zz9", "app", 10)},
+		byName["throttle"]: {pc("web-abc12-x1", "app", math.NaN()), pc("web-abc12-y2", "app", 0.1)},
+		byName["restarts"]: {pc("web-abc12-x1", "app", 1), pc("web-abc12-y2", "app", 2)},
 		byName["owners"]: {
-			own("api-abc12-x1", "ReplicaSet", "api-abc12"), own("api-abc12-y2", "ReplicaSet", "api-abc12"),
-			own("api-db-zz9", "Job", "api-db"),
+			own("web-abc12-x1", "ReplicaSet", "web-abc12"), own("web-abc12-y2", "ReplicaSet", "web-abc12"),
+			own("api-abc12-x1", "ReplicaSet", "api-abc12"), own("api-db-zz9", "Job", "api-db"),
 		},
 	}
-	cov, err := coverageQuery(api.Ref, "app", win)
+	cov, err := coverageQuery(web.Ref, "app", win)
 	if err != nil {
 		t.Fatal(err)
 	}
 	v[cov] = []Sample{{Value: 6}}
-	got, err := NewSource(v, nil).WithQueryConcurrency(4).NamespaceUsage(context.Background(), "shop", []domain.Workload{api}, win)
+	for _, q := range Queries(api.Ref, "app", win) { // api's per-container answer
+		switch q.Name {
+		case "cpu_p95":
+			v[q.PromQL] = []Sample{{Value: 0.42}}
+		case "coverage":
+			v[q.PromQL] = []Sample{{Value: 6}}
+		}
+	}
+	got, err := NewSource(v, nil).WithQueryConcurrency(4).NamespaceUsage(context.Background(), "shop", []domain.Workload{web, api}, win)
 	if err != nil {
 		t.Fatal(err)
 	}
-	u := got[Key{api.Ref, "app"}]
+	u := got[Key{web.Ref, "app"}]
 	if u.CPUP95Milli != 300 || u.Restarts != 3 || u.CPUThrottlePct != 0.1 || u.DataCoverage != 1 || u.GPU != nil {
-		t.Errorf("usage = %+v; want p95 300m (busiest own pod), 3 restarts (sum), throttle 0.1 (NaN skipped), coverage 1", u)
+		t.Errorf("web = %+v; want p95 300m (busiest pod), 3 restarts (sum), throttle 0.1 (NaN skipped), coverage 1", u)
 	}
+	if a := got[Key{api.Ref, "app"}]; a.CPUP95Milli != 420 || a.DataCoverage != 1 {
+		t.Errorf("api = %+v; want Usage's answer (p95 420m), not the batch's", a)
+	}
+	// A namespace with no containers asks nothing.
+	empty := domain.Workload{Ref: web.Ref}
+	if got, err := NewSource(failQuerier{}, nil).NamespaceUsage(context.Background(), "shop", []domain.Workload{empty}, win); err != nil || len(got) != 0 {
+		t.Errorf("no containers: %v, %v; want no queries", got, err)
+	}
+}
+
+// failQuerier fails every query.
+type failQuerier struct{}
+
+func (failQuerier) Query(context.Context, string, time.Time) ([]Sample, error) {
+	return nil, errors.New("no query expected")
 }
 
 func TestCombine(t *testing.T) {

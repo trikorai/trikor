@@ -381,9 +381,10 @@ func collectUsage(ctx context.Context, src MetricsSource, ws []domain.Workload, 
 	return rows, nil
 }
 
-// collectByNamespace fills rows one namespace at a time. A namespace whose batch fails (e.g.
-// Prometheus' sample limit on a very large namespace) is returned in fallback, to be read per
-// container as before; a canceled run stops instead.
+// collectByNamespace fills rows one namespace at a time. A namespace whose batch is too large for
+// Prometheus (prom.TooLarge: its sample limit, its query timeout, the response cap) is returned in
+// fallback, to be read per container as before. Any other error (Prometheus down, auth, a
+// canceled run) stops: smaller queries would fail the same way, only many more times.
 func collectByNamespace(ctx context.Context, b NamespaceMetrics, ws []domain.Workload, rows []usageRow, window time.Duration) (fallback []int, err error) {
 	byNS := map[string][]domain.Workload{}
 	rowsOf := map[string][]int{}
@@ -399,7 +400,7 @@ func collectByNamespace(ctx context.Context, b NamespaceMetrics, ws []domain.Wor
 		ns := nss[i]
 		got, err := b.NamespaceUsage(ctx, ns, byNS[ns], window)
 		if err != nil {
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || !prom.TooLarge(err) {
 				return err
 			}
 			mu.Lock()

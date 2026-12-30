@@ -1,7 +1,10 @@
 package prom
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -92,5 +95,45 @@ func TestClientErrorWithoutType(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("err = %v, want %q", err, want)
 		}
+	}
+}
+
+// TooLarge says whether a smaller query may succeed: Prometheus' load limits and its own query
+// timeout, or a response over the size cap. Transport, auth and other server errors are not.
+func TestTooLarge(t *testing.T) {
+	limit := &APIError{Status: 422, Type: "execution", Msg: "query processing would load too many samples into memory in query execution"}
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"sample limit", limit, true},
+		{"wrapped", fmt.Errorf("usage of namespace shop cpu_p95: %w", limit), true},
+		{"server-side timeout", &APIError{Status: 503, Type: "timeout", Msg: "query timed out in expression evaluation"}, true},
+		{"response too large", fmt.Errorf("x: %w", ErrResponseTooLarge), true},
+		{"500 without type", &APIError{Status: 500, Msg: "injected"}, false},
+		{"bad data", &APIError{Status: 400, Type: "bad_data", Msg: "parse error"}, false},
+		{"unavailable", &APIError{Status: 503, Type: "unavailable", Msg: "starting"}, false},
+		{"transport", errors.New("prometheus query: dial tcp 127.0.0.1:1: connection refused"), false},
+		{"nil", nil, false},
+	}
+	for _, c := range cases {
+		if got := TooLarge(c.err); got != c.want {
+			t.Errorf("%s: TooLarge = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// A response over the cap is reported as too large, not as a truncated-JSON decode error.
+func TestClientResponseTooLarge(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[`))
+		_, _ = w.Write(bytes.Repeat([]byte(" "), maxResponse))
+		_, _ = w.Write([]byte(`]}}`))
+	}))
+	defer srv.Close()
+	_, err := NewClient(srv.URL, nil).Query(context.Background(), "up", time.Now())
+	if !errors.Is(err, ErrResponseTooLarge) {
+		t.Fatalf("err = %v, want ErrResponseTooLarge", err)
 	}
 }

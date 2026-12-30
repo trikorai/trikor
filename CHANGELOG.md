@@ -5,7 +5,11 @@
 - **Prometheus queries batched per namespace:** 13 queries per namespace plus one coverage query
   per container, instead of 13 per container (about 13,000 down to about 1,650 for 1,000
   workloads in 50 namespaces). Same numbers: compared on every lab container and on full
-  `recommend` output. A namespace whose batch fails falls back to the per-container queries.
+  `recommend` output. A namespace whose batch is too large for Prometheus (its sample limit, its
+  query timeout, a response over 32 MiB) falls back to the per-container queries; any other error
+  (Prometheus down, 5xx, auth) fails at once instead of being retried per container. A workload
+  whose pod names also match another owner's pods (a Job `api-db` next to a Deployment `api`) is
+  read with the per-container queries, which drop those pods step by step.
 - **GPU report: per container, and 4 fewer queries per container:** DCGM reports per pod, so a
   sidecar next to a GPU container was reported as a GPU container too. GPU info now needs the
   container's own GPU request (kube-state-metrics), and the four DCGM queries run only then. Before,

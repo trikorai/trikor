@@ -59,18 +59,19 @@ func (s *Source) AttachGPU(ctx context.Context, w domain.WorkloadRef, container 
 	if err != nil {
 		return fmt.Errorf("gpu %s/%s %s: %w", w, container, qs[i].Name, err)
 	}
-	return s.attachGPUWith(ctx, w, container, window, int64(math.Round(req)), u)
+	return s.attachGPUWith(ctx, w, container, window, int64(math.Round(req)), at, u)
 }
 
-// attachGPUWith runs the DCGM queries for a container that requests `requested` GPUs (none: no
-// GPU info). NamespaceUsage supplies the request from its batched query.
-func (s *Source) attachGPUWith(ctx context.Context, w domain.WorkloadRef, container string, window time.Duration, requested int64, u *domain.UsageStats) error {
+// attachGPUWith runs the DCGM queries at at, the instant the request was read, for a container
+// that requests `requested` GPUs (none: no GPU info). NamespaceUsage supplies the request from
+// its batched query.
+func (s *Source) attachGPUWith(ctx context.Context, w domain.WorkloadRef, container string, window time.Duration, requested int64, at time.Time, u *domain.UsageStats) error {
 	if requested <= 0 {
 		return nil
 	}
 	qs := GPUQueries(w, container, window)
 	i := slices.IndexFunc(qs, func(q NamedQuery) bool { return q.Name == "gpu_requested" })
-	vals, err := s.runAll(ctx, slices.Delete(slices.Clone(qs), i, i+1), s.now())
+	vals, err := s.runAll(ctx, slices.Delete(slices.Clone(qs), i, i+1), at)
 	if err != nil {
 		return fmt.Errorf("gpu %s/%s %w", w, container, err)
 	}

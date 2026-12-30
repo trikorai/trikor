@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -60,9 +61,18 @@ var statKinds = map[string]bool{ // true = sum
 // NamespaceUsage returns the usage of every container of ws, all in namespace ns, in a fixed
 // number of queries plus one coverage query per container (coverage counts the steps where any of
 // a workload's pods ran, which per-pod series cannot rebuild). Values equal Usage's.
+//
+// Usage drops another owner's pods step by step (kube_pod_owner at each step), which per-pod
+// series over the window cannot rebuild. So a workload whose pod-name pattern also matches a pod
+// that another controller owned in the window (a Job api-db next to a Deployment api) is read
+// with Usage itself; every other workload's pods are all its own, and the batch is exact.
 func (s *Source) NamespaceUsage(ctx context.Context, ns string, ws []domain.Workload, window time.Duration) (map[Key]domain.UsageStats, error) {
 	if window < Step {
 		return nil, fmt.Errorf("usage %s: window %s is shorter than the %s step", ns, window, Step)
+	}
+	out := map[Key]domain.UsageStats{}
+	if !slices.ContainsFunc(ws, func(w domain.Workload) bool { return len(w.Containers) > 0 }) {
+		return out, nil
 	}
 	at := s.now()
 	vecs, err := s.runAllVec(ctx, BatchQueries(ns, window), at)
@@ -74,61 +84,74 @@ func (s *Source) NamespaceUsage(ctx context.Context, ns string, ws []domain.Work
 		p := smp.Labels["pod"]
 		owners[p] = append(owners[p], [2]string{smp.Labels["owner_kind"], smp.Labels["owner_name"]})
 	}
-	var keys []Key
+	type job struct {
+		key  Key
+		pods *regexp.Regexp
+	}
+	var jobs []job
 	var covQs []NamedQuery
 	for _, w := range ws {
+		if len(w.Containers) == 0 {
+			continue
+		}
+		pods := regexp.MustCompile(`^(?:` + PodRegex(w.Ref) + `)$`)
+		if sharesPods(w.Ref, pods, owners) {
+			for _, c := range w.Containers {
+				u, err := s.Usage(ctx, w.Ref, c.Name, window)
+				if err != nil {
+					return nil, err
+				}
+				out[Key{w.Ref, c.Name}] = u
+			}
+			continue
+		}
 		for _, c := range w.Containers {
-			k := Key{w.Ref, c.Name}
-			keys = append(keys, k)
 			cq, err := coverageQuery(w.Ref, c.Name, window)
 			if err != nil {
 				return nil, err
 			}
-			covQs = append(covQs, NamedQuery{Name: strconv.Itoa(len(keys) - 1), PromQL: cq})
+			covQs = append(covQs, NamedQuery{Name: strconv.Itoa(len(jobs)), PromQL: cq})
+			jobs = append(jobs, job{Key{w.Ref, c.Name}, pods})
 		}
 	}
 	cov, err := s.runAll(ctx, covQs, at)
 	if err != nil {
 		return nil, fmt.Errorf("usage of namespace %s coverage %w", ns, err)
 	}
-	out := make(map[Key]domain.UsageStats, len(keys))
-	for i, k := range keys {
-		pods := regexp.MustCompile(`^(?:` + PodRegex(k.Workload) + `)$`)
-		ours := ownerMatch(k.Workload)
+	for i, j := range jobs {
 		mine := func(smp Sample) bool {
-			p := smp.Labels["pod"]
-			if smp.Labels["container"] != k.Container || !pods.MatchString(p) {
-				return false
-			}
-			if len(owners[p]) == 0 {
-				return true // no kube-state-metrics record: matched by name, as Queries does
-			}
-			for _, o := range owners[p] {
-				if ours(o[0], o[1]) {
-					return true
-				}
-			}
-			return false
+			return smp.Labels["container"] == j.key.Container && j.pods.MatchString(smp.Labels["pod"])
 		}
 		vals := map[string]float64{"coverage": cov[strconv.Itoa(i)]}
 		for name, sum := range statKinds {
-			if name == "gpu_requested" {
-				continue
-			}
 			vals[name] = combine(vecs[name], mine, sum)
 		}
 		u := statsFrom(vals, window)
-		// GPU queries match pods by name only (no owner exclusion), as GPUQueries does.
-		byName := func(smp Sample) bool {
-			return smp.Labels["container"] == k.Container && pods.MatchString(smp.Labels["pod"])
-		}
-		gpus := int64(math.Round(combine(vecs["gpu_requested"], byName, true)))
-		if err := s.attachGPUWith(ctx, k.Workload, k.Container, window, gpus, &u); err != nil {
+		gpus := int64(math.Round(vals["gpu_requested"]))
+		if err := s.attachGPUWith(ctx, j.key.Workload, j.key.Container, window, gpus, at, &u); err != nil {
 			return nil, err
 		}
-		out[k] = u
+		out[j.key] = u
 	}
 	return out, nil
+}
+
+// sharesPods reports whether a pod that w's name pattern matches had an owner other than w in
+// the window (kube-state-metrics' kube_pod_owner). Pods without a record match by name alone, as
+// in Queries.
+func sharesPods(w domain.WorkloadRef, pods *regexp.Regexp, owners map[string][][2]string) bool {
+	ours := ownerMatch(w)
+	for p, os := range owners {
+		if !pods.MatchString(p) {
+			continue
+		}
+		for _, o := range os {
+			if !ours(o[0], o[1]) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // combine folds the samples keep selects, as PromQL's max or sum would, then as scalar reads the

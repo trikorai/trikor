@@ -4,6 +4,7 @@ package prom
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -60,11 +61,47 @@ func (c *Client) Query(ctx context.Context, query string, ts time.Time) ([]Sampl
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
 	if err != nil {
 		return nil, fmt.Errorf("read prometheus response: %w", err)
 	}
+	if len(body) > maxResponse {
+		return nil, ErrResponseTooLarge
+	}
 	return decode(body, resp.StatusCode)
+}
+
+// maxResponse caps one response body; a namespace's batch is the largest trikor asks for.
+const maxResponse = 32 << 20
+
+// ErrResponseTooLarge is a response over maxResponse: a smaller query may fit.
+var ErrResponseTooLarge = errors.New("prometheus response larger than 32 MiB")
+
+// APIError is an error answer from the Prometheus HTTP API.
+type APIError struct {
+	Status int    // HTTP status
+	Type   string // errorType: execution, timeout, bad_data, ... (may be empty)
+	Msg    string
+}
+
+func (e *APIError) Error() string {
+	where := fmt.Sprintf("HTTP %d", e.Status)
+	if e.Type != "" {
+		where += ", " + e.Type
+	}
+	return fmt.Sprintf("prometheus error (%s): %s", where, e.Msg)
+}
+
+// TooLarge reports whether err means a query asked too much of Prometheus, so a smaller one may
+// succeed: an evaluation error (the sample limit; Thanos and Mimir limits answer the same way),
+// Prometheus' own query timeout, or a response over the size cap. Transport failures, auth and
+// other server errors are not: smaller queries would fail the same way.
+func TooLarge(err error) bool {
+	if errors.Is(err, ErrResponseTooLarge) {
+		return true
+	}
+	var api *APIError
+	return errors.As(err, &api) && (api.Type == "execution" || api.Type == "timeout")
 }
 
 func decode(body []byte, status int) ([]Sample, error) {
@@ -73,11 +110,7 @@ func decode(body []byte, status int) ([]Sample, error) {
 		return nil, fmt.Errorf("decode prometheus response (HTTP %d): %w", status, err)
 	}
 	if r.Status != "success" {
-		where := fmt.Sprintf("HTTP %d", status)
-		if r.ErrorType != "" {
-			where += ", " + r.ErrorType
-		}
-		return nil, fmt.Errorf("prometheus error (%s): %s", where, r.Error)
+		return nil, &APIError{Status: status, Type: r.ErrorType, Msg: r.Error}
 	}
 	if r.Data.ResultType != "vector" {
 		return nil, fmt.Errorf("unexpected result type %q, want vector", r.Data.ResultType)

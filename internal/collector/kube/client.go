@@ -32,8 +32,6 @@ func CheckContext(kubeContext string, allowed []string) error {
 	return nil
 }
 
-// restConfig loads an explicit, allowed context. kubeconfigPath may be empty to use the
-// default loading rules ($KUBECONFIG, ~/.kube/config).
 // Client-side rate limits. client-go's default (QPS 5, burst 10) throttles a large scan to a
 // crawl: one list per kind per namespace is hundreds of calls. trikor only reads; kubectl uses
 // similar limits, and the API server's priority and fairness still protects the cluster.
@@ -42,6 +40,8 @@ const (
 	clientBurst = 100
 )
 
+// restConfig loads an explicit, allowed context. kubeconfigPath may be empty to use the
+// default loading rules ($KUBECONFIG, ~/.kube/config).
 func restConfig(kubeconfigPath, kubeContext string, allowed []string) (*rest.Config, error) {
 	if err := CheckContext(kubeContext, allowed); err != nil {
 		return nil, err

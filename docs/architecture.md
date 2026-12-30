@@ -377,12 +377,15 @@ Uses `net/http` + `encoding/json` (no `prometheus/client_golang` dependency). De
 - **Batched per namespace** (`prom.Source.NamespaceUsage`): the same inner expressions, without
   the pod selector, grouped `by (pod, container)` for the whole namespace (13 queries per
   namespace: the 11 stats, `kube_pod_owner` over the window, and the GPU request). trikor then
-  applies the pod pattern, the owner exclusion and the max or sum across pods in Go
-  (`ownerMatch` mirrors `ownerSelector`; a test checks they agree). Coverage stays one query per
-  container: it needs the union of a workload's pods over time. A namespace whose batch fails
-  (e.g. Prometheus' sample limit) falls back to per-container queries. One difference: the batch
-  excludes another owner's pod for the whole window, where per-step `unless` would keep it at
-  steps where kube-state-metrics had no record of it. A lab test compares both engines on every
+  applies the pod pattern and the max or sum across pods in Go. Coverage stays one query per
+  container: it needs the union of a workload's pods over time. The per-container queries drop
+  another owner's pods step by step (`kube_pod_owner` at each step), which per-pod series over the
+  window cannot rebuild, so a workload whose pod pattern matches a pod another controller owned
+  in the window (`ownerMatch` mirrors `ownerSelector`; a test checks they agree) is read with the
+  per-container queries; for every other workload the batch is exact. A namespace whose batch is
+  too large (`prom.TooLarge`: an `execution` or `timeout` error, or a response over 32 MiB) falls
+  back to per-container queries; any other error stops the run rather than multiplying it. A lab
+  test compares both engines on every
   container (`go test -tags lab -run TestLiveBatchEqualsPerContainer ./internal/collector/prom/`).
 - Queries run concurrently with a bounded worker pool (`errgroup` + semaphore); cache results per run.
 - Optional `OpenCostSource` implementing `MetricsSource`/`PriceModel` for users already running OpenCost.
