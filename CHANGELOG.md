@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- git runs in the C locale, and a refused push lease is read from `git push --porcelain`, so a
+  branch that moved is skipped correctly under a translated git too (before, it failed the run).
 - **Decision receipts:** every container's recommendation now records how each value was reached:
   the observed input (`p95`, `max(p99, peak)`, `oom: peak × 1.3`), headroom, the formula's target,
   the proposal, and each safety rule that changed it (`max_reduction_per_pr`, `oom_never_reduced`,

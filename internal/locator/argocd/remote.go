@@ -237,6 +237,48 @@ func checkInlineDoesNotSet(app string, helm map[string]any) error {
 // findManifest finds the committed Application manifest: kind Application, this name, and this
 // namespace (or none). It returns the repo-relative file, the document index and its node.
 // Several matches are refused rather than guessed at.
+// manifestDocs reads path's YAML documents (their root nodes), or nothing for a file that is not
+// a readable, non-symlinked .yaml/.yml under maxManifestBytes.
+func manifestDocs(path string, d fs.DirEntry) []*yaml.Node {
+	ext := filepath.Ext(path)
+	if repofs.IsSymlink(d) || (ext != ".yaml" && ext != ".yml") {
+		return nil
+	}
+	info, err := d.Info()
+	if err != nil || info.Size() > maxManifestBytes {
+		return nil
+	}
+	src, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	docs, err := yamledit.ParseDocs(src)
+	if err != nil {
+		return nil // not YAML trikor can read: not an Application either
+	}
+	roots := make([]*yaml.Node, 0, len(docs))
+	for _, dn := range docs {
+		if dn.Kind == yaml.DocumentNode && len(dn.Content) == 1 {
+			dn = dn.Content[0]
+		}
+		roots = append(roots, dn)
+	}
+	return roots
+}
+
+// isApplication: root is the ArgoCD Application name (in namespace, when the manifest sets one).
+func isApplication(root *yaml.Node, name, namespace string) bool {
+	api := yamledit.Lookup(root, "apiVersion")
+	if v := yamledit.Lookup(root, "kind"); v == nil || v.Value != "Application" || api == nil || !strings.HasPrefix(api.Value, "argoproj.io/") {
+		return false
+	}
+	if n := yamledit.LookupPath(root, "metadata.name"); n == nil || n.Value != name {
+		return false
+	}
+	ns := yamledit.LookupPath(root, "metadata.namespace")
+	return ns == nil || ns.Value == namespace
+}
+
 func (l *Locator) findManifest(name, namespace string) (file string, doc int, node *yaml.Node, err error) {
 	type match struct {
 		file string
@@ -254,35 +296,8 @@ func (l *Locator) findManifest(name, namespace string) (file string, doc int, no
 			}
 			return nil
 		}
-		ext := filepath.Ext(path)
-		if repofs.IsSymlink(d) || (ext != ".yaml" && ext != ".yml") {
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil || info.Size() > maxManifestBytes {
-			return nil //nolint:nilerr
-		}
-		src, err := os.ReadFile(path)
-		if err != nil {
-			return nil //nolint:nilerr
-		}
-		docs, err := yamledit.ParseDocs(src)
-		if err != nil {
-			return nil //nolint:nilerr // not YAML trikor can read: not an Application either
-		}
-		for i, dn := range docs {
-			root := dn
-			if root.Kind == yaml.DocumentNode && len(root.Content) == 1 {
-				root = root.Content[0]
-			}
-			api := yamledit.Lookup(root, "apiVersion")
-			if v := yamledit.Lookup(root, "kind"); v == nil || v.Value != "Application" || api == nil || !strings.HasPrefix(api.Value, "argoproj.io/") {
-				continue
-			}
-			if n := yamledit.LookupPath(root, "metadata.name"); n == nil || n.Value != name {
-				continue
-			}
-			if ns := yamledit.LookupPath(root, "metadata.namespace"); ns != nil && ns.Value != namespace {
+		for i, root := range manifestDocs(path, d) {
+			if !isApplication(root, name, namespace) {
 				continue
 			}
 			rel, _ := filepath.Rel(l.RepoDir, path)
