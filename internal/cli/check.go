@@ -363,23 +363,36 @@ func renderCheckMarkdown(w io.Writer, d schema.Check) error {
 	if d.Result == "fail" {
 		icon = "❌"
 	}
-	fmt.Fprintf(&b, "## %s trikor check: %s\n\n%s\n\n", icon, d.Result, checkScope(d))
+	// Names, paths and messages come from the PR's own files: names and paths go in code spans,
+	// prose is neutralized (no @mentions, no HTML, no table breaks). See mdCode and mdText.
+	md := d
+	md.Base = mdCode(d.Base)
+	fmt.Fprintf(&b, "## %s trikor check: %s\n\n%s\n\n", icon, d.Result, checkScope(md))
 	writeCheckSummary(&b, d, "- ")
 	if len(d.Findings) > 0 {
 		b.WriteString("\n| Severity | Rule | Where | Message |\n|---|---|---|---|\n")
 		for _, f := range d.Findings {
-			fmt.Fprintf(&b, "| %s | `%s` | %s | %s |\n", f.Severity, f.Rule, mdCell(findingWhere(f)), mdCell(f.Message))
+			where := findingWhere(f)
+			if f.Workload != nil || f.File != "" {
+				where = mdCode(where) // "(whole change)" is trikor's own text
+			}
+			fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", f.Severity, mdCode(f.Rule), where, mdText(f.Message))
 		}
 	}
 	if len(d.Workloads) > 0 {
 		b.WriteString("\n| Workload | Status | Replicas | Requested cost $/month | Change $/month |\n|---|---|---|---|---|\n")
 		for _, r := range d.Workloads {
 			reps, cost, change := footprints(r)
-			fmt.Fprintf(&b, "| `%s` | %s | %s | %s | %s |\n", refString(r.Workload), r.Status, reps, cost, change)
+			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n", mdCode(refString(r.Workload)), r.Status, reps, cost, change)
 		}
 	}
-	writeCheckSkipped(&b, d, "- ")
-	fmt.Fprintf(&b, "\n_%s_\n", pricingLine(d))
+	if len(d.SkippedFiles) > 0 {
+		fmt.Fprintf(&b, "\nNot checked (%d):\n", len(d.SkippedFiles))
+		for _, s := range d.SkippedFiles {
+			fmt.Fprintf(&b, "- %s: %s\n", mdCode(s.File), mdText(s.Reason))
+		}
+	}
+	fmt.Fprintf(&b, "\n_%s_\n", mdText(pricingLine(d)))
 	_, err := w.Write(b.Bytes())
 	return err
 }
@@ -414,7 +427,31 @@ func ghProp(s string) string {
 	return strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A", ":", "%3A", ",", "%2C").Replace(s)
 }
 
-func mdCell(s string) string { return strings.ReplaceAll(s, "|", `\|`) }
+// mdCode puts s in a code span, where GitHub renders no mention, link or HTML. The fence is longer
+// than any backtick run in s; "|" stays escaped, as GitHub tables still split on it.
+func mdCode(s string) string {
+	s = strings.NewReplacer("\r", " ", "\n", " ", "|", `\|`).Replace(s)
+	longest, run := 0, 0
+	for _, c := range s {
+		if c == '`' {
+			run++
+			longest = max(longest, run)
+		} else {
+			run = 0
+		}
+	}
+	fence := strings.Repeat("`", longest+1)
+	if strings.HasPrefix(s, "`") || strings.HasSuffix(s, "`") {
+		s = " " + s + " "
+	}
+	return fence + s + fence
+}
+
+// mdText neutralizes prose: a zero-width space after "@" stops mentions (users, teams), "<" and
+// ">" become entities (no HTML), "|" is escaped (no table breaks) and newlines become spaces.
+func mdText(s string) string {
+	return strings.NewReplacer("\r", " ", "\n", " ", "|", `\|`, "<", "&lt;", ">", "&gt;", "@", "@\u200b").Replace(s)
+}
 
 func checkScope(d schema.Check) string {
 	switch {

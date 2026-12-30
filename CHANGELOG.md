@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **The Action's PR comment can't mention people or inject HTML:** workload names, file paths and
+  messages come from the PR's own files. Names and paths are now code spans (the fence grows past
+  any backtick inside), and prose gets a zero-width space after `@`, with `<`/`>` as entities and
+  `|` escaped. Checked with GitHub's own Markdown renderer: no mention links, no HTML.
 - **A PR contains only the files trikor patched:** the commit (and the dry-run diff) used to stage
   everything in the clone (`git add -A --force`), so leftovers from a render or a chart build could
   ride along. Now only the files the patchers wrote are staged, and a commit that would include any

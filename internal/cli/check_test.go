@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -288,4 +289,72 @@ func TestCheckAbsolutePaths(t *testing.T) {
 	if _, err := run(outside); err == nil || !strings.Contains(err.Error(), "outside --repo") {
 		t.Errorf("absolute path outside --repo: err = %v", err)
 	}
+}
+
+// The PR comment renders names and messages from the PR's own files: they must not mention
+// people (@user, @org/team), inject HTML, or break the tables.
+func TestCheckMarkdownNeutralizesUntrustedText(t *testing.T) {
+	w := schema.Workload{Namespace: "shop", Kind: "Deployment", Name: "api@octocat"}
+	d := schema.Check{
+		Result: "fail", Mode: "diff", Base: "main@{u}", BaseCommit: "abc",
+		Findings: []schema.Finding{{Rule: "missing-requests", Severity: "error", Workload: &w, Container: "app",
+			File: "apps/@acme/team`x|y.yaml", Line: 3, Message: "ping @acme/sre <img src=x onerror=alert(1)> | done"}},
+		Workloads:    []schema.CheckResult{{Workload: w, Status: "added"}},
+		SkippedFiles: []schema.Skipped{{File: "charts/@evil.yaml", Reason: "cc @someone"}},
+	}
+	var b bytes.Buffer
+	if err := renderCheckMarkdown(&b, d); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	for _, mention := range []string{"@octocat", "@acme", "@evil", "@someone", "@{u}"} {
+		for i := 0; ; {
+			j := strings.Index(out[i:], mention)
+			if j < 0 {
+				break
+			}
+			if !insideCode(out, i+j) {
+				t.Errorf("%q is a live mention outside code:\n%s", mention, out)
+				break
+			}
+			i += j + 1
+		}
+	}
+	if strings.Contains(out, "<img") {
+		t.Errorf("raw HTML in the comment:\n%s", out)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "| error") || strings.HasPrefix(line, "| `shop") {
+			if n := strings.Count(strings.ReplaceAll(line, `\|`, ""), "|"); n != 5 && n != 6 {
+				t.Errorf("table row has %d cell separators: %s", n, line)
+			}
+		}
+	}
+	if !strings.Contains(out, "``apps/@acme/team`x\\|y.yaml:3 shop/Deployment/api@octocat app``") {
+		t.Errorf("a path with a backtick must be in a longer code span:\n%s", out)
+	}
+}
+
+// insideCode reports whether position i sits inside a code span on its line: an opening fence
+// (a run of backticks) before i that no run of the same length has closed yet.
+func insideCode(s string, i int) bool {
+	start := strings.LastIndex(s[:i], "\n") + 1
+	open := ""
+	for j := start; j < i; {
+		if s[j] != '`' {
+			j++
+			continue
+		}
+		k := j
+		for k < len(s) && s[k] == '`' {
+			k++
+		}
+		if run := s[j:k]; open == "" {
+			open = run
+		} else if run == open {
+			open = ""
+		}
+		j = k
+	}
+	return open != ""
 }
