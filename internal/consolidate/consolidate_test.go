@@ -338,3 +338,144 @@ func TestSimulatePricedPool(t *testing.T) {
 		t.Errorf("all nodes priced, nothing freed: want priced, got %+v", pc)
 	}
 }
+
+// Cluster Autoscaler's and Karpenter's scale-down blockers: a node running such a pod is never
+// counted as freeable (the autoscaler would not remove it), and each blocker is reported.
+func TestSimulateAutoscalerBlockers(t *testing.T) {
+	recs := []domain.Recommendation{rec("shop", "api", 600, 1)} // without blockers, b is freed
+	tests := []struct {
+		name       string
+		mutate     func(n []Node, p []Pod) ([]Node, []Pod)
+		opts       Options
+		freed      bool
+		assumption string
+	}{
+		{name: "no blocker: b is freed", freed: true},
+		{
+			name: "a kube-system pod without a PDB keeps its node (skip-nodes-with-system-pods)",
+			mutate: func(n []Node, p []Pod) ([]Node, []Pod) {
+				return n, append(p, pod("kube-system", "coredns", "coredns-1", "b", 100, 0))
+			},
+			assumption: "kube-system pods without a PodDisruptionBudget",
+		},
+		{
+			name: "a kube-system pod covered by a PDB that allows a disruption moves",
+			mutate: func(n []Node, p []Pod) ([]Node, []Pod) {
+				c := pod("kube-system", "coredns", "coredns-1", "b", 100, 0)
+				c.PDBs = []string{"kube-system/coredns"}
+				return n, append(p, c)
+			},
+			opts:  Options{PDBAllowed: map[string]int32{"kube-system/coredns": 1}},
+			freed: true,
+		},
+		{
+			name: "allowSystemPods (skip-nodes-with-system-pods=false): it moves",
+			mutate: func(n []Node, p []Pod) ([]Node, []Pod) {
+				return n, append(p, pod("kube-system", "coredns", "coredns-1", "b", 100, 0))
+			},
+			opts:  Options{AllowSystemPods: true},
+			freed: true,
+		},
+		{
+			name: "a PDB that allows no disruption keeps the node",
+			mutate: func(n []Node, p []Pod) ([]Node, []Pod) {
+				p[1].PDBs = []string{"shop/api"}
+				return n, p
+			},
+			opts:       Options{PDBAllowed: map[string]int32{"shop/api": 0}},
+			assumption: "PodDisruptionBudget",
+		},
+		{
+			name: "a PDB allowing 1 while 2 of its pods sit on the node keeps it",
+			mutate: func(n []Node, p []Pod) ([]Node, []Pod) {
+				p[1].PDBs, p[2].PDBs = []string{"shop/api"}, []string{"shop/api"}
+				return n, p
+			},
+			opts: Options{PDBAllowed: map[string]int32{"shop/api": 1}},
+		},
+		{
+			name: "a PDB allowing 2 for its 2 pods on the node: freed",
+			mutate: func(n []Node, p []Pod) ([]Node, []Pod) {
+				p[1].PDBs, p[2].PDBs = []string{"shop/api"}, []string{"shop/api"}
+				return n, p
+			},
+			opts:  Options{PDBAllowed: map[string]int32{"shop/api": 2}},
+			freed: true,
+		},
+		{
+			name: "local storage keeps the node (skip-nodes-with-local-storage)",
+			mutate: func(n []Node, p []Pod) ([]Node, []Pod) {
+				p[1].LocalStorage = true
+				return n, p
+			},
+			assumption: "local storage",
+		},
+		{
+			name: "allowLocalStorage: it moves",
+			mutate: func(n []Node, p []Pod) ([]Node, []Pod) {
+				p[1].LocalStorage = true
+				return n, p
+			},
+			opts:  Options{AllowLocalStorage: true},
+			freed: true,
+		},
+		{
+			name: "safe-to-evict: \"true\" overrides local storage and kube-system",
+			mutate: func(n []Node, p []Pod) ([]Node, []Pod) {
+				c := pod("kube-system", "agent", "agent-1", "b", 100, 0)
+				c.LocalStorage, c.SafeToEvict = true, "true"
+				return n, append(p, c)
+			},
+			freed: true,
+		},
+		{
+			name: "safe-to-evict: \"false\" keeps the node",
+			mutate: func(n []Node, p []Pod) ([]Node, []Pod) {
+				p[1].SafeToEvict = "false"
+				return n, p
+			},
+			assumption: "safe-to-evict",
+		},
+		{
+			name: "karpenter.sh/do-not-disrupt on a pod keeps the node",
+			mutate: func(n []Node, p []Pod) ([]Node, []Pod) {
+				p[1].DoNotDisrupt = true
+				return n, p
+			},
+			assumption: "do-not-disrupt",
+		},
+		{
+			name: "a node with scale-down disabled is never a candidate",
+			mutate: func(n []Node, p []Pod) ([]Node, []Pod) {
+				n[1].ScaleDownDisabled = true
+				return n, p
+			},
+			assumption: "scale-down disabled",
+		},
+		{
+			name:       "PDBs could not be read: said so",
+			opts:       Options{PDBsUnknown: true},
+			freed:      true,
+			assumption: "PodDisruptionBudgets could not be read",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			n, p := twoNodes()
+			if tt.mutate != nil {
+				n, p = tt.mutate(n, p)
+			}
+			got := Simulate(n, p, recs, tt.opts)
+			freed := 0
+			for _, pc := range got.Pools {
+				freed += len(pc.FreedNodes)
+			}
+			if (freed > 0) != tt.freed {
+				t.Errorf("freed %d node(s), want freed=%v\n%+v", freed, tt.freed, got)
+			}
+			if tt.assumption != "" && !strings.Contains(strings.Join(got.Assumptions, "\n"), tt.assumption) {
+				t.Errorf("assumptions missing %q:\n%s", tt.assumption, strings.Join(got.Assumptions, "\n"))
+			}
+		})
+	}
+}

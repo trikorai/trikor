@@ -443,6 +443,8 @@ helm:
 consolidation:
   enabled: true           # estimate whether recommendations free whole nodes
   utilizationThreshold: 0.5 # Cluster Autoscaler's default; 1 for Karpenter consolidation
+  skipNodesWithSystemPods: true   # Cluster Autoscaler's defaults; false for Karpenter
+  skipNodesWithLocalStorage: true
 ```
 
 ### Choosing the usage window
@@ -479,8 +481,18 @@ nodes: 1 could be freed (estimate; pool ng-1: ip-10-0-3-17, ~$70.08/month list p
   again with the proposed ones, and reports `after − before`. A node that is already freeable today
   is kept by something trikor can't see, so it's never claimed.
 - **It fails closed.** A node running pods with required affinity, anti-affinity or `DoNotSchedule`
-  topology spread is not counted, because trikor doesn't simulate those. PodDisruptionBudgets,
-  preferred affinity and local storage are listed as assumptions.
+  topology spread is not counted, because trikor doesn't simulate those.
+- **It follows the autoscaler's eviction rules.** A node is not counted when:
+  - a PodDisruptionBudget allows fewer disruptions than the pods it covers there;
+  - it runs a pod annotated `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` or
+    `karpenter.sh/do-not-disrupt: "true"`;
+  - the node itself has scale-down disabled.
+
+  Like Cluster Autoscaler's defaults, `kube-system` pods without a PDB and pods with `emptyDir` or
+  `hostPath` volumes keep their node too. Turn these off with `skipNodesWithSystemPods: false` or
+  `skipNodesWithLocalStorage: false` if your autoscaler runs with those flags off. Karpenter doesn't
+  block on them. `safe-to-evict: "true"` and `safe-to-evict-local-volumes` are honored. Without
+  permission to list PDBs, the estimate says so in its assumptions.
 - Each PR body has a **Nodes** section: what this PR frees alone, and what all current
   recommendations free together. One PR often frees no node by itself.
 - `-o json-v1` puts it in `savings.reclaimable_infrastructure`, per pool, with the assumptions.

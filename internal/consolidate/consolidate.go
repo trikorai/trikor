@@ -25,9 +25,12 @@ type Node struct {
 	Pods             int64 // 0 = no pod limit known
 	Labels           map[string]string
 	Taints           []Taint
-	Unschedulable    bool    // cordoned: neither removed by the model nor used as a target
-	MonthlyUSD       float64 // list price; used only when Priced
-	Priced           bool
+	Unschedulable    bool // cordoned: neither removed by the model nor used as a target
+	// ScaleDownDisabled: the autoscaler must not remove this node (annotation
+	// cluster-autoscaler.kubernetes.io/scale-down-disabled, or karpenter.sh/do-not-disrupt).
+	ScaleDownDisabled bool
+	MonthlyUSD        float64 // list price; used only when Priced
+	Priced            bool
 }
 
 // Taint is a node taint.
@@ -60,6 +63,11 @@ type Pod struct {
 	// spread. Not modeled, so its node is never counted as freeable (fails closed).
 	HardConstraints bool
 	Zonal           bool // has PersistentVolumeClaims: may only move within its zone
+	// Autoscaler eviction rules (Cluster Autoscaler, Karpenter).
+	SafeToEvict  string   // cluster-autoscaler.kubernetes.io/safe-to-evict: "true", "false" or ""
+	DoNotDisrupt bool     // karpenter.sh/do-not-disrupt: "true"
+	LocalStorage bool     // mounts an emptyDir or hostPath volume
+	PDBs         []string // "namespace/name" of the PodDisruptionBudgets that select it
 }
 
 // Options tune the model.
@@ -67,6 +75,14 @@ type Options struct {
 	// UtilizationThreshold: a node is a candidate only when its requested CPU and memory are
 	// both under this share of allocatable. 0 = DefaultThreshold; 1 = consolidate any node.
 	UtilizationThreshold float64
+	// The zero values follow Cluster Autoscaler's defaults: kube-system pods without a PDB, and
+	// pods with local storage, keep their node (--skip-nodes-with-system-pods,
+	// --skip-nodes-with-local-storage). Set to true to mirror an autoscaler configured otherwise.
+	AllowSystemPods, AllowLocalStorage bool
+	// PDBAllowed is each PodDisruptionBudget's status.disruptionsAllowed ("namespace/name").
+	PDBAllowed map[string]int32
+	// PDBsUnknown: PodDisruptionBudgets could not be read; the estimate says so.
+	PDBsUnknown bool
 }
 
 // poolLabels name a node's pool, most specific first.
@@ -101,8 +117,8 @@ func Simulate(nodes []Node, pods []Pod, recs []domain.Recommendation, o Options)
 	pods = slices.SortedFunc(slices.Values(pods), func(a, b Pod) int {
 		return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name))
 	})
-	before := run(nodes, pods, th)
-	after := run(nodes, apply(pods, recs), th)
+	before := run(nodes, pods, th, o)
+	after := run(nodes, apply(pods, recs), th, o)
 
 	out := domain.Consolidation{Available: true}
 	byName := map[string]Node{}
@@ -135,21 +151,45 @@ func Simulate(nodes []Node, pods []Pod, recs []domain.Recommendation, o Options)
 		}
 		out.Pools = append(out.Pools, pc)
 	}
-	out.Assumptions = assumptions(th, after)
+	out.Assumptions = assumptions(th, after, o)
 	return out
 }
 
-func assumptions(th float64, r result) []string {
+// blockText says why nodes were not considered, per blocker (in report order).
+var blockText = []struct{ key, text string }{
+	{blockHard, "they run pods with required affinity, anti-affinity or topology spread, which the model does not simulate"},
+	{blockPinned, "they run pods without a controller or static pods, which cannot move"},
+	{blockNoEvict, "they run pods marked not to be evicted (cluster-autoscaler.kubernetes.io/safe-to-evict: \"false\" or karpenter.sh/do-not-disrupt)"},
+	{blockPDB, "a PodDisruptionBudget allows fewer disruptions than the pods it covers on the node"},
+	{blockSystem, "they run kube-system pods without a PodDisruptionBudget (Cluster Autoscaler keeps such nodes; consolidation.skipNodesWithSystemPods)"},
+	{blockLocal, "they run pods with local storage (emptyDir or hostPath; consolidation.skipNodesWithLocalStorage)"},
+	{blockNode, "the node has scale-down disabled (cluster-autoscaler.kubernetes.io/scale-down-disabled or karpenter.sh/do-not-disrupt)"},
+}
+
+// Reasons a node cannot be emptied (each node is counted once).
+const (
+	blockHard    = "hard"
+	blockPinned  = "pinned"
+	blockNoEvict = "no-evict"
+	blockPDB     = "pdb"
+	blockSystem  = "system"
+	blockLocal   = "local"
+	blockNode    = "node"
+)
+
+func assumptions(th float64, r result, o Options) []string {
 	a := []string{
 		fmt.Sprintf("a node counts as freeable when its requested CPU and memory are under %.0f%% of allocatable (consolidation.utilizationThreshold; Cluster Autoscaler's default is 50%%) and its pods fit on the other nodes of its pool; the autoscaler decides whether it is removed", th*100),
 		"pods move only within their node pool, and pods with volumes stay in their zone",
-		"PodDisruptionBudgets, preferred affinity and local storage are not checked; replica counts are today's, and requests change only after the pods restart",
+		"preferred affinity is not checked, nor node-group minimum sizes; replica counts are today's, and requests change only after the pods restart",
 	}
-	if r.hard > 0 {
-		a = append(a, fmt.Sprintf("%d node(s) not considered: they run pods with required affinity, anti-affinity or topology spread, which the model does not simulate", r.hard))
+	if o.PDBsUnknown {
+		a = append(a, "PodDisruptionBudgets could not be read (no permission to list them): nodes a PDB protects may be counted")
 	}
-	if r.pinned > 0 {
-		a = append(a, fmt.Sprintf("%d node(s) not considered: they run pods without a controller or static pods, which cannot move", r.pinned))
+	for _, b := range blockText {
+		if n := r.blocked[b.key]; n > 0 {
+			a = append(a, fmt.Sprintf("%d node(s) not considered: %s", n, b.text))
+		}
 	}
 	return a
 }
@@ -215,12 +255,12 @@ func (s *state) util() float64 {
 }
 
 type result struct {
-	freeable     map[string][]string // pool → node names
-	hard, pinned int
+	freeable map[string][]string // pool → node names
+	blocked  map[string]int      // blocker → nodes it kept
 }
 
 // run removes, pool by pool and least-used first, every node whose pods all fit elsewhere.
-func run(nodes []Node, pods []Pod, th float64) result {
+func run(nodes []Node, pods []Pod, th float64, o Options) result {
 	st := map[string]*state{}
 	for _, n := range nodes {
 		st[n.Name] = &state{node: n}
@@ -232,7 +272,7 @@ func run(nodes []Node, pods []Pod, th float64) result {
 			s.pods = append(s.pods, p)
 		}
 	}
-	r := result{freeable: map[string][]string{}}
+	r := result{freeable: map[string][]string{}, blocked: map[string]int{}}
 	byPool := map[string][]*state{}
 	for _, n := range nodes {
 		byPool[n.Pool] = append(byPool[n.Pool], st[n.Name])
@@ -240,7 +280,7 @@ func run(nodes []Node, pods []Pod, th float64) result {
 	for _, pool := range slices.Sorted(maps.Keys(byPool)) {
 		members := byPool[pool]
 		for {
-			cand := nextCandidate(members, th, &r)
+			cand := nextCandidate(members, th, o, &r)
 			if cand == nil {
 				break
 			}
@@ -251,7 +291,7 @@ func run(nodes []Node, pods []Pod, th float64) result {
 }
 
 // nextCandidate finds and removes the least-used node that can be emptied; nil when none.
-func nextCandidate(members []*state, th float64, r *result) *state {
+func nextCandidate(members []*state, th float64, o Options, r *result) *state {
 	order := slices.Clone(members)
 	slices.SortStableFunc(order, func(a, b *state) int {
 		return cmp.Or(cmp.Compare(a.util(), b.util()), cmp.Compare(a.node.Name, b.node.Name))
@@ -260,12 +300,8 @@ func nextCandidate(members []*state, th float64, r *result) *state {
 		if c.removed || c.failed || c.node.Unschedulable || c.util() >= th {
 			continue
 		}
-		if blocked, hard := pinned(c); blocked {
-			if hard {
-				r.hard++
-			} else {
-				r.pinned++
-			}
+		if why := blocker(c, o); why != "" {
+			r.blocked[why]++
 			c.failed = true
 			continue
 		}
@@ -284,21 +320,61 @@ func nextCandidate(members []*state, th float64, r *result) *state {
 	return nil
 }
 
-// pinned: the node runs a pod that cannot be moved (bare, static) or that the model cannot
-// place correctly (hard constraints).
-func pinned(s *state) (blocked, hard bool) {
+// blocker says why the node cannot be emptied ("" = nothing stops it): the node itself, or a
+// pod that cannot move (bare, static), that the model cannot place (hard constraints), or that
+// the autoscaler will not evict. The most fundamental reason is reported.
+func blocker(s *state, o Options) string {
+	if s.node.ScaleDownDisabled {
+		return blockNode
+	}
+	onNode := map[string]int32{} // PDB → its pods on this node
+	for _, p := range s.pods {
+		for _, b := range p.PDBs {
+			onNode[b]++
+		}
+	}
+	rank := map[string]int{blockHard: 0, blockPinned: 1, blockNoEvict: 2, blockPDB: 3, blockSystem: 4, blockLocal: 5}
+	why := ""
+	worse := func(r string) {
+		if why == "" || rank[r] < rank[why] {
+			why = r
+		}
+	}
 	for _, p := range s.pods {
 		if p.Controller == "DaemonSet" {
 			continue
 		}
-		if p.HardConstraints {
-			return true, true
-		}
-		if p.Mirror || p.Controller == "" {
-			blocked = true
+		if r := podBlocker(p, o, onNode); r != "" {
+			worse(r)
 		}
 	}
-	return blocked, false
+	return why
+}
+
+func podBlocker(p Pod, o Options, onNode map[string]int32) string {
+	switch {
+	case p.HardConstraints:
+		return blockHard
+	case p.Mirror || p.Controller == "":
+		return blockPinned
+	case p.SafeToEvict == "false" || p.DoNotDisrupt:
+		return blockNoEvict
+	}
+	for _, b := range p.PDBs {
+		if allowed, ok := o.PDBAllowed[b]; ok && onNode[b] > allowed {
+			return blockPDB
+		}
+	}
+	if p.SafeToEvict == "true" {
+		return "" // the autoscaler evicts it despite kube-system or local storage
+	}
+	switch {
+	case !o.AllowSystemPods && p.Namespace == "kube-system" && len(p.PDBs) == 0:
+		return blockSystem
+	case !o.AllowLocalStorage && p.LocalStorage:
+		return blockLocal
+	}
+	return ""
 }
 
 type move struct {

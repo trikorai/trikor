@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Node estimate follows the autoscaler's eviction rules:** a node is no longer counted as freeable
+  when a PodDisruptionBudget allows too few disruptions, a pod is annotated `safe-to-evict: "false"`
+  or `karpenter.sh/do-not-disrupt`, or the node has scale-down disabled. Like Cluster Autoscaler's
+  defaults, `kube-system` pods without a PDB and pods with local storage keep their node
+  (`consolidation.skipNodesWithSystemPods` / `skipNodesWithLocalStorage`, default true). Each
+  blocker is named in the assumptions. RBAC: the chart and `deploy/rbac` now grant read-only
+  `poddisruptionbudgets` (`policy`); without it the estimate says PDBs were not checked.
+
 ## v0.3.3 (2026-12-29)
 
 A correctness and safety release (no new features), from an independent audit of v0.3.2.

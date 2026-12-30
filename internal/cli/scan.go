@@ -37,6 +37,8 @@ type Inventory interface {
 	NamespaceLabels(ctx context.Context) (map[string]map[string]string, error)
 	// SchedulingSnapshot lists every node and scheduled pod (node-consolidation estimate).
 	SchedulingSnapshot(ctx context.Context) ([]kube.SchedNode, []kube.SchedPod, error)
+	// DisruptionBudgets lists every PodDisruptionBudget; kube.ErrForbidden = no permission.
+	DisruptionBudgets(ctx context.Context) ([]kube.Budget, error)
 }
 
 // InventoryFactory builds an Inventory for an explicit kubeconfig + context + allowlist. Wired in main.go.

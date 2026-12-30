@@ -3,8 +3,11 @@ package cli
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
+
+	"k8s.io/apimachinery/pkg/labels"
 
 	"github.com/trikorai/trikor/internal/collector/kube"
 	"github.com/trikorai/trikor/internal/domain"
@@ -104,4 +107,60 @@ func TestNodesLineAlreadyFreeable(t *testing.T) {
 	if want := "nodes: none freed by these changes (estimate; 1 already freeable today, not credited to them)\n"; b.String() != want {
 		t.Errorf("got %q, want %q", b.String(), want)
 	}
+}
+
+// PodDisruptionBudgets feed the estimate: a PDB allowing no disruption keeps n2; a PDB list
+// trikor may not read is said, and the estimate goes on without it.
+func TestRecommendNodesDisruptionBudgets(t *testing.T) {
+	t.Chdir(t.TempDir())
+	metricsErr = nil
+	t.Cleanup(func() { stubSched, stubBudgets = nil, nil })
+	base := []string{"recommend", "--context", "kind-gitsize", "--prometheus", "http://p", "-o", "json-v1"}
+	stubSched = func() ([]kube.SchedNode, []kube.SchedPod, error) {
+		n, p, err := twoNodeCluster()
+		for i := range p {
+			p[i].Labels = map[string]string{"app": "checkout"}
+		}
+		return n, p, err
+	}
+	sel, err := labels.Parse("app=checkout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stubBudgets = func() ([]kube.Budget, error) {
+		return []kube.Budget{{Namespace: "shop", Name: "checkout", Selector: sel, Allowed: 0}}, nil
+	}
+	freed, assumptions := nodeEstimate(t, base)
+	if freed != 0 || !strings.Contains(assumptions, "PodDisruptionBudget allows fewer disruptions") {
+		t.Errorf("a PDB allowing 0 must keep n2, and say so: freed %d\n%s", freed, assumptions)
+	}
+
+	stubBudgets = func() ([]kube.Budget, error) {
+		return nil, fmt.Errorf("list poddisruptionbudgets: %w", kube.ErrForbidden)
+	}
+	freed, assumptions = nodeEstimate(t, base)
+	if freed != 1 || !strings.Contains(assumptions, "PodDisruptionBudgets could not be read") {
+		t.Errorf("forbidden PDBs: estimate goes on and says so: freed %d\n%s", freed, assumptions)
+	}
+}
+
+// nodeEstimate runs args (-o json-v1) and returns nodes freed and the joined assumptions.
+func nodeEstimate(t *testing.T, args []string) (int, string) {
+	t.Helper()
+	out, err := run(t, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Savings struct {
+			R struct {
+				NodesFreed  int      `json:"nodes_freed"`
+				Assumptions []string `json:"assumptions"`
+			} `json:"reclaimable_infrastructure"`
+		} `json:"savings"`
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	return doc.Savings.R.NodesFreed, strings.Join(doc.Savings.R.Assumptions, "\n")
 }

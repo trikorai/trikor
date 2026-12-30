@@ -46,6 +46,10 @@ type Consolidation struct {
 	// UtilizationThreshold: a node is a candidate when its requested CPU and memory are both
 	// under this share of allocatable. 0.5 is Cluster Autoscaler's default; 1 = Karpenter-style.
 	UtilizationThreshold float64 `yaml:"utilizationThreshold"`
+	// Cluster Autoscaler's --skip-nodes-with-system-pods and --skip-nodes-with-local-storage
+	// (both true by default there and here): such nodes are never counted as freeable.
+	SkipNodesWithSystemPods   bool `yaml:"skipNodesWithSystemPods"`
+	SkipNodesWithLocalStorage bool `yaml:"skipNodesWithLocalStorage"`
 }
 
 // Helm holds settings for Helm charts that are not in the GitOps repo.
@@ -228,7 +232,7 @@ func Default() Config {
 		},
 		Kube:           Kube{AllowedContexts: []string{"kind-gitsize"}},
 		CostAllocation: CostAllocation{NamespaceFallback: true},
-		Consolidation:  Consolidation{Enabled: true, UtilizationThreshold: 0.5},
+		Consolidation:  Consolidation{Enabled: true, UtilizationThreshold: 0.5, SkipNodesWithSystemPods: true, SkipNodesWithLocalStorage: true},
 		Git:            Git{Provider: "github", Batch: "per-file"},
 		Explain:        Explain{Enabled: false, Redact: true},
 		Check: Check{

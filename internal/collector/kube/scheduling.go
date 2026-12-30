@@ -3,12 +3,15 @@ package kube
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 
 	"github.com/trikorai/trikor/internal/domain"
 )
@@ -23,7 +26,17 @@ type SchedNode struct {
 	Labels        map[string]string
 	Taints        []NodeTaint
 	Unschedulable bool
+	// ScaleDownDisabled: annotated so the autoscaler never removes it.
+	ScaleDownDisabled bool
 }
+
+// Annotations the autoscalers read (Cluster Autoscaler and Karpenter).
+const (
+	annSafeToEvict       = "cluster-autoscaler.kubernetes.io/safe-to-evict"
+	annSafeLocalVolumes  = "cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes"
+	annScaleDownDisabled = "cluster-autoscaler.kubernetes.io/scale-down-disabled"
+	annDoNotDisrupt      = "karpenter.sh/do-not-disrupt"
+)
 
 // NodeTaint is a node taint.
 type NodeTaint struct{ Key, Value, Effect string }
@@ -53,6 +66,11 @@ type SchedPod struct {
 	Tolerations           []PodToleration
 	HardConstraints       bool // required affinity/anti-affinity or DoNotSchedule spread
 	Zonal                 bool // mounts a PersistentVolumeClaim
+	Labels                map[string]string
+	SafeToEvict           string   // the safe-to-evict annotation: "true", "false" or ""
+	DoNotDisrupt          bool     // karpenter.sh/do-not-disrupt: "true"
+	LocalStorage          bool     // an emptyDir or hostPath volume not listed as safe to evict
+	PDBs                  []string // set by MatchBudgets: "namespace/name", sorted
 }
 
 // listPage bounds each list call, so a large cluster is read in pages.
@@ -95,13 +113,14 @@ func (i *Inventory) SchedulingSnapshot(ctx context.Context) ([]SchedNode, []Sche
 func schedNodeOf(n corev1.Node) SchedNode {
 	base := nodeOf(n)
 	out := SchedNode{
-		Node:          base,
-		AllocCPUMilli: n.Status.Allocatable.Cpu().MilliValue(),
-		AllocMemBytes: n.Status.Allocatable.Memory().Value(),
-		AllocPods:     n.Status.Allocatable.Pods().Value(),
-		Zone:          n.Labels[corev1.LabelTopologyZone],
-		Labels:        n.Labels,
-		Unschedulable: n.Spec.Unschedulable,
+		Node:              base,
+		AllocCPUMilli:     n.Status.Allocatable.Cpu().MilliValue(),
+		AllocMemBytes:     n.Status.Allocatable.Memory().Value(),
+		AllocPods:         n.Status.Allocatable.Pods().Value(),
+		Zone:              n.Labels[corev1.LabelTopologyZone],
+		Labels:            n.Labels,
+		Unschedulable:     n.Spec.Unschedulable,
+		ScaleDownDisabled: n.Annotations[annScaleDownDisabled] == "true" || n.Annotations[annDoNotDisrupt] == "true",
 	}
 	for _, t := range n.Spec.Taints {
 		out.Taints = append(out.Taints, NodeTaint{Key: t.Key, Value: t.Value, Effect: string(t.Effect)})
@@ -114,6 +133,10 @@ func schedPodOf(p corev1.Pod) SchedPod {
 		Namespace: p.Namespace, Name: p.Name, Node: p.Spec.NodeName,
 		NodeSelector: p.Spec.NodeSelector,
 		Mirror:       p.Annotations[corev1.MirrorPodAnnotationKey] != "",
+		Labels:       p.Labels,
+		SafeToEvict:  p.Annotations[annSafeToEvict],
+		DoNotDisrupt: p.Annotations[annDoNotDisrupt] == "true",
+		LocalStorage: localStorage(p),
 	}
 	if o := metav1.GetControllerOf(&p); o != nil {
 		out.Controller = o.Kind
@@ -138,6 +161,76 @@ func schedPodOf(p corev1.Pod) SchedPod {
 	out.HardConstraints = hardConstraints(p.Spec)
 	out.Zonal = slices.ContainsFunc(p.Spec.Volumes, func(v corev1.Volume) bool { return v.PersistentVolumeClaim != nil })
 	return out
+}
+
+// localStorage: the pod mounts an emptyDir or hostPath volume that the
+// safe-to-evict-local-volumes annotation does not list (Cluster Autoscaler's rule).
+func localStorage(p corev1.Pod) bool {
+	safe := map[string]bool{}
+	for v := range strings.SplitSeq(p.Annotations[annSafeLocalVolumes], ",") {
+		safe[strings.TrimSpace(v)] = true
+	}
+	return slices.ContainsFunc(p.Spec.Volumes, func(v corev1.Volume) bool {
+		return (v.EmptyDir != nil || v.HostPath != nil) && !safe[v.Name]
+	})
+}
+
+// ErrForbidden means the kubeconfig's identity may not list the resource.
+var ErrForbidden = errors.New("forbidden")
+
+// Budget is a PodDisruptionBudget: which pods it selects and how many may be disrupted now.
+type Budget struct {
+	Namespace, Name string
+	Selector        labels.Selector // nil = selects no pod
+	Allowed         int32           // status.disruptionsAllowed
+}
+
+// Key is "namespace/name".
+func (b Budget) Key() string { return b.Namespace + "/" + b.Name }
+
+// DisruptionBudgets lists every PodDisruptionBudget (read-only), sorted by namespace/name.
+// No permission returns ErrForbidden, so the caller can say PDBs are unknown.
+func (i *Inventory) DisruptionBudgets(ctx context.Context) ([]Budget, error) {
+	var out []Budget
+	opts := metav1.ListOptions{Limit: listPage}
+	for {
+		page, err := i.client.PolicyV1().PodDisruptionBudgets("").List(ctx, opts)
+		if apierrors.IsForbidden(err) {
+			return nil, fmt.Errorf("list poddisruptionbudgets: %w", ErrForbidden)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("list poddisruptionbudgets: %w", err)
+		}
+		for _, b := range page.Items {
+			bud := Budget{Namespace: b.Namespace, Name: b.Name, Allowed: b.Status.DisruptionsAllowed}
+			if b.Spec.Selector != nil {
+				sel, err := metav1.LabelSelectorAsSelector(b.Spec.Selector)
+				if err != nil {
+					return nil, fmt.Errorf("pdb %s selector: %w", bud.Key(), err)
+				}
+				bud.Selector = sel
+			}
+			out = append(out, bud)
+		}
+		if page.Continue == "" {
+			break
+		}
+		opts.Continue = page.Continue
+	}
+	slices.SortFunc(out, func(a, b Budget) int { return cmp.Compare(a.Key(), b.Key()) })
+	return out, nil
+}
+
+// MatchBudgets sets each pod's PDBs: the budgets in its namespace whose selector matches it.
+func MatchBudgets(pods []SchedPod, budgets []Budget) {
+	for i := range pods {
+		p := &pods[i]
+		for _, b := range budgets {
+			if b.Namespace == p.Namespace && b.Selector != nil && b.Selector.Matches(labels.Set(p.Labels)) {
+				p.PDBs = append(p.PDBs, b.Key())
+			}
+		}
+	}
 }
 
 func podContainer(c corev1.Container) PodContainer {

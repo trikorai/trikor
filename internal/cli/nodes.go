@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -17,9 +18,11 @@ const hoursPerMonth = 730
 // schedSnapshot is the read-only node/pod snapshot for the node-consolidation estimate, or why
 // it could not be read (the estimate is then unavailable; the command still runs).
 type schedSnapshot struct {
-	nodes []consolidate.Node
-	pods  []consolidate.Pod
-	err   string
+	nodes       []consolidate.Node
+	pods        []consolidate.Pod
+	pdbAllowed  map[string]int32 // PodDisruptionBudget → disruptions allowed now
+	pdbsUnknown bool             // no permission to list PodDisruptionBudgets
+	err         string
 }
 
 // readSnapshot lists every node and scheduled pod and prices each node from its instance type.
@@ -28,12 +31,23 @@ func readSnapshot(ctx context.Context, inv Inventory, rates RatesFunc) *schedSna
 	if err != nil {
 		return &schedSnapshot{err: err.Error()}
 	}
-	s := &schedSnapshot{}
+	s := &schedSnapshot{pdbAllowed: map[string]int32{}}
+	budgets, err := inv.DisruptionBudgets(ctx)
+	switch {
+	case errors.Is(err, kube.ErrForbidden):
+		s.pdbsUnknown = true // the estimate goes on and says PDBs were not checked
+	case err != nil:
+		return &schedSnapshot{err: err.Error()}
+	}
+	kube.MatchBudgets(pods, budgets)
+	for _, b := range budgets {
+		s.pdbAllowed[b.Key()] = b.Allowed
+	}
 	for _, n := range nodes {
 		cn := consolidate.Node{
 			Name: n.Name, Pool: consolidate.PoolOf(n.Labels), Zone: n.Zone,
 			CPUMilli: n.AllocCPUMilli, MemBytes: n.AllocMemBytes, Pods: n.AllocPods,
-			Labels: n.Labels, Unschedulable: n.Unschedulable,
+			Labels: n.Labels, Unschedulable: n.Unschedulable, ScaleDownDisabled: n.ScaleDownDisabled,
 		}
 		for _, t := range n.Taints {
 			cn.Taints = append(cn.Taints, consolidate.Taint{Key: t.Key, Value: t.Value, Effect: t.Effect})
@@ -54,6 +68,7 @@ func readSnapshot(ctx context.Context, inv Inventory, rates RatesFunc) *schedSna
 			InitCPUMilli: p.InitCPUMilli, InitMemBytes: p.InitMemBytes,
 			OverheadCPUMilli: p.OverheadCPUMilli, OverheadMemBytes: p.OverheadMemBytes,
 			NodeSelector: p.NodeSelector, HardConstraints: p.HardConstraints, Zonal: p.Zonal,
+			SafeToEvict: p.SafeToEvict, DoNotDisrupt: p.DoNotDisrupt, LocalStorage: p.LocalStorage, PDBs: p.PDBs,
 		}
 		for _, c := range p.Containers {
 			cp.Containers = append(cp.Containers, consolidate.Container{Name: c.Name, CPUMilli: c.CPUMilli, MemBytes: c.MemBytes})
@@ -74,8 +89,14 @@ func (d *clusterData) consolidation(recs []domain.Recommendation) *domain.Consol
 	if d.sched.err != "" {
 		return &domain.Consolidation{Reason: d.sched.err}
 	}
-	c := consolidate.Simulate(d.sched.nodes, d.sched.pods, recs,
-		consolidate.Options{UtilizationThreshold: d.cfg.Consolidation.UtilizationThreshold})
+	cc := d.cfg.Consolidation
+	c := consolidate.Simulate(d.sched.nodes, d.sched.pods, recs, consolidate.Options{
+		UtilizationThreshold: cc.UtilizationThreshold,
+		AllowSystemPods:      !cc.SkipNodesWithSystemPods,
+		AllowLocalStorage:    !cc.SkipNodesWithLocalStorage,
+		PDBAllowed:           d.sched.pdbAllowed,
+		PDBsUnknown:          d.sched.pdbsUnknown,
+	})
 	return &c
 }
 

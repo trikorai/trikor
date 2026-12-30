@@ -827,6 +827,8 @@ helm:
 consolidation:                # node-consolidation estimate in recommend/pr (internal/consolidate)
   enabled: true               # lists every node and scheduled pod (read-only); unavailable if denied
   utilizationThreshold: 0.5   # candidate when requests < this share of allocatable (1 = Karpenter)
+  skipNodesWithSystemPods: true    # kube-system pods without a PDB keep their node (CA default)
+  skipNodesWithLocalStorage: true  # emptyDir/hostPath pods keep their node (CA default)
 check:                       # trikor check (§8.2); no cluster needed
   failOn: error              # error | warn | none
   maxMonthlyIncrease: 50     # USD/month, net for the whole change; unset = no budget
@@ -846,7 +848,7 @@ check:                       # trikor check (§8.2); no cluster needed
 
 ## 14. Security posture (a selling point — document it)
 - `charts/trikor/templates/rbac.yaml` and `deploy/rbac/readonly-clusterrole.yaml` (same rules): `get/list/watch` on workloads (incl. CronJobs/Jobs), pods,
-  HPAs, VPAs (`autoscaling.k8s.io`), KEDA ScaledObjects (`keda.sh`), nodes, ArgoCD/Flux CRs.
+  HPAs, VPAs (`autoscaling.k8s.io`), KEDA ScaledObjects (`keda.sh`), nodes, PodDisruptionBudgets (`policy`), ArgoCD/Flux CRs.
   **No secrets, no write verbs.** Missing VPA/KEDA permission refuses workloads (fail closed).
 - No telemetry by default; no data leaves the machine except PRs to the user's Git host and
   (opt-in) LLM calls. `helm.pullRemoteCharts` (opt-in) adds `helm pull` of the remote charts that

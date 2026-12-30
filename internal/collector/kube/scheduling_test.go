@@ -2,12 +2,19 @@ package kube
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/trikorai/trikor/internal/domain"
 )
@@ -140,5 +147,106 @@ func TestSchedulingSnapshot(t *testing.T) {
 	}
 	if p := by["etcd-n1"]; !p.Mirror {
 		t.Errorf("mirror pod = %+v", p)
+	}
+}
+
+// The autoscaler's eviction rules come from annotations and volumes, read as Cluster Autoscaler
+// and Karpenter read them.
+func TestSchedulingSnapshotEvictionRules(t *testing.T) {
+	ctrl := true
+	rs := &metav1.OwnerReference{Kind: "ReplicaSet", Name: "a-1", Controller: &ctrl}
+	vol := func(name string, src corev1.VolumeSource) corev1.Volume {
+		return corev1.Volume{Name: name, VolumeSource: src}
+	}
+	empty := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}
+	host := corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/var/log"}}
+	cfg := corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{}}
+	annotated := func(name string, ann map[string]string, vols ...corev1.Volume) *corev1.Pod {
+		p := schedPod("shop", name, "n1", rs, map[string]string{"app": name}, corev1.PodSpec{Volumes: vols})
+		p.Annotations = ann
+		return p
+	}
+	disabled := schedNode("n2", nil)
+	disabled.Annotations = map[string]string{"cluster-autoscaler.kubernetes.io/scale-down-disabled": "true"}
+	pinnedK := schedNode("n3", nil)
+	pinnedK.Annotations = map[string]string{"karpenter.sh/do-not-disrupt": "true"}
+
+	cs := fake.NewClientset(schedNode("n1", nil), disabled, pinnedK,
+		annotated("keep", map[string]string{"cluster-autoscaler.kubernetes.io/safe-to-evict": "false"}),
+		annotated("evict", map[string]string{"cluster-autoscaler.kubernetes.io/safe-to-evict": "true"}),
+		annotated("karp", map[string]string{"karpenter.sh/do-not-disrupt": "true"}),
+		annotated("scratch", nil, vol("tmp", empty)),
+		annotated("logs", nil, vol("logs", host)),
+		annotated("config", nil, vol("cfg", cfg)),
+		annotated("listed", map[string]string{"cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes": "tmp, cache"}, vol("tmp", empty), vol("cache", empty)),
+		annotated("partly", map[string]string{"cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes": "tmp"}, vol("tmp", empty), vol("logs", host)),
+	)
+	nodes, pods, err := NewInventory(cs, nil, "kind-gitsize").SchedulingSnapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nodes[0].ScaleDownDisabled || !nodes[1].ScaleDownDisabled || !nodes[2].ScaleDownDisabled {
+		t.Errorf("scale-down disabled: n1 %v n2 %v n3 %v", nodes[0].ScaleDownDisabled, nodes[1].ScaleDownDisabled, nodes[2].ScaleDownDisabled)
+	}
+	by := map[string]SchedPod{}
+	for _, p := range pods {
+		by[p.Name] = p
+	}
+	if by["keep"].SafeToEvict != "false" || by["evict"].SafeToEvict != "true" || by["config"].SafeToEvict != "" || !by["karp"].DoNotDisrupt || by["keep"].DoNotDisrupt {
+		t.Errorf("annotations: %+v", by)
+	}
+	for name, want := range map[string]bool{"scratch": true, "logs": true, "config": false, "listed": false, "partly": true} {
+		if by[name].LocalStorage != want {
+			t.Errorf("%s: LocalStorage = %v, want %v", name, by[name].LocalStorage, want)
+		}
+	}
+	if by["keep"].Labels["app"] != "keep" {
+		t.Errorf("labels (for PDB selectors) = %v", by["keep"].Labels)
+	}
+}
+
+func TestDisruptionBudgets(t *testing.T) {
+	pdb := func(ns, name string, sel *metav1.LabelSelector, allowed int32) *policyv1.PodDisruptionBudget {
+		return &policyv1.PodDisruptionBudget{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
+			Spec:       policyv1.PodDisruptionBudgetSpec{Selector: sel},
+			Status:     policyv1.PodDisruptionBudgetStatus{DisruptionsAllowed: allowed},
+		}
+	}
+	cs := fake.NewClientset(
+		pdb("shop", "api", &metav1.LabelSelector{MatchLabels: map[string]string{"app": "api"}}, 1),
+		pdb("shop", "all", &metav1.LabelSelector{}, 0), // empty selector: every pod in shop
+		pdb("shop", "none", nil, 0),                    // nil selector: no pod
+		pdb("other", "api", &metav1.LabelSelector{MatchLabels: map[string]string{"app": "api"}}, 3),
+	)
+	got, err := NewInventory(cs, nil, "kind-gitsize").DisruptionBudgets(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 4 || got[0].Key() != "other/api" || got[0].Allowed != 3 {
+		t.Fatalf("budgets = %+v", got)
+	}
+	pods := []SchedPod{
+		{Namespace: "shop", Name: "api-1", Labels: map[string]string{"app": "api"}},
+		{Namespace: "shop", Name: "web-1", Labels: map[string]string{"app": "web"}},
+		{Namespace: "kube-system", Name: "dns", Labels: map[string]string{"app": "api"}},
+	}
+	MatchBudgets(pods, got)
+	want := map[string][]string{"api-1": {"shop/all", "shop/api"}, "web-1": {"shop/all"}, "dns": nil}
+	for _, p := range pods {
+		if !slices.Equal(p.PDBs, want[p.Name]) {
+			t.Errorf("%s: PDBs = %v, want %v", p.Name, p.PDBs, want[p.Name])
+		}
+	}
+}
+
+func TestDisruptionBudgetsForbidden(t *testing.T) {
+	cs := fake.NewClientset()
+	cs.PrependReactor("list", "poddisruptionbudgets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: "policy", Resource: "poddisruptionbudgets"}, "", nil)
+	})
+	_, err := NewInventory(cs, nil, "kind-gitsize").DisruptionBudgets(context.Background())
+	if !errors.Is(err, ErrForbidden) {
+		t.Fatalf("err = %v, want ErrForbidden", err)
 	}
 }

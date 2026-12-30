@@ -20,6 +20,10 @@ rules:
   - apiGroups: [autoscaling]
     resources: [horizontalpodautoscalers]
     verbs: [get, list, watch]
+  # PodDisruptionBudgets: the node estimate never counts a node a PDB protects.
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get, list, watch]
   # Autoscaler CRDs: trikor never proposes changes a VPA would overwrite, and labels KEDA.
   # Without these, workloads are refused ("cannot tell whether an autoscaler manages this workload").
   - apiGroups: [autoscaling.k8s.io]

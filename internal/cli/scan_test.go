@@ -63,6 +63,16 @@ func (stubInventory) SchedulingSnapshot(context.Context) ([]kube.SchedNode, []ku
 	return stubSched()
 }
 
+// stubBudgets, when set, is the PodDisruptionBudget list; nil = none.
+var stubBudgets func() ([]kube.Budget, error)
+
+func (stubInventory) DisruptionBudgets(context.Context) ([]kube.Budget, error) {
+	if stubBudgets == nil {
+		return nil, nil
+	}
+	return stubBudgets()
+}
+
 func (stubInventory) ListNodes(context.Context) ([]kube.Node, error) {
 	return []kube.Node{{Name: "n1", InstanceType: "m5.large"}}, nil
 }

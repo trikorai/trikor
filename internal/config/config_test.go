@@ -90,7 +90,8 @@ func TestLoad(t *testing.T) {
 			name: "consolidation defaults: on, Cluster Autoscaler's 50% threshold",
 			yaml: "",
 			check: func(t *testing.T, c Config) {
-				if !c.Consolidation.Enabled || c.Consolidation.UtilizationThreshold != 0.5 {
+				if !c.Consolidation.Enabled || c.Consolidation.UtilizationThreshold != 0.5 ||
+					!c.Consolidation.SkipNodesWithSystemPods || !c.Consolidation.SkipNodesWithLocalStorage {
 					t.Errorf("consolidation = %+v", c.Consolidation)
 				}
 			},
@@ -100,6 +101,15 @@ func TestLoad(t *testing.T) {
 			yaml: "consolidation:\n  enabled: false\n  utilizationThreshold: 1\n",
 			check: func(t *testing.T, c Config) {
 				if c.Consolidation.Enabled || c.Consolidation.UtilizationThreshold != 1 {
+					t.Errorf("consolidation = %+v", c.Consolidation)
+				}
+			},
+		},
+		{
+			name: "consolidation mirrors an autoscaler that evicts system pods and local storage",
+			yaml: "consolidation:\n  skipNodesWithSystemPods: false\n  skipNodesWithLocalStorage: false\n",
+			check: func(t *testing.T, c Config) {
+				if c.Consolidation.SkipNodesWithSystemPods || c.Consolidation.SkipNodesWithLocalStorage || !c.Consolidation.Enabled {
 					t.Errorf("consolidation = %+v", c.Consolidation)
 				}
 			},
