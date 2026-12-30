@@ -54,7 +54,7 @@ func (m usageMetrics) Usage(_ context.Context, w domain.WorkloadRef, _ string, w
 }
 
 func withUsage(u domain.UsageStats) Deps {
-	return Deps{NewMetrics: func(string) MetricsSource { return usageMetrics{u} }}
+	return Deps{NewMetrics: func(string, int) MetricsSource { return usageMetrics{u} }}
 }
 
 func TestVerify(t *testing.T) {
@@ -274,7 +274,7 @@ func (m countingMetrics) Usage(_ context.Context, w domain.WorkloadRef, _ string
 func TestVerifyQueriesOnlyBaselineWorkloads(t *testing.T) {
 	t.Chdir(t.TempDir())
 	asked := map[string]bool{}
-	deps := Deps{NewMetrics: func(string) MetricsSource { return countingMetrics{asked} }}
+	deps := Deps{NewMetrics: func(string, int) MetricsSource { return countingMetrics{asked} }}
 	_, _ = runWith(t, deps, "verify", "--context", "kind-gitsize", "--prometheus", "http://p", "--baseline", verifyBaseline(t, beforeRes, liveRes))
 	if !asked["checkout"] || asked["frontend"] {
 		t.Errorf("Prometheus asked about %v; want checkout only (frontend is not in the PR)", asked)

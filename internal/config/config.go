@@ -84,6 +84,9 @@ type Kube struct {
 // Prometheus configures the metrics source.
 type Prometheus struct {
 	URL string `yaml:"url"`
+	// QueryConcurrency: queries in flight per container (12 per container; containers already
+	// run 8 at a time, so at most 8 × this reach Prometheus at once). Default 4; 1..12.
+	QueryConcurrency int `yaml:"queryConcurrency"`
 }
 
 // Namespaces filters which namespaces are scanned.
@@ -231,6 +234,7 @@ func Default() Config {
 			MissingRequests:   "leave",
 		},
 		Kube:           Kube{AllowedContexts: []string{"kind-gitsize"}},
+		Prometheus:     Prometheus{QueryConcurrency: 4},
 		CostAllocation: CostAllocation{NamespaceFallback: true},
 		Consolidation:  Consolidation{Enabled: true, UtilizationThreshold: 0.5, SkipNodesWithSystemPods: true, SkipNodesWithLocalStorage: true},
 		Git:            Git{Provider: "github", Batch: "per-file"},
@@ -284,6 +288,8 @@ func (c Config) Validate() error {
 		}
 	}
 	check(c.Window > 0, "window must be > 0")
+	check(c.Prometheus.QueryConcurrency >= 1 && c.Prometheus.QueryConcurrency <= 12,
+		"prometheus.queryConcurrency must be 1..12 (queries in flight per container), got %d", c.Prometheus.QueryConcurrency)
 	validatePolicy("policy", c.Policy.asProfile(), check)
 	ps := c.Policy.Profiles
 	for _, pr := range []struct {

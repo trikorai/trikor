@@ -6,6 +6,7 @@ import (
 	"math"
 	"regexp"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/trikorai/trikor/internal/domain"
@@ -21,8 +22,16 @@ type Querier interface {
 
 // Source implements the MetricsSource seam (docs/architecture.md §5, §6.2).
 type Source struct {
-	q   Querier
-	now func() time.Time
+	q     Querier
+	now   func() time.Time
+	limit int // queries in flight per Usage call; 0 or 1 = one at a time
+}
+
+// WithQueryConcurrency lets each Usage call run up to n of its queries at once (bounded: the
+// caller already runs several containers in parallel, and Prometheus is often shared).
+func (s *Source) WithQueryConcurrency(n int) *Source {
+	s.limit = n
+	return s
 }
 
 // NewSource returns a Source. now may be nil (defaults to time.Now).
@@ -40,14 +49,9 @@ func (s *Source) Usage(ctx context.Context, w domain.WorkloadRef, container stri
 		return domain.UsageStats{}, fmt.Errorf("usage %s/%s: window %s is shorter than the %s step", w, container, window, Step)
 	}
 	qs := Queries(w, container, window)
-	at := s.now()
-	vals := make(map[string]float64, len(qs))
-	for _, q := range qs {
-		v, err := s.scalar(ctx, q.PromQL, at)
-		if err != nil {
-			return domain.UsageStats{}, fmt.Errorf("usage %s/%s %s: %w", w, container, q.Name, err)
-		}
-		vals[q.Name] = v
+	vals, err := s.runAll(ctx, qs, s.now())
+	if err != nil {
+		return domain.UsageStats{}, fmt.Errorf("usage %s/%s %w", w, container, err)
 	}
 
 	expected := float64(window / Step)
@@ -69,6 +73,36 @@ func (s *Source) Usage(ctx context.Context, w domain.WorkloadRef, container stri
 	// GPU is report-only (§17). Missing DCGM is fine; AttachGPU leaves GPU nil.
 	if err := s.AttachGPU(ctx, w, container, window, &out); err != nil {
 		return domain.UsageStats{}, err
+	}
+	return out, nil
+}
+
+// runAll evaluates qs at one instant, at most s.limit at a time. Every query runs (failures are
+// rare, and cancelling siblings would make the reported error depend on timing): the error is
+// always the earliest failing query in qs order. The caller's context still stops them all.
+func (s *Source) runAll(ctx context.Context, qs []NamedQuery, at time.Time) (map[string]float64, error) {
+	vals := make([]float64, len(qs))
+	errs := make([]error, len(qs))
+	sem := make(chan struct{}, max(1, s.limit))
+	var wg sync.WaitGroup
+	for i, q := range qs {
+		sem <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			vals[i], errs[i] = s.scalar(ctx, q.PromQL, at)
+		}()
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", qs[i].Name, err)
+		}
+	}
+	out := make(map[string]float64, len(qs))
+	for i, q := range qs {
+		out[q.Name] = vals[i]
 	}
 	return out, nil
 }

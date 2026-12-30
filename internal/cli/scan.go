@@ -51,7 +51,7 @@ type MetricsSource interface {
 }
 
 // MetricsFactory builds a MetricsSource for a Prometheus URL. Wired in main.go.
-type MetricsFactory func(promURL string) MetricsSource
+type MetricsFactory func(promURL string, queryConcurrency int) MetricsSource
 
 // RatesFunc blends node prices into $/core-hour and $/GiB-hour; unknown lists unpriced instance types.
 type RatesFunc func(nodes []kube.Node) (cpuCoreHour, memGiBHour float64, unknown []string, err error)
@@ -156,7 +156,7 @@ func gatherCtx(ctx context.Context, deps Deps, fl *scanFlags, configPath string,
 	if err := d.readPrices(ctx, deps, inv, fl.kubeContext); err != nil {
 		return nil, err
 	}
-	if d.rows, err = collectUsage(ctx, deps.NewMetrics(promURL), d.workloads, d.window); err != nil {
+	if d.rows, err = collectUsage(ctx, deps.NewMetrics(promURL, d.cfg.Prometheus.QueryConcurrency), d.workloads, d.window); err != nil {
 		return nil, err
 	}
 	return d, nil

@@ -6,6 +6,7 @@ import (
 	"math"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -214,5 +215,62 @@ func TestQueriesExcludeOtherOwners(t *testing.T) {
 		if q.Name == "mem_max" && (strings.Contains(q.PromQL, ":300s]") || !strings.Contains(q.PromQL, "max by (pod) (max_over_time(container_memory_working_set_bytes{")) {
 			t.Errorf("mem_max must stay a raw-sample range, excluded per pod:\n%s", q.PromQL)
 		}
+	}
+}
+
+// slowQuerier answers after a pause and records the most queries in flight at once.
+type slowQuerier struct {
+	fakeQuerier
+	mu            sync.Mutex
+	inFlight, max int
+	fail          map[string]error // by query name prefix match on PromQL
+}
+
+func (s *slowQuerier) Query(ctx context.Context, q string, ts time.Time) ([]Sample, error) {
+	s.mu.Lock()
+	s.inFlight++
+	s.max = max(s.max, s.inFlight)
+	s.mu.Unlock()
+	defer func() { s.mu.Lock(); s.inFlight--; s.mu.Unlock() }()
+	select {
+	case <-time.After(20 * time.Millisecond):
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	for sub, err := range s.fail {
+		if strings.Contains(q, sub) {
+			return nil, err
+		}
+	}
+	return s.fakeQuerier.Query(ctx, q, ts)
+}
+
+// A container's queries run at most queryConcurrency at a time, with the same results as one by
+// one, and the first failing query (in list order) is the error reported.
+func TestUsageQueryConcurrency(t *testing.T) {
+	win := 14 * 24 * time.Hour
+	ans := answers(map[string]float64{"coverage": 4032, "cpu_p95": 0.2, "mem_max": 300 << 20}, win)
+	seq, err := NewSource(fakeQuerier{answers: ans}, nil).Usage(context.Background(), checkout, "api", win)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []int{1, 4, 12} {
+		q := &slowQuerier{fakeQuerier: fakeQuerier{answers: ans}}
+		got, err := NewSource(q, nil).WithQueryConcurrency(n).Usage(context.Background(), checkout, "api", win)
+		if err != nil || got != seq {
+			t.Fatalf("concurrency %d: %+v, %v; want %+v", n, got, err, seq)
+		}
+		if q.max > n || (n > 1 && q.max < 2) {
+			t.Errorf("concurrency %d: %d queries in flight at most", n, q.max)
+		}
+	}
+	// Two queries fail: the error names the earlier one in Queries order, whatever finishes first.
+	q := &slowQuerier{fakeQuerier: fakeQuerier{answers: ans}, fail: map[string]error{
+		"kube_pod_container_status_restarts_total":                         errors.New("restarts down"),
+		"quantile_over_time(0.5, ((sum by (pod) (rate(container_cpu_usage": errors.New("cpu_p50 down"),
+	}}
+	_, err = NewSource(q, nil).WithQueryConcurrency(12).Usage(context.Background(), checkout, "api", win)
+	if err == nil || !strings.Contains(err.Error(), "cpu_p50") || !strings.Contains(err.Error(), "cpu_p50 down") {
+		t.Errorf("err = %v, want the first query's failure (cpu_p50)", err)
 	}
 }

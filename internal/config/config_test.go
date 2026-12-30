@@ -114,6 +114,20 @@ func TestLoad(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "prometheus.queryConcurrency: default 4, settable",
+			yaml: "prometheus:\n  queryConcurrency: 2\n",
+			check: func(t *testing.T, c Config) {
+				if c.Prometheus.QueryConcurrency != 2 {
+					t.Errorf("queryConcurrency = %d", c.Prometheus.QueryConcurrency)
+				}
+				if d := Default(); d.Prometheus.QueryConcurrency != 4 {
+					t.Errorf("default = %d", d.Prometheus.QueryConcurrency)
+				}
+			},
+		},
+		{name: "prometheus.queryConcurrency 0", yaml: "prometheus:\n  queryConcurrency: 0\n", wantErr: "prometheus.queryConcurrency"},
+		{name: "prometheus.queryConcurrency over 12", yaml: "prometheus:\n  queryConcurrency: 50\n", wantErr: "prometheus.queryConcurrency"},
 		{name: "check.daemonSetNodes beyond int32", yaml: "check:\n  daemonSetNodes: 3000000000\n", wantErr: "check.daemonSetNodes"},
 		{name: "consolidation threshold 0", yaml: "consolidation:\n  utilizationThreshold: 0\n", wantErr: "consolidation.utilizationThreshold"},
 		{name: "consolidation threshold over 1", yaml: "consolidation:\n  utilizationThreshold: 50\n", wantErr: "consolidation.utilizationThreshold"},

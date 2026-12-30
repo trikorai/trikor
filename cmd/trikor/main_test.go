@@ -198,7 +198,7 @@ func TestCloneRepoAndMetrics(t *testing.T) {
 	if repo.Dir() == "" {
 		t.Error("empty clone dir")
 	}
-	if newMetrics("http://127.0.0.1:1") == nil {
+	if newMetrics("http://127.0.0.1:1", 4) == nil {
 		t.Error("nil metrics source")
 	}
 }

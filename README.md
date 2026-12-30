@@ -454,6 +454,7 @@ kube:
   allowedContexts: [my-cluster]   # trikor refuses every other context
 prometheus:
   url: http://localhost:9090
+  queryConcurrency: 4     # queries in flight per container (8 containers at a time); lower it for a busy Prometheus
 window: 14d
 namespaces:
   exclude: [kube-system, monitoring]

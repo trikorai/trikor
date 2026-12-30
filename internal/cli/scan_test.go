@@ -111,7 +111,7 @@ func (s stubMetrics) Usage(_ context.Context, w domain.WorkloadRef, _ string, wi
 
 var metricsErr error
 
-func fakeMetrics(string) MetricsSource { return stubMetrics{err: metricsErr} }
+func fakeMetrics(string, int) MetricsSource { return stubMetrics{err: metricsErr} }
 
 func fakeRates(nodes []kube.Node) (float64, float64, []string, error) {
 	return 0.03, 0.004, []string{nodes[0].InstanceType}, nil
