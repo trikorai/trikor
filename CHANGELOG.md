@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## v0.4.0 (2026-12-31)
+
+Decision receipts, rollbacks checked against Git, a node estimate that follows the autoscaler's
+eviction rules, and large-cluster speed: a scan of 200 nodes and 1,000 workloads runs in about
+16 s (it took 119 s). Tested against plain manifests, ArgoCD, ArgoCD with a remote Helm chart and
+Flux with an OCI chart, under injected faults (Prometheus and API down, minimal RBAC, Ctrl-C),
+and with fuzzing.
 
 - **Prometheus queries batched per namespace:** 13 queries per namespace plus one coverage query
   per container, instead of 13 per container (about 13,000 down to about 1,650 for 1,000
