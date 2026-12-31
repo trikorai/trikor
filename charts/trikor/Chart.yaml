@@ -3,8 +3,8 @@ name: trikor
 description: Read-only Kubernetes rightsizing - /metrics for Prometheus and Grafana, optional scheduled GitOps PRs
 type: application
 # The release workflow sets both to the release version (helm package --version/--app-version).
-version: 0.3.3
-appVersion: "0.3.3"
+version: 0.4.0
+appVersion: "0.4.0"
 keywords: [kubernetes, gitops, rightsizing, cost, finops, prometheus, grafana]
 home: https://github.com/trikorai/trikor
 sources:
