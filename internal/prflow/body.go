@@ -165,6 +165,9 @@ func writePricing(b *strings.Builder, p schema.Pricing) {
 	if len(p.UnpricedInstanceTypes) > 0 {
 		fmt.Fprintf(b, "- Unpriced instance types, priced at the default family: %s.\n", strings.Join(p.UnpricedInstanceTypes, ", "))
 	}
+	for _, r := range p.Regions {
+		fmt.Fprintf(b, "- Price region: %s.\n", r)
+	}
 }
 
 // cents formats a signed monthly amount with cents.

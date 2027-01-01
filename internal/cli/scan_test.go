@@ -76,6 +76,16 @@ func (stubInventory) DisruptionBudgets(context.Context) ([]kube.Budget, error) {
 	return stubBudgets()
 }
 
+// stubVolumes, when set, is the claim → volume placement map; nil = no claims.
+var stubVolumes func() (map[string]string, error)
+
+func (stubInventory) VolumePlacement(context.Context) (map[string]string, error) {
+	if stubVolumes == nil {
+		return map[string]string{}, nil
+	}
+	return stubVolumes()
+}
+
 // listNodesCalls counts ListNodes: with the scheduling snapshot read, pricing reuses its nodes.
 var listNodesCalls int
 
@@ -204,7 +214,7 @@ func (failWriter) Write([]byte) (int, error) { return 0, errors.New("boom") }
 // list each once, and say what an empty type means (nodes without the label, e.g. kind).
 func TestPrintUsageUnknownTypesNote(t *testing.T) {
 	var out bytes.Buffer
-	if err := printUsage(&out, nil, time.Hour, 0.02, 0.003, []string{"", "x1.big", "", "x1.big", ""}); err != nil {
+	if err := printUsage(&out, nil, time.Hour, 0.02, 0.003, []string{"", "x1.big", "", "x1.big", ""}, nil); err != nil {
 		t.Fatal(err)
 	}
 	want := `Note: unpriced instance types ["(no instance-type label)" "x1.big"] were priced at the default family.`

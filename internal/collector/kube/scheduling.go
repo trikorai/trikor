@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -83,6 +84,11 @@ type SchedPod struct {
 	DoNotDisrupt          bool     // karpenter.sh/do-not-disrupt: "true"
 	LocalStorage          bool     // an emptyDir or hostPath volume not listed as safe to evict
 	PDBs                  []string // set by MatchBudgets: "namespace/name", sorted
+	// Unmodeled names what the node model does not simulate (sorted): extended resources such as
+	// nvidia.com/gpu, ephemeral-storage, hugepages-*, "host port", "resource claim (DRA)", and
+	// from MarkVolumes a node-pinned volume. Its node is never counted as freeable.
+	Unmodeled []string
+	Claims    []string // the PersistentVolumeClaims it mounts, generic ephemeral volumes' too
 }
 
 // SchedulingSnapshot reads every node and every scheduled, unfinished pod (read-only).
@@ -171,8 +177,140 @@ func schedPodOf(p corev1.Pod) SchedPod {
 		out.Tolerations = append(out.Tolerations, PodToleration{Key: t.Key, Operator: string(t.Operator), Value: t.Value, Effect: string(t.Effect)})
 	}
 	out.HardConstraints = hardConstraints(p.Spec)
-	out.Zonal = slices.ContainsFunc(p.Spec.Volumes, func(v corev1.Volume) bool { return v.PersistentVolumeClaim != nil })
+	for _, v := range p.Spec.Volumes {
+		switch {
+		case v.PersistentVolumeClaim != nil:
+			out.Claims = append(out.Claims, v.PersistentVolumeClaim.ClaimName)
+		case v.Ephemeral != nil:
+			out.Claims = append(out.Claims, p.Name+"-"+v.Name) // the claim Kubernetes creates for it
+		}
+	}
+	out.Zonal = len(out.Claims) > 0
+	out.Unmodeled = unmodeled(p.Spec)
 	return out
+}
+
+// unmodeled lists what p asks of a node beyond CPU, memory and pod count, which the node model
+// does not check on the destination: any other requested resource (for extended resources the
+// request defaults to the limit), a host port, a DRA resource claim. Sorted, without repeats.
+func unmodeled(s corev1.PodSpec) []string {
+	seen := map[string]bool{}
+	res := func(l corev1.ResourceList) {
+		for name := range l {
+			if name != corev1.ResourceCPU && name != corev1.ResourceMemory {
+				seen[string(name)] = true
+			}
+		}
+	}
+	for _, c := range slices.Concat(s.Containers, s.InitContainers) {
+		res(c.Resources.Requests)
+		res(c.Resources.Limits)
+		if slices.ContainsFunc(c.Ports, func(p corev1.ContainerPort) bool { return p.HostPort != 0 }) {
+			seen["host port"] = true
+		}
+	}
+	if s.Resources != nil {
+		res(s.Resources.Requests)
+		res(s.Resources.Limits)
+	}
+	if len(s.ResourceClaims) > 0 {
+		seen["resource claim (DRA)"] = true
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(seen))
+}
+
+// Volume placements (VolumePlacement).
+const (
+	VolumeZonal  = "zonal"  // may follow its pod to any node of its zone
+	VolumePinned = "pinned" // bound to one node: local, hostPath, or node affinity beyond zone/region
+)
+
+// VolumePlacement resolves every bound PersistentVolumeClaim ("namespace/name") to where its
+// volume may be used (read-only). No permission for either list returns ErrForbidden.
+func (i *Inventory) VolumePlacement(ctx context.Context) (map[string]string, error) {
+	pvs, err := kubelist.All(ctx, metav1.ListOptions{}, i.client.CoreV1().PersistentVolumes().List,
+		func(l *corev1.PersistentVolumeList) []corev1.PersistentVolume { return l.Items })
+	if apierrors.IsForbidden(err) {
+		return nil, fmt.Errorf("list persistentvolumes: %w", ErrForbidden)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list persistentvolumes: %w", err)
+	}
+	claims, err := kubelist.All(ctx, metav1.ListOptions{}, i.client.CoreV1().PersistentVolumeClaims("").List,
+		func(l *corev1.PersistentVolumeClaimList) []corev1.PersistentVolumeClaim { return l.Items })
+	if apierrors.IsForbidden(err) {
+		return nil, fmt.Errorf("list persistentvolumeclaims: %w", ErrForbidden)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list persistentvolumeclaims: %w", err)
+	}
+	where := make(map[string]string, len(pvs))
+	for _, pv := range pvs {
+		where[pv.Name] = volumePlacement(pv.Spec)
+	}
+	out := map[string]string{}
+	for _, c := range claims {
+		if w, ok := where[c.Spec.VolumeName]; ok && c.Spec.VolumeName != "" {
+			out[c.Namespace+"/"+c.Name] = w
+		}
+	}
+	return out, nil
+}
+
+// volumePlacement: pinned for local and hostPath volumes and for node affinity on any key but a
+// zone or region (kubernetes.io/hostname, a CSI driver's node key, a field); zonal otherwise.
+func volumePlacement(s corev1.PersistentVolumeSpec) string {
+	if s.Local != nil || s.HostPath != nil {
+		return VolumePinned
+	}
+	if s.NodeAffinity == nil || s.NodeAffinity.Required == nil {
+		return VolumeZonal
+	}
+	for _, t := range s.NodeAffinity.Required.NodeSelectorTerms {
+		if len(t.MatchFields) > 0 {
+			return VolumePinned
+		}
+		for _, e := range t.MatchExpressions {
+			if !strings.HasSuffix(e.Key, "/zone") && !strings.HasSuffix(e.Key, "/region") {
+				return VolumePinned
+			}
+		}
+	}
+	return VolumeZonal
+}
+
+// MarkVolumes adds to Unmodeled each pod's volumes that cannot move with it: a node-pinned one,
+// or one whose claim placement does not know (unbound, missing). known=false (no permission to
+// read volumes) fails every pod with a claim closed.
+func MarkVolumes(pods []SchedPod, placement map[string]string, known bool) {
+	for i := range pods {
+		p := &pods[i]
+		if len(p.Claims) == 0 {
+			continue
+		}
+		add := func(why string) {
+			if !slices.Contains(p.Unmodeled, why) {
+				p.Unmodeled = append(p.Unmodeled, why)
+				slices.Sort(p.Unmodeled)
+			}
+		}
+		if !known {
+			add("volume placement unknown (no permission to read PersistentVolumes)")
+			continue
+		}
+		for _, c := range p.Claims {
+			switch placement[p.Namespace+"/"+c] {
+			case VolumeZonal:
+			case VolumePinned:
+				add("node-pinned volume")
+			default:
+				add("volume placement unknown (claim not bound or not found)")
+			}
+		}
+	}
 }
 
 // localStorage: the pod mounts an emptyDir or hostPath volume that the

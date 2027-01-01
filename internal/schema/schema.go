@@ -33,6 +33,9 @@ type Pricing struct {
 	// its pods run on; false = the cluster blend for all.
 	PerWorkloadNodeBlend  bool     `json:"per_workload_node_blend"`
 	UnpricedInstanceTypes []string `json:"unpriced_instance_types"` // priced at the default family
+	// Regions says which region's list prices priced the nodes, per provider, and when that is a
+	// fallback (each embedded table holds one region) or the nodes' region is unknown.
+	Regions []string `json:"price_regions"`
 }
 
 // Policy is the recommender tuning that shaped the numbers (safety margins included).
@@ -247,6 +250,7 @@ const (
 // NewRecommendations reshapes recs (shown and skipped) into the v1 document.
 func NewRecommendations(recs []domain.Recommendation, window time.Duration, a Assumptions) Recommendations {
 	a.Pricing.UnpricedInstanceTypes = list(a.Pricing.UnpricedInstanceTypes)
+	a.Pricing.Regions = list(a.Pricing.Regions)
 	doc := Recommendations{
 		Schema: RecommendationsV1, Window: window.String(), WindowSeconds: int64(window / time.Second),
 		Assumptions:     a,

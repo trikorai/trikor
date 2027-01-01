@@ -102,7 +102,9 @@ trikor/
 │   ├── quantity/                   # bounded Kubernetes quantity parsing for untrusted files
 │   ├── repofs/                     # repo reads/writes through os.Root: nothing outside the clone (symlinks)
 │   ├── repourl/                    # compare Git URLs (shared by the ArgoCD and Flux locators)
-│   ├── consolidate/                # node-consolidation estimate (after − before), pure functions
+│   ├── consolidate/                # node-consolidation estimate (after − before), pure functions;
+│   │                               # fails closed on what it does not model (Pod.Unmodeled: GPUs and other
+│   │                               # extended resources, ephemeral storage, hugepages, host ports, pinned volumes)
 │   ├── metrics/                    # Prometheus text exposition for `trikor serve` (stdlib only)
 │   └── mcpserver/                  # stdlib JSON-RPC MCP server (stdio), 7 tools
 ├── charts/trikor/                  # Helm chart: serve Deployment, ServiceMonitor, PrometheusRule,
@@ -874,7 +876,8 @@ check:                       # trikor check (§8.2); no cluster needed
 
 ## 14. Security posture (a selling point — document it)
 - `charts/trikor/templates/rbac.yaml` and `deploy/rbac/readonly-clusterrole.yaml` (same rules): `get/list/watch` on workloads (incl. CronJobs/Jobs), pods,
-  HPAs, VPAs (`autoscaling.k8s.io`), KEDA ScaledObjects (`keda.sh`), nodes, PodDisruptionBudgets (`policy`), ArgoCD/Flux CRs.
+  HPAs, VPAs (`autoscaling.k8s.io`), KEDA ScaledObjects (`keda.sh`), nodes, PodDisruptionBudgets (`policy`),
+  PersistentVolumes and PersistentVolumeClaims (the node estimate keeps a node whose pod's volume is pinned to it), ArgoCD/Flux CRs.
   **No secrets, no write verbs.** Missing VPA/KEDA permission refuses workloads (fail closed).
 - No telemetry by default; no data leaves the machine except PRs to the user's Git host and
   (opt-in) LLM calls. `helm.pullRemoteCharts` (opt-in) adds `helm pull` of the remote charts that

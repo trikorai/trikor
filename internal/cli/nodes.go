@@ -41,6 +41,15 @@ func readSnapshot(ctx context.Context, inv Inventory, rates RatesFunc) *schedSna
 		return &schedSnapshot{err: err.Error()}
 	}
 	kube.MatchBudgets(pods, budgets)
+	placement, err := inv.VolumePlacement(ctx)
+	switch {
+	case errors.Is(err, kube.ErrForbidden):
+		kube.MarkVolumes(pods, nil, false) // fails closed: every pod with a volume keeps its node
+	case err != nil:
+		return &schedSnapshot{err: err.Error()}
+	default:
+		kube.MarkVolumes(pods, placement, true)
+	}
 	for _, b := range budgets {
 		s.pdbAllowed[b.Key()] = b.Allowed
 	}
@@ -71,6 +80,7 @@ func readSnapshot(ctx context.Context, inv Inventory, rates RatesFunc) *schedSna
 			OverheadCPUMilli: p.OverheadCPUMilli, OverheadMemBytes: p.OverheadMemBytes,
 			NodeSelector: p.NodeSelector, HardConstraints: p.HardConstraints, Zonal: p.Zonal,
 			SafeToEvict: p.SafeToEvict, DoNotDisrupt: p.DoNotDisrupt, LocalStorage: p.LocalStorage, PDBs: p.PDBs,
+			Unmodeled: p.Unmodeled,
 		}
 		for _, c := range p.Containers {
 			cp.Containers = append(cp.Containers, consolidate.Container{Name: c.Name, CPUMilli: c.CPUMilli, MemBytes: c.MemBytes, Sidecar: c.Sidecar})

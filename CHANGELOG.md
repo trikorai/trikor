@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+- **Node estimate fails closed on what it does not simulate:** it checked only CPU, memory and pod
+  count on the destination node, so a pod requesting a GPU could be "moved" to a node without one,
+  and its node counted as freeable. A node is now never counted when a pod on it needs any other
+  resource (`nvidia.com/gpu` and other extended resources, `ephemeral-storage`, `hugepages-*`, a
+  DRA resource claim), a host port, or a PersistentVolume pinned to the node (`local`, `hostPath`,
+  or node affinity on anything but a zone or region; an unbound claim too). The assumptions name
+  what kept each node. DaemonSet pods still never block, and `safe-to-evict: "true"` does not
+  override these. On a kwok fixture with a plain, a GPU, a host-port and a local-volume node
+  (`make e2e-nodes`), v0.4.0 counted 4 of 5 nodes freeable today; this counts 2.
+- RBAC: the chart and `deploy/rbac` grant read-only `persistentvolumes` and
+  `persistentvolumeclaims`. Without them, every pod with a volume keeps its node (said in the
+  assumptions).
+- **Price region disclosed:** each embedded price table holds one region (AWS us-east-1, GCP
+  us-central1, Azure eastus). Output now says which region's list prices priced the nodes, and
+  when that is a fallback (nodes elsewhere) or the nodes have no region label:
+  `assumptions.pricing.price_regions` in json-v1 (new, always a list), a line in the PR body's
+  assumptions, and a note under `scan`. `trikor check` names the table's region in its pricing
+  source.
+
 ## v0.4.0 (2026-12-31)
 
 Decision receipts, rollbacks checked against Git, a node estimate that follows the autoscaler's

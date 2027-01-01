@@ -454,6 +454,57 @@ func TestSimulateAutoscalerBlockers(t *testing.T) {
 			assumption: "scale-down disabled",
 		},
 		{
+			name: "a GPU pod keeps its node: no GPU is modeled on the destination",
+			mutate: func(n []Node, p []Pod) ([]Node, []Pod) {
+				p[1].Unmodeled = []string{"nvidia.com/gpu"}
+				return n, p
+			},
+			assumption: "simulate (nvidia.com/gpu)",
+		},
+		{
+			name: "ephemeral storage, hugepages, host ports and pinned volumes keep it too, all named",
+			mutate: func(n []Node, p []Pod) ([]Node, []Pod) {
+				p[1].Unmodeled = []string{"ephemeral-storage", "host port"}
+				p[2].Unmodeled = []string{"hugepages-2Mi", "node-pinned volume"}
+				return n, p
+			},
+			assumption: "simulate (ephemeral-storage, host port, hugepages-2Mi, node-pinned volume)",
+		},
+		{
+			name: "safe-to-evict: \"true\" does not override it: evictable is not placeable",
+			mutate: func(n []Node, p []Pod) ([]Node, []Pod) {
+				p[1].Unmodeled, p[1].SafeToEvict = []string{"nvidia.com/gpu"}, "true"
+				return n, p
+			},
+			assumption: "nvidia.com/gpu",
+		},
+		{
+			name: "allowLocalStorage does not override it",
+			mutate: func(n []Node, p []Pod) ([]Node, []Pod) {
+				p[1].Unmodeled = []string{"node-pinned volume"}
+				return n, p
+			},
+			opts:       Options{AllowLocalStorage: true},
+			assumption: "node-pinned volume",
+		},
+		{
+			name: "a GPU DaemonSet pod (device plugin) is never evicted, so it does not block",
+			mutate: func(n []Node, p []Pod) ([]Node, []Pod) {
+				ds := pod("kube-system", "nvidia-device-plugin", "nvidia-dp-b", "b", 10, 0)
+				ds.Controller, ds.Workload.Kind, ds.Unmodeled = "DaemonSet", domain.DaemonSet, []string{"nvidia.com/gpu"}
+				return n, append(p, ds)
+			},
+			freed: true,
+		},
+		{
+			name: "a GPU pod on the destination node does not stop others moving there",
+			mutate: func(n []Node, p []Pod) ([]Node, []Pod) {
+				p[0].Unmodeled = []string{"nvidia.com/gpu"} // db on a, which b's pods move to
+				return n, p
+			},
+			freed: true,
+		},
+		{
 			name:       "PDBs could not be read: said so",
 			opts:       Options{PDBsUnknown: true},
 			freed:      true,

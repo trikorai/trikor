@@ -44,6 +44,9 @@ type Inventory interface {
 	SchedulingSnapshot(ctx context.Context) ([]kube.SchedNode, []kube.SchedPod, error)
 	// DisruptionBudgets lists every PodDisruptionBudget; kube.ErrForbidden = no permission.
 	DisruptionBudgets(ctx context.Context) ([]kube.Budget, error)
+	// VolumePlacement maps each bound claim ("namespace/name") to kube.VolumeZonal or
+	// kube.VolumePinned; kube.ErrForbidden = no permission.
+	VolumePlacement(ctx context.Context) (map[string]string, error)
 }
 
 // InventoryFactory builds an Inventory for an explicit kubeconfig + context + allowlist. Wired in main.go.
@@ -108,6 +111,7 @@ type clusterData struct {
 	rows             []usageRow // nil when Prometheus is not configured
 	cpuRate, memRate float64
 	unknownTypes     []string
+	priceRegions     []string // which region's prices priced the nodes (pricing.Catalog.RegionNotes)
 	// ratesByRef is per-workload blend from the nodes its pods run on (§7); missing → cluster blend.
 	ratesByRef map[domain.WorkloadRef]recommender.Rates
 	// nsLabels is read only when costAllocation uses the namespace fallback.
@@ -238,6 +242,9 @@ func (d *clusterData) readPrices(ctx context.Context, deps Deps, inv Inventory, 
 	if d.cpuRate, d.memRate, d.unknownTypes, err = deps.Rates(nodes); err != nil {
 		return fmt.Errorf("pricing: %w", err)
 	}
+	if deps.PricingRegions != nil {
+		d.priceRegions = deps.PricingRegions(nodes)
+	}
 	byRef, err := inv.NodesForWorkloads(ctx, d.workloads, nodes)
 	if err != nil {
 		return fmt.Errorf("nodes for workloads: %w", err)
@@ -276,7 +283,7 @@ func runScan(cmd *cobra.Command, deps Deps, fl *scanFlags, groupBy string) error
 		rows[i].idle = d.idleCost(rows[i])
 	}
 	slices.SortStableFunc(rows, func(a, b usageRow) int { return cmp.Compare(b.idle, a.idle) })
-	if err := printUsage(out, rows, d.window, d.cpuRate, d.memRate, d.unknownTypes); err != nil {
+	if err := printUsage(out, rows, d.window, d.cpuRate, d.memRate, d.unknownTypes, d.priceRegions); err != nil {
 		return err
 	}
 	if groupBy == "" {
@@ -417,7 +424,7 @@ func collectByNamespace(ctx context.Context, b NamespaceMetrics, ws []domain.Wor
 	return fallback, err
 }
 
-func printUsage(out io.Writer, rows []usageRow, window time.Duration, cpuRate, memRate float64, unknown []string) error {
+func printUsage(out io.Writer, rows []usageRow, window time.Duration, cpuRate, memRate float64, unknown, regions []string) error {
 	var buf bytes.Buffer
 	tw := tabwriter.NewWriter(&buf, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "NAMESPACE\tKIND\tNAME\tREPLICAS\tCONTAINER\tCPU REQ\tCPU P95\tMEM REQ\tMEM MAX\tCOVERAGE\tIDLE $/MO")
@@ -435,6 +442,9 @@ func printUsage(out io.Writer, rows []usageRow, window time.Duration, cpuRate, m
 		total, len(rows), config.Duration(window), cpuRate, memRate)
 	if len(unknown) > 0 {
 		_, _ = fmt.Fprintf(&buf, "Note: unpriced instance types %q were priced at the default family.\n", uniqueTypes(unknown))
+	}
+	for _, r := range regions {
+		_, _ = fmt.Fprintf(&buf, "Note: prices are estimates. %s.\n", r)
 	}
 	if _, err := out.Write(buf.Bytes()); err != nil {
 		return fmt.Errorf("write table: %w", err)

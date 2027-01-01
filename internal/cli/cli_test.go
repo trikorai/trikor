@@ -18,7 +18,7 @@ func runWith(t *testing.T, extra Deps, args ...string) (string, error) {
 	t.Helper()
 	var out bytes.Buffer
 	deps := Deps{NewInventory: fakeInventory, NewMetrics: fakeMetrics, Rates: fakeRates, PR: extra.PR,
-		InstanceRates: extra.InstanceRates, GitChanges: extra.GitChanges}
+		InstanceRates: extra.InstanceRates, GitChanges: extra.GitChanges, PricingRegions: extra.PricingRegions}
 	if extra.NewMetrics != nil {
 		deps.NewMetrics = extra.NewMetrics
 	}

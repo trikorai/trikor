@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/trikorai/trikor/internal/collector/kube"
 	"github.com/trikorai/trikor/internal/config"
 )
 
@@ -24,7 +25,11 @@ type Deps struct {
 	Rates        RatesFunc
 	// PricingSource describes where Rates gets prices, for the assumptions in outputs and PRs.
 	PricingSource string
-	PR            PRDeps
+	// PricingRegions says which region's prices Rates used for nodes (nil = nothing to say).
+	PricingRegions func(nodes []kube.Node) []string
+	// TableRegion names the price table an instance type comes from, e.g. "AWS us-east-1".
+	TableRegion func(instanceType string) string
+	PR          PRDeps
 	// For `trikor check` (no cluster): embedded prices per instance type, and read-only git.
 	InstanceRates InstanceRatesFunc
 	GitChanges    GitChangesFunc

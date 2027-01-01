@@ -18,6 +18,7 @@ func assumptions(d *clusterData, source string, p recommender.Policy) schema.Ass
 			ClusterMemGiBHourUSD:  d.memRate,
 			PerWorkloadNodeBlend:  len(d.ratesByRef) > 0,
 			UnpricedInstanceTypes: uniqueTypes(d.unknownTypes),
+			Regions:               d.priceRegions,
 		},
 		Policy: schema.Policy{
 			CPUPercentile:        p.CPUPercentile,

@@ -6,7 +6,9 @@ import (
 	_ "embed" // for //go:embed
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/trikorai/trikor/internal/domain"
@@ -144,7 +146,8 @@ type Node struct {
 	InstanceType string
 	CPUMilli     int64
 	MemBytes     int64
-	Spot         bool // priced at on-demand × (1 − SpotDiscount)
+	Spot         bool   // priced at on-demand × (1 − SpotDiscount)
+	Region       string // topology.kubernetes.io/region; "" = unknown. Reported, not priced: each table holds one region
 }
 
 // nodeRates prices one node from this table (spot-discounted when n.Spot).
@@ -194,6 +197,74 @@ func (c Catalog) nodeRates(n Node) (Rates, bool) {
 func (c Catalog) Blend(nodes []Node) (Rates, []string) {
 	gcp := c.tables["gcp"]
 	return blend(c.nodeRates, gcp.Families[gcp.Default], nodes)
+}
+
+// providerNames are the providers as people write them.
+var providerNames = map[string]string{"aws": "AWS", "gcp": "GCP", "azure": "Azure"}
+
+// TableRegion names the table an instance type is priced from, e.g. "AWS us-east-1".
+func (c Catalog) TableRegion(instanceType string) string {
+	p := providerOf(instanceType)
+	t, ok := c.tables[p]
+	if !ok {
+		p, t = "gcp", c.tables["gcp"]
+	}
+	return providerNames[p] + " " + t.Region
+}
+
+// RegionNotes says, per provider, which region's list prices priced nodes: the nodes' own region,
+// or a fallback (each embedded table holds one region, and prices differ between regions), or an
+// unknown region (no label). Nodes without an instance type are not priced from a table (see
+// Blend's unknown types) and are left out. Deterministic: by provider, then own region, no
+// label, other regions.
+func (c Catalog) RegionNotes(nodes []Node) []string {
+	type key struct{ provider, region string }
+	seen := map[key]bool{}
+	for _, n := range nodes {
+		if n.InstanceType == "" {
+			continue
+		}
+		p := providerOf(n.InstanceType)
+		if _, ok := c.tables[p]; ok {
+			seen[key{p, n.Region}] = true
+		}
+	}
+	var notes []string
+	for _, p := range slices.Sorted(maps.Keys(providerNames)) {
+		t, ok := c.tables[p]
+		if !ok {
+			continue
+		}
+		var other []string
+		match, unlabeled := false, false
+		for k := range seen {
+			switch {
+			case k.provider != p:
+			case k.region == t.Region:
+				match = true
+			case k.region == "":
+				unlabeled = true
+			default:
+				other = append(other, k.region)
+			}
+		}
+		name := providerNames[p]
+		if match {
+			notes = append(notes, fmt.Sprintf("%s: %s list prices, the nodes' region", name, t.Region))
+		}
+		if unlabeled {
+			notes = append(notes, fmt.Sprintf("%s: %s list prices used for nodes without a region label (topology.kubernetes.io/region)", name, t.Region))
+		}
+		if len(other) > 0 {
+			slices.Sort(other)
+			those := "that region"
+			if len(other) > 1 {
+				those = "those regions"
+			}
+			notes = append(notes, fmt.Sprintf("%s: %s list prices used for nodes in %s (no embedded table for %s; real prices there differ)", name, t.Region, strings.Join(other, ", "), those))
+		}
+	}
+	return notes
 }
 
 // blend averages price(n) weighted by node capacity. empty is used when there is no capacity.

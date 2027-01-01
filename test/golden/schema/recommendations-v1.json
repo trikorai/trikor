@@ -10,6 +10,9 @@
       "per_workload_node_blend": true,
       "unpriced_instance_types": [
         "(no instance-type label)"
+      ],
+      "price_regions": [
+        "AWS: us-east-1 list prices used for nodes in ap-south-1 (no embedded table for that region; real prices there differ)"
       ]
     },
     "policy": {

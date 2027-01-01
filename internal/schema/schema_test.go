@@ -57,6 +57,7 @@ var assumptions = Assumptions{
 		Source:                "embedded on-demand list-price tables (GCP, AWS, Azure); spot nodes discounted",
 		ClusterCPUCoreHourUSD: 0.0218, ClusterMemGiBHourUSD: 0.0029, PerWorkloadNodeBlend: true,
 		UnpricedInstanceTypes: []string{"(no instance-type label)"},
+		Regions:               []string{"AWS: us-east-1 list prices used for nodes in ap-south-1 (no embedded table for that region; real prices there differ)"},
 	},
 	Policy: Policy{CPUPercentile: 95, CPUHeadroomPct: 15, MemHeadroomPct: 20, MaxReductionPerPRPct: 50, MinCoveragePct: 80, MinMonthlySavingUSD: 5, CPULimits: "keep-ratio"},
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/trikorai/trikor/internal/domain"
@@ -209,5 +210,45 @@ func TestStaticUnitCost(t *testing.T) {
 	cpu, mem, err := Static{Rates{0.03, 0.004}}.UnitCost(context.Background(), domain.WorkloadRef{})
 	if err != nil || cpu != 0.03 || mem != 0.004 {
 		t.Errorf("UnitCost = %v, %v, %v", cpu, mem, err)
+	}
+}
+
+// RegionNotes says which region's list prices priced the nodes, per provider: the nodes' own
+// region, another region (a fallback: the tables hold one region each), or an unknown region.
+func TestRegionNotes(t *testing.T) {
+	c, err := DefaultCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := func(it, region string) Node {
+		return Node{InstanceType: it, Region: region, CPUMilli: 2000, MemBytes: 8 << 30}
+	}
+	tests := []struct {
+		name  string
+		nodes []Node
+		want  []string
+	}{
+		{"matching region", []Node{n("m5.large", "us-east-1"), n("m5.xlarge", "us-east-1")},
+			[]string{"AWS: us-east-1 list prices, the nodes' region"}},
+		{"another region", []Node{n("m5.large", "ap-south-1"), n("c5.large", "eu-west-1"), n("m5.large", "ap-south-1")},
+			[]string{"AWS: us-east-1 list prices used for nodes in ap-south-1, eu-west-1 (no embedded table for those regions; real prices there differ)"}},
+		{"no region label", []Node{n("e2-standard-4", "")},
+			[]string{"GCP: us-central1 list prices used for nodes without a region label (topology.kubernetes.io/region)"}},
+		{"mixed, per provider", []Node{n("Standard_D4s_v3", "westeurope"), n("m5.large", "us-east-1"), n("m5.large", "")},
+			[]string{
+				"AWS: us-east-1 list prices, the nodes' region",
+				"AWS: us-east-1 list prices used for nodes without a region label (topology.kubernetes.io/region)",
+				"Azure: eastus list prices used for nodes in westeurope (no embedded table for that region; real prices there differ)",
+			}},
+		{"no instance type: not priced by a table, nothing to say", []Node{n("", "us-east-1")}, nil},
+		{"none", nil, nil},
+	}
+	for _, tt := range tests {
+		if got := c.RegionNotes(tt.nodes); !slices.Equal(got, tt.want) {
+			t.Errorf("%s:\n got %q\nwant %q", tt.name, got, tt.want)
+		}
+	}
+	if got := c.TableRegion("m5.large"); got != "AWS us-east-1" {
+		t.Errorf("TableRegion(m5.large) = %q", got)
 	}
 }

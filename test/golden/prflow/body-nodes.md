@@ -48,6 +48,7 @@ Only nodes that become freeable are counted (after − before): a node that is a
 
 - Prices: embedded on-demand list-price tables (GCP, AWS, Azure); spot nodes discounted.
 - Each workload is priced at the capacity-weighted blend of the nodes its pods run on (cluster blend: $0.0218/core-hour, $0.0029/GiB-hour).
+- Price region: AWS: us-east-1 list prices used for nodes in ap-south-1 (no embedded table for that region; real prices there differ).
 - Cost = requests × replicas × 730 h/month × unit price. It is not usage and not your bill.
 
 ## Risk and rollback

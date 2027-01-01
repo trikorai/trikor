@@ -511,8 +511,19 @@ nodes: 1 could be freed (estimate; pool ng-1: ip-10-0-3-17, ~$70.08/month list p
 - **Only the difference is credited.** trikor counts the freeable nodes with today's requests and
   again with the proposed ones, and reports `after − before`. A node that is already freeable today
   is kept by something trikor can't see, so it's never claimed.
-- **It fails closed.** A node running pods with required affinity, anti-affinity or `DoNotSchedule`
-  topology spread is not counted, because trikor doesn't simulate those.
+- **It fails closed.** A node is not counted when a pod on it needs something trikor doesn't
+  simulate on the destination node, and the assumptions name it:
+  - required affinity, anti-affinity or `DoNotSchedule` topology spread;
+  - any resource other than CPU and memory: GPUs (`nvidia.com/gpu`), other extended resources,
+    `ephemeral-storage`, `hugepages-*`, or a DRA resource claim;
+  - a host port;
+  - a PersistentVolume pinned to the node (a `local` or `hostPath` volume, or node affinity on
+    anything but a zone or region), or a claim that isn't bound. Zonal volumes still move within
+    their zone. Without permission to read PersistentVolumes, every pod with a volume keeps its
+    node.
+
+  DaemonSet pods never move, so they never block a node (a GPU device plugin doesn't), and
+  `safe-to-evict: "true"` doesn't override these: an evictable pod still needs a place to go.
 - **It follows the autoscaler's eviction rules.** A node is not counted when:
   - a PodDisruptionBudget allows fewer disruptions than the pods it covers there (nodes are drained
     one after another, so disruptions one node uses are not available to the next);
@@ -530,7 +541,9 @@ nodes: 1 could be freed (estimate; pool ng-1: ip-10-0-3-17, ~$70.08/month list p
 - `-o json-v1` puts it in `savings.reclaimable_infrastructure`, per pool, with the assumptions.
   Without permission to list every node and pod, the estimate says `unavailable` and why; the
   command still runs. Node prices are list prices from the embedded tables; unknown instance types
-  are `unpriced`.
+  are `unpriced`. Each table holds one region (AWS us-east-1, GCP us-central1, Azure eastus): the
+  output says which region's prices it used, and when the nodes are elsewhere or have no region
+  label (`assumptions.pricing.price_regions`, the PR body, `scan`).
 
 ### Remote charts (ArgoCD and Flux)
 

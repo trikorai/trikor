@@ -316,3 +316,167 @@ func TestSchedulingSnapshotRequests(t *testing.T) {
 		t.Errorf("infeasible resize: %dm %d, want what runs = 300m 2Gi", c.CPUMilli, c.MemBytes)
 	}
 }
+
+// Resources and constraints the node model does not simulate are listed per pod, so its node is
+// never counted as freeable: extended resources (GPUs, anything vendor-prefixed), ephemeral
+// storage, hugepages, host ports and DRA claims. Plain CPU/memory pods list nothing.
+func TestSchedulingSnapshotUnmodeled(t *testing.T) {
+	ctrl := true
+	rs := &metav1.OwnerReference{Kind: "ReplicaSet", Name: "a-1", Controller: &ctrl}
+	with := func(extra corev1.ResourceList, limitsOnly bool) corev1.ResourceRequirements {
+		r := req("100m", "64Mi")
+		if limitsOnly {
+			r.Limits = extra
+		} else {
+			for k, v := range extra {
+				r.Requests[k] = v
+			}
+		}
+		return r
+	}
+	one := resource.MustParse("1")
+	pod := func(name string, spec corev1.PodSpec) *corev1.Pod {
+		return schedPod("shop", name, "n1", rs, nil, spec)
+	}
+	ctr := func(r corev1.ResourceRequirements) []corev1.Container {
+		return []corev1.Container{{Name: "app", Resources: r}}
+	}
+	gpu := corev1.ResourceName("nvidia.com/gpu")
+	cs := fake.NewClientset(schedNode("n1", nil),
+		pod("plain", corev1.PodSpec{Containers: ctr(req("100m", "64Mi"))}),
+		pod("gpu", corev1.PodSpec{Containers: ctr(with(corev1.ResourceList{gpu: one}, false))}),
+		pod("gpu-limit", corev1.PodSpec{Containers: ctr(with(corev1.ResourceList{gpu: one}, true))}), // requests default to limits
+		pod("scratch", corev1.PodSpec{Containers: ctr(with(corev1.ResourceList{corev1.ResourceEphemeralStorage: resource.MustParse("1Gi")}, false))}),
+		pod("huge", corev1.PodSpec{Containers: ctr(with(corev1.ResourceList{"hugepages-2Mi": resource.MustParse("128Mi")}, false))}),
+		pod("dongle", corev1.PodSpec{Containers: ctr(with(corev1.ResourceList{"example.com/dongle": one}, false))}),
+		pod("init-gpu", corev1.PodSpec{Containers: ctr(req("100m", "64Mi")),
+			InitContainers: []corev1.Container{{Name: "warm", Resources: with(corev1.ResourceList{gpu: one}, false)}}}),
+		pod("pod-level", corev1.PodSpec{Containers: ctr(req("100m", "64Mi")),
+			Resources: &corev1.ResourceRequirements{Requests: corev1.ResourceList{"hugepages-1Gi": resource.MustParse("1Gi")}}}),
+		pod("port", corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Resources: req("100m", "64Mi"),
+			Ports: []corev1.ContainerPort{{ContainerPort: 80}, {ContainerPort: 9100, HostPort: 9100}}}}}),
+		pod("no-host-port", corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Resources: req("100m", "64Mi"),
+			Ports: []corev1.ContainerPort{{ContainerPort: 80}}}}}),
+		pod("dra", corev1.PodSpec{Containers: ctr(req("100m", "64Mi")),
+			ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu"}}}),
+		pod("both", corev1.PodSpec{Containers: []corev1.Container{{Name: "app",
+			Resources: with(corev1.ResourceList{gpu: one, corev1.ResourceEphemeralStorage: resource.MustParse("1Gi")}, false),
+			Ports:     []corev1.ContainerPort{{ContainerPort: 80, HostPort: 80}}}}}),
+	)
+	_, pods, err := NewInventory(cs, nil, "kind-gitsize").SchedulingSnapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{
+		"plain":        nil,
+		"gpu":          {"nvidia.com/gpu"},
+		"gpu-limit":    {"nvidia.com/gpu"},
+		"scratch":      {"ephemeral-storage"},
+		"huge":         {"hugepages-2Mi"},
+		"dongle":       {"example.com/dongle"},
+		"init-gpu":     {"nvidia.com/gpu"},
+		"pod-level":    {"hugepages-1Gi"},
+		"port":         {"host port"},
+		"no-host-port": nil,
+		"dra":          {"resource claim (DRA)"},
+		"both":         {"ephemeral-storage", "host port", "nvidia.com/gpu"},
+	}
+	for _, p := range pods {
+		if !slices.Equal(p.Unmodeled, want[p.Name]) {
+			t.Errorf("%s: Unmodeled = %q, want %q", p.Name, p.Unmodeled, want[p.Name])
+		}
+	}
+	if len(pods) != len(want) {
+		t.Errorf("%d pods, want %d", len(pods), len(want))
+	}
+}
+
+// A pod's PersistentVolumeClaims (and generic ephemeral volumes, whose claim is <pod>-<volume>)
+// are resolved to their PersistentVolume: one pinned to a node (local, hostPath, or node affinity
+// on anything but a zone or region) cannot move, so it is unmodeled; a zonal one only moves
+// within its zone, as before. A claim that is unbound or not found fails closed too.
+func TestVolumePlacement(t *testing.T) {
+	ctrl := true
+	rs := &metav1.OwnerReference{Kind: "ReplicaSet", Name: "a-1", Controller: &ctrl}
+	claimVol := func(claim string) corev1.Volume {
+		return corev1.Volume{Name: "data", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim}}}
+	}
+	pod := func(name string, vols ...corev1.Volume) *corev1.Pod {
+		return schedPod("shop", name, "n1", rs, nil, corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Resources: req("100m", "64Mi")}}, Volumes: vols})
+	}
+	affinity := func(key string) *corev1.VolumeNodeAffinity {
+		return &corev1.VolumeNodeAffinity{Required: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+			MatchExpressions: []corev1.NodeSelectorRequirement{{Key: key, Operator: corev1.NodeSelectorOpIn, Values: []string{"x"}}}}}}}
+	}
+	pv := func(name string, src corev1.PersistentVolumeSource, aff *corev1.VolumeNodeAffinity) *corev1.PersistentVolume {
+		return &corev1.PersistentVolume{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: corev1.PersistentVolumeSpec{PersistentVolumeSource: src, NodeAffinity: aff}}
+	}
+	pvc := func(name, volume string) *corev1.PersistentVolumeClaim {
+		return &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: name}, Spec: corev1.PersistentVolumeClaimSpec{VolumeName: volume}}
+	}
+	csi := corev1.PersistentVolumeSource{CSI: &corev1.CSIPersistentVolumeSource{Driver: "ebs.csi.aws.com", VolumeHandle: "vol-1"}}
+	eph := corev1.Volume{Name: "scratch", VolumeSource: corev1.VolumeSource{Ephemeral: &corev1.EphemeralVolumeSource{}}}
+	cs := fake.NewClientset(schedNode("n1", nil),
+		pod("ebs", claimVol("ebs")), pod("ebs-csi-zone", claimVol("ebs-csi-zone")),
+		pod("local", claimVol("local")), pod("hostpath", claimVol("hostpath")), pod("by-host", claimVol("by-host")),
+		pod("unbound", claimVol("unbound")), pod("missing", claimVol("missing")), pod("eph", eph), pod("none"),
+		pv("pv-ebs", csi, affinity("topology.kubernetes.io/zone")),
+		pv("pv-ebs-csi", csi, affinity("topology.ebs.csi.aws.com/zone")),
+		pv("pv-local", corev1.PersistentVolumeSource{Local: &corev1.LocalVolumeSource{Path: "/mnt"}}, affinity("kubernetes.io/hostname")),
+		pv("pv-hostpath", corev1.PersistentVolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/data"}}, nil),
+		pv("pv-by-host", csi, affinity("kubernetes.io/hostname")),
+		pv("pv-eph", csi, affinity("topology.kubernetes.io/region")),
+		pvc("ebs", "pv-ebs"), pvc("ebs-csi-zone", "pv-ebs-csi"), pvc("local", "pv-local"), pvc("hostpath", "pv-hostpath"),
+		pvc("by-host", "pv-by-host"), pvc("unbound", ""), pvc("eph-scratch", "pv-eph"),
+	)
+	inv := NewInventory(cs, nil, "kind-gitsize")
+	_, pods, err := inv.SchedulingSnapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	placement, err := inv.VolumePlacement(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	MarkVolumes(pods, placement, true)
+	pinned := []string{"node-pinned volume"}
+	unbound := []string{"volume placement unknown (claim not bound or not found)"}
+	want := map[string]struct {
+		unmodeled []string
+		zonal     bool
+	}{
+		"ebs": {nil, true}, "ebs-csi-zone": {nil, true}, "eph": {nil, true}, "none": {nil, false},
+		"local": {pinned, true}, "hostpath": {pinned, true}, "by-host": {pinned, true},
+		"unbound": {unbound, true}, "missing": {unbound, true},
+	}
+	for _, p := range pods {
+		w := want[p.Name]
+		if !slices.Equal(p.Unmodeled, w.unmodeled) || p.Zonal != w.zonal {
+			t.Errorf("%s: Unmodeled %q, Zonal %v; want %q, %v", p.Name, p.Unmodeled, p.Zonal, w.unmodeled, w.zonal)
+		}
+	}
+	// Without permission to read volumes, every pod with a claim fails closed.
+	unknown := slices.Clone(pods)
+	for i := range unknown {
+		unknown[i].Unmodeled = nil
+	}
+	MarkVolumes(unknown, nil, false)
+	for _, p := range unknown {
+		has := p.Name != "none"
+		if got := slices.Equal(p.Unmodeled, []string{"volume placement unknown (no permission to read PersistentVolumes)"}); got != has {
+			t.Errorf("%s (volumes unreadable): Unmodeled %q", p.Name, p.Unmodeled)
+		}
+	}
+}
+
+func TestVolumePlacementForbidden(t *testing.T) {
+	for _, res := range []string{"persistentvolumes", "persistentvolumeclaims"} {
+		cs := fake.NewClientset()
+		cs.PrependReactor("list", res, func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: res}, "", nil)
+		})
+		if _, err := NewInventory(cs, nil, "kind-gitsize").VolumePlacement(context.Background()); !errors.Is(err, ErrForbidden) {
+			t.Errorf("%s forbidden: err = %v, want ErrForbidden", res, err)
+		}
+	}
+}

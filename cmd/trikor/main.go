@@ -41,12 +41,14 @@ var (
 
 func main() {
 	deps := cli.Deps{
-		NewInventory:  newInventory,
-		NewMetrics:    newMetrics,
-		Rates:         clusterRates,
-		PricingSource: pricing.Source,
-		InstanceRates: instanceRates,
-		GitChanges:    gitChanges,
+		NewInventory:   newInventory,
+		NewMetrics:     newMetrics,
+		Rates:          clusterRates,
+		PricingSource:  pricing.Source,
+		PricingRegions: priceRegions,
+		TableRegion:    tableRegion,
+		InstanceRates:  instanceRates,
+		GitChanges:     gitChanges,
 		PR: cli.PRDeps{
 			CloneRepo:    cloneRepo,
 			NewLocator:   newLocator,
@@ -107,12 +109,34 @@ func clusterRates(nodes []kube.Node) (cpuCoreHour, memGiBHour float64, unknown [
 	if err != nil {
 		return 0, 0, nil, err
 	}
+	r, unknown := cat.Blend(pricingNodes(nodes))
+	return r.CPUCoreHour, r.MemGiBHour, unknown, nil
+}
+
+func pricingNodes(nodes []kube.Node) []pricing.Node {
 	pn := make([]pricing.Node, 0, len(nodes))
 	for _, n := range nodes {
-		pn = append(pn, pricing.Node{InstanceType: n.InstanceType, CPUMilli: n.CPUMilli, MemBytes: n.MemBytes, Spot: n.Spot})
+		pn = append(pn, pricing.Node{InstanceType: n.InstanceType, CPUMilli: n.CPUMilli, MemBytes: n.MemBytes, Spot: n.Spot, Region: n.Region})
 	}
-	r, unknown := cat.Blend(pn)
-	return r.CPUCoreHour, r.MemGiBHour, unknown, nil
+	return pn
+}
+
+// priceRegions says which region's list prices priced nodes (the tables hold one region each).
+func priceRegions(nodes []kube.Node) []string {
+	cat, err := pricing.DefaultCatalog()
+	if err != nil {
+		return nil // clusterRates reports the same error
+	}
+	return cat.RegionNotes(pricingNodes(nodes))
+}
+
+// tableRegion names the embedded table an instance type is priced from.
+func tableRegion(instanceType string) string {
+	cat, err := pricing.DefaultCatalog()
+	if err != nil {
+		return ""
+	}
+	return cat.TableRegion(instanceType)
 }
 
 func cloneRepo(ctx context.Context, src, token string) (cli.PRRepo, error) {

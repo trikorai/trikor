@@ -186,3 +186,78 @@ func TestNodesListedOnce(t *testing.T) {
 		t.Errorf("snapshot failed: ListNodes %d (want 1), %v\n%s", listNodesCalls, err, out)
 	}
 }
+
+// What the model does not simulate keeps the node: a GPU request on n2's pod, or a volume pinned
+// to n2 (or whose placement trikor may not read). A zonal volume still moves within its zone.
+func TestRecommendNodesUnmodeled(t *testing.T) {
+	t.Chdir(t.TempDir())
+	metricsErr = nil
+	t.Cleanup(func() { stubSched, stubVolumes = nil, nil })
+	base := []string{"recommend", "--context", "kind-gitsize", "--prometheus", "http://p", "-o", "json-v1"}
+	with := func(f func(p *kube.SchedPod)) func() ([]kube.SchedNode, []kube.SchedPod, error) {
+		return func() ([]kube.SchedNode, []kube.SchedPod, error) {
+			n, p, err := twoNodeCluster()
+			f(&p[2]) // checkout-3, the pod on n2
+			return n, p, err
+		}
+	}
+	stubSched = with(func(p *kube.SchedPod) { p.Unmodeled = []string{"nvidia.com/gpu"} })
+	if freed, a := nodeEstimate(t, base); freed != 0 || !strings.Contains(a, "does not simulate (nvidia.com/gpu)") {
+		t.Errorf("GPU pod: freed %d, want 0 and named\n%s", freed, a)
+	}
+
+	stubSched = with(func(p *kube.SchedPod) { p.Claims, p.Zonal = []string{"data"}, true })
+	for _, tt := range []struct {
+		name    string
+		volumes func() (map[string]string, error)
+		freed   int
+		says    string
+	}{
+		{"zonal volume", func() (map[string]string, error) { return map[string]string{"shop/data": kube.VolumeZonal}, nil }, 1, ""},
+		{"pinned volume", func() (map[string]string, error) { return map[string]string{"shop/data": kube.VolumePinned}, nil }, 0, "node-pinned volume"},
+		{"volumes unreadable", func() (map[string]string, error) {
+			return nil, fmt.Errorf("list persistentvolumes: %w", kube.ErrForbidden)
+		}, 0, "no permission to read PersistentVolumes"},
+	} {
+		stubVolumes = tt.volumes
+		if freed, a := nodeEstimate(t, base); freed != tt.freed || !strings.Contains(a, tt.says) {
+			t.Errorf("%s: freed %d, want %d, saying %q\n%s", tt.name, freed, tt.freed, tt.says, a)
+		}
+	}
+	// Any other error reading volumes makes the estimate unavailable, like the snapshot's.
+	stubVolumes = func() (map[string]string, error) { return nil, errors.New("connection refused") }
+	out, err := run(t, base...)
+	if err != nil || !strings.Contains(out, "connection refused") {
+		t.Errorf("volume list error: %v\n%s", err, out)
+	}
+}
+
+// The pricing region notes reach the JSON assumptions: which region's list prices were used.
+func TestRecommendPriceRegions(t *testing.T) {
+	t.Chdir(t.TempDir())
+	metricsErr = nil
+	out, err := runWith(t, Deps{PricingRegions: func(nodes []kube.Node) []string {
+		return []string{fmt.Sprintf("AWS: us-east-1 list prices used for nodes in ap-south-1 (%d nodes)", len(nodes))}
+	}}, "recommend", "--context", "kind-gitsize", "--prometheus", "http://p", "-o", "json-v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Assumptions struct {
+			Pricing struct {
+				Regions []string `json:"price_regions"`
+			} `json:"pricing"`
+		} `json:"assumptions"`
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if r := doc.Assumptions.Pricing.Regions; len(r) != 1 || !strings.Contains(r[0], "ap-south-1") {
+		t.Errorf("price_regions = %q", r)
+	}
+	// Without region notes the field is an empty list, never null.
+	out, err = run(t, "recommend", "--context", "kind-gitsize", "--prometheus", "http://p", "-o", "json-v1")
+	if err != nil || !strings.Contains(out, `"price_regions": []`) {
+		t.Errorf("no notes: want an empty list\n%v\n%s", err, out)
+	}
+}

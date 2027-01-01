@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/trikorai/trikor/internal/domain"
 )
@@ -77,6 +78,10 @@ type Pod struct {
 	DoNotDisrupt bool     // karpenter.sh/do-not-disrupt: "true"
 	LocalStorage bool     // mounts an emptyDir or hostPath volume
 	PDBs         []string // "namespace/name" of the PodDisruptionBudgets that select it
+	// Unmodeled names what it needs that the model does not check on a destination node
+	// (nvidia.com/gpu, ephemeral-storage, hugepages-*, a host port, a node-pinned volume, ...).
+	// Its node is never counted as freeable (fails closed), whatever its eviction annotations.
+	Unmodeled []string
 }
 
 // Options tune the model.
@@ -166,6 +171,7 @@ func Simulate(nodes []Node, pods []Pod, recs []domain.Recommendation, o Options)
 
 // blockText says why nodes were not considered, per blocker (in report order).
 var blockText = []struct{ key, text string }{
+	{blockUnmodeled, "they run pods that need what the model does not simulate"},
 	{blockHard, "they run pods with required affinity, anti-affinity or topology spread, which the model does not simulate"},
 	{blockPinned, "they run pods without a controller or static pods, which cannot move"},
 	{blockNoEvict, "they run pods marked not to be evicted (cluster-autoscaler.kubernetes.io/safe-to-evict: \"false\" or karpenter.sh/do-not-disrupt)"},
@@ -177,13 +183,14 @@ var blockText = []struct{ key, text string }{
 
 // Reasons a node cannot be emptied (each node is counted once).
 const (
-	blockHard    = "hard"
-	blockPinned  = "pinned"
-	blockNoEvict = "no-evict"
-	blockPDB     = "pdb"
-	blockSystem  = "system"
-	blockLocal   = "local"
-	blockNode    = "node"
+	blockUnmodeled = "unmodeled"
+	blockHard      = "hard"
+	blockPinned    = "pinned"
+	blockNoEvict   = "no-evict"
+	blockPDB       = "pdb"
+	blockSystem    = "system"
+	blockLocal     = "local"
+	blockNode      = "node"
 )
 
 func assumptions(th float64, r result, o Options) []string {
@@ -197,7 +204,11 @@ func assumptions(th float64, r result, o Options) []string {
 	}
 	for _, b := range blockText {
 		if n := r.blocked[b.key]; n > 0 {
-			a = append(a, fmt.Sprintf("%d node(s) not considered: %s", n, b.text))
+			text := b.text
+			if b.key == blockUnmodeled {
+				text += " (" + strings.Join(slices.Sorted(maps.Keys(r.unmodeled)), ", ") + ")"
+			}
+			a = append(a, fmt.Sprintf("%d node(s) not considered: %s", n, text))
 		}
 	}
 	return a
@@ -298,8 +309,9 @@ func (s *state) util() float64 {
 }
 
 type result struct {
-	freeable map[string][]string // pool → node names
-	blocked  map[string]int      // blocker → nodes it kept
+	freeable  map[string][]string // pool → node names
+	blocked   map[string]int      // blocker → nodes it kept
+	unmodeled map[string]bool     // what the blockUnmodeled nodes' pods need, for the assumption
 }
 
 // run removes, pool by pool and least-used first, every node whose pods all fit elsewhere.
@@ -315,7 +327,7 @@ func run(nodes []Node, pods []Pod, th float64, o Options) result {
 			s.pods = append(s.pods, p)
 		}
 	}
-	r := result{freeable: map[string][]string{}, blocked: map[string]int{}}
+	r := result{freeable: map[string][]string{}, blocked: map[string]int{}, unmodeled: map[string]bool{}}
 	// Each removal spends its pods' PDB disruptions: the autoscaler drains nodes one after another,
 	// so a budget used by one node is not available to the next in the same pass.
 	o.PDBAllowed = maps.Clone(o.PDBAllowed)
@@ -348,6 +360,15 @@ func nextCandidate(members []*state, th float64, o Options, r *result) *state {
 		}
 		if why := blocker(c, o); why != "" {
 			r.blocked[why]++
+			if why == blockUnmodeled {
+				for _, p := range c.pods {
+					if p.Controller != "DaemonSet" {
+						for _, u := range p.Unmodeled {
+							r.unmodeled[u] = true
+						}
+					}
+				}
+			}
 			c.failed = true
 			continue
 		}
@@ -387,7 +408,7 @@ func blocker(s *state, o Options) string {
 			onNode[b]++
 		}
 	}
-	rank := map[string]int{blockHard: 0, blockPinned: 1, blockNoEvict: 2, blockPDB: 3, blockSystem: 4, blockLocal: 5}
+	rank := map[string]int{blockUnmodeled: -1, blockHard: 0, blockPinned: 1, blockNoEvict: 2, blockPDB: 3, blockSystem: 4, blockLocal: 5}
 	why := ""
 	worse := func(r string) {
 		if why == "" || rank[r] < rank[why] {
@@ -407,6 +428,8 @@ func blocker(s *state, o Options) string {
 
 func podBlocker(p Pod, o Options, onNode map[string]int32) string {
 	switch {
+	case len(p.Unmodeled) > 0:
+		return blockUnmodeled
 	case p.HardConstraints:
 		return blockHard
 	case p.Mirror || p.Controller == "":

@@ -24,6 +24,11 @@ rules:
   - apiGroups: [policy]
     resources: [poddisruptionbudgets]
     verbs: [get, list, watch]
+  # PersistentVolumes and their claims: a pod whose volume is pinned to its node cannot move, so
+  # that node is never counted as freeable. Without these, every pod with a volume keeps its node.
+  - apiGroups: [""]
+    resources: [persistentvolumes, persistentvolumeclaims]
+    verbs: [get, list, watch]
   # Autoscaler CRDs: trikor never proposes changes a VPA would overwrite, and labels KEDA.
   # Without these, workloads are refused ("cannot tell whether an autoscaler manages this workload").
   - apiGroups: [autoscaling.k8s.io]

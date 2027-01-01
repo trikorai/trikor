@@ -21,3 +21,18 @@ func TestShippedRBACGrantsDisruptionBudgets(t *testing.T) {
 		}
 	}
 }
+
+// Both shipped RBAC definitions grant read-only PersistentVolumes and PersistentVolumeClaims
+// (VolumePlacement): without them every pod with a volume keeps its node.
+func TestShippedRBACGrantsVolumes(t *testing.T) {
+	want := "  - apiGroups: [\"\"]\n    resources: [persistentvolumes, persistentvolumeclaims]\n    verbs: [get, list, watch]\n"
+	for _, f := range []string{"../../../charts/trikor/templates/rbac.yaml", "../../../deploy/rbac/readonly-clusterrole.yaml"} {
+		b, err := os.ReadFile(filepath.FromSlash(f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(b), want) {
+			t.Errorf("%s does not grant read-only persistentvolumes and persistentvolumeclaims", f)
+		}
+	}
+}

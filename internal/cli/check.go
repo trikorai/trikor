@@ -157,7 +157,7 @@ func checkDoc(ctx context.Context, deps Deps, cfg config.Config, in checkInput) 
 		}
 		c.FailOn = in.failOn
 	}
-	rates, source, err := checkRates(c.Pricing, deps.InstanceRates)
+	rates, source, err := checkRates(c.Pricing, deps.InstanceRates, deps.TableRegion)
 	if err != nil {
 		return schema.Check{}, err
 	}
@@ -305,7 +305,7 @@ func collect(root, rel string) ([]guard.File, error) {
 
 // checkRates resolves the static prices: rates from the config, else an instance type (or the
 // default family) from the embedded tables. An unknown instance type fails closed.
-func checkRates(p config.CheckPricing, instance InstanceRatesFunc) (recommender.Rates, string, error) {
+func checkRates(p config.CheckPricing, instance InstanceRatesFunc, tableRegion func(string) string) (recommender.Rates, string, error) {
 	if p.CPUCoreHour > 0 || p.MemGiBHour > 0 {
 		return recommender.Rates{CPUCoreHour: p.CPUCoreHour, MemGiBHour: p.MemGiBHour}, "static rates from .trikor.yaml (check.pricing)", nil
 	}
@@ -313,13 +313,19 @@ func checkRates(p config.CheckPricing, instance InstanceRatesFunc) (recommender.
 		return recommender.Rates{}, "", errors.New("no embedded price tables in this build: set check.pricing.cpuCoreHour and memGiBHour")
 	}
 	cpu, mem, known := instance(p.InstanceType)
+	region := "" // the one region the embedded table holds: prices elsewhere differ
+	if tableRegion != nil {
+		if r := tableRegion(p.InstanceType); r != "" {
+			region = " (" + r + " table; prices in other regions differ)"
+		}
+	}
 	if p.InstanceType == "" {
-		return recommender.Rates{CPUCoreHour: cpu, MemGiBHour: mem}, "embedded on-demand list price, GCP default family (set check.pricing for your own rates)", nil
+		return recommender.Rates{CPUCoreHour: cpu, MemGiBHour: mem}, "embedded on-demand list price, GCP default family" + region + " (set check.pricing for your own rates)", nil
 	}
 	if !known {
 		return recommender.Rates{}, "", fmt.Errorf("check.pricing.instanceType %q is not in the embedded price tables: set cpuCoreHour and memGiBHour instead", p.InstanceType)
 	}
-	return recommender.Rates{CPUCoreHour: cpu, MemGiBHour: mem}, fmt.Sprintf("embedded on-demand list price for %s", p.InstanceType), nil
+	return recommender.Rates{CPUCoreHour: cpu, MemGiBHour: mem}, fmt.Sprintf("embedded on-demand list price for %s%s", p.InstanceType, region), nil
 }
 
 var checkRenderers = map[string]func(io.Writer, schema.Check) error{

@@ -240,14 +240,17 @@ func TestCheckRates(t *testing.T) {
 		wantErr string
 	}{
 		{"config rates win", config.CheckPricing{CPUCoreHour: 0.04, MemGiBHour: 0.005}, inst, 0.04, "static rates from .trikor.yaml", ""},
-		{"known instance type", config.CheckPricing{InstanceType: "m5.large"}, inst, 0.02, "embedded on-demand list price for m5.large", ""},
-		{"default family", config.CheckPricing{}, inst, 0.02, "GCP default family", ""},
+		{"known instance type", config.CheckPricing{InstanceType: "m5.large"}, inst, 0.02, "embedded on-demand list price for m5.large (AWS us-east-1 table; prices in other regions differ)", ""},
+		{"default family", config.CheckPricing{}, inst, 0.02, "GCP default family (GCP us-central1 table", ""},
 		{"unknown instance type", config.CheckPricing{InstanceType: "x"}, inst, 0, "", "not in the embedded price tables"},
 		{"no tables", config.CheckPricing{}, nil, 0, "", "no embedded price tables"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			r, source, err := checkRates(tt.p, tt.inst)
+			region := func(it string) string {
+				return map[string]string{"m5.large": "AWS us-east-1", "": "GCP us-central1"}[it]
+			}
+			r, source, err := checkRates(tt.p, tt.inst, region)
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("err = %v, want %q", err, tt.wantErr)
