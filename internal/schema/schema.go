@@ -22,6 +22,9 @@ const RecommendationsV1 = "trikor.recommendations/v1"
 type Assumptions struct {
 	Pricing Pricing `json:"pricing"`
 	Policy  Policy  `json:"policy"`
+	// MetricGaps says which metric families Prometheus lacks and what trikor did about it (e.g.
+	// CPU not reduced without throttling metrics). Empty when all are there.
+	MetricGaps []string `json:"metric_gaps"`
 }
 
 // Pricing describes where unit prices came from.
@@ -251,6 +254,7 @@ const (
 func NewRecommendations(recs []domain.Recommendation, window time.Duration, a Assumptions) Recommendations {
 	a.Pricing.UnpricedInstanceTypes = list(a.Pricing.UnpricedInstanceTypes)
 	a.Pricing.Regions = list(a.Pricing.Regions)
+	a.MetricGaps = list(a.MetricGaps)
 	doc := Recommendations{
 		Schema: RecommendationsV1, Window: window.String(), WindowSeconds: int64(window / time.Second),
 		Assumptions:     a,

@@ -62,6 +62,9 @@ type Options struct {
 	MinCoverage       float64
 	ThrottleThreshold float64
 	Now               time.Time
+	// Unobserved names what Prometheus cannot show (its metrics are missing, e.g. OOM kills): a
+	// change is then never called verified, though an observed regression still counts.
+	Unobserved []string
 }
 
 const costBasis = "(before − live requests) × live replicas × 730 h/month × today's unit price; not usage and not your bill"
@@ -175,6 +178,8 @@ func evaluate(bw schema.BaselineWorkload, l Live, found bool, o Options) schema.
 		w.Rollback = rollback(bw)
 	case lowCoverage != "":
 		w.Status, w.Reason = InsufficientData, lowCoverage+": not enough data to call it verified"
+	case len(o.Unobserved) > 0:
+		w.Status, w.Reason = InsufficientData, strings.Join(o.Unobserved, "; ")+": a regression there could not be seen, so it is not called verified"
 	default:
 		w.Status, w.Reason = Verified, "the change is live and no regression was seen in the window"
 	}

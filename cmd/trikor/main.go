@@ -98,8 +98,11 @@ func newInventory(kubeconfigPath, kubeContext string, allowed []string) (cli.Inv
 	return kube.NewInventory(client, dyn, kubeContext), nil
 }
 
-func newMetrics(promURL string, queryConcurrency int) cli.MetricsSource {
-	return prom.NewSource(prom.NewClient(promURL, nil), nil).WithQueryConcurrency(queryConcurrency)
+func newMetrics(mc cli.MetricsConfig) cli.MetricsSource {
+	client := prom.NewClientWith(mc.URL, nil, prom.ClientOptions{
+		Tenant: mc.Tenant, BearerToken: mc.BearerToken, Username: mc.Username, Password: mc.Password,
+	})
+	return prom.NewSource(prom.WithSelector(client, mc.Selector), nil).WithQueryConcurrency(mc.QueryConcurrency)
 }
 
 // clusterRates adapts kube nodes to the pricing package (the two never import each other).

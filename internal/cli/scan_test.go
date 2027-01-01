@@ -124,7 +124,7 @@ func (s stubMetrics) Usage(_ context.Context, w domain.WorkloadRef, _ string, wi
 
 var metricsErr error
 
-func fakeMetrics(string, int) MetricsSource { return stubMetrics{err: metricsErr} }
+func fakeMetrics(MetricsConfig) MetricsSource { return stubMetrics{err: metricsErr} }
 
 func fakeRates(nodes []kube.Node) (float64, float64, []string, error) {
 	return 0.03, 0.004, []string{nodes[0].InstanceType}, nil
@@ -214,7 +214,7 @@ func (failWriter) Write([]byte) (int, error) { return 0, errors.New("boom") }
 // list each once, and say what an empty type means (nodes without the label, e.g. kind).
 func TestPrintUsageUnknownTypesNote(t *testing.T) {
 	var out bytes.Buffer
-	if err := printUsage(&out, nil, time.Hour, 0.02, 0.003, []string{"", "x1.big", "", "x1.big", ""}, nil); err != nil {
+	if err := printUsage(&out, nil, time.Hour, 0.02, 0.003, []string{"", "x1.big", "", "x1.big", ""}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	want := `Note: unpriced instance types ["(no instance-type label)" "x1.big"] were priced at the default family.`

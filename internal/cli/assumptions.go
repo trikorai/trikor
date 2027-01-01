@@ -20,6 +20,7 @@ func assumptions(d *clusterData, source string, p recommender.Policy) schema.Ass
 			UnpricedInstanceTypes: uniqueTypes(d.unknownTypes),
 			Regions:               d.priceRegions,
 		},
+		MetricGaps: d.metricGaps,
 		Policy: schema.Policy{
 			CPUPercentile:        p.CPUPercentile,
 			CPUHeadroomPct:       p.CPUHeadroom * 100,

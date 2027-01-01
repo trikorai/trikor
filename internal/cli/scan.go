@@ -57,8 +57,26 @@ type MetricsSource interface {
 	Usage(ctx context.Context, w domain.WorkloadRef, container string, window time.Duration) (domain.UsageStats, error)
 }
 
-// MetricsFactory builds a MetricsSource for a Prometheus URL. Wired in main.go.
-type MetricsFactory func(promURL string, queryConcurrency int) MetricsSource
+// MetricsFactory builds a MetricsSource from a resolved MetricsConfig. Wired in main.go.
+type MetricsFactory func(MetricsConfig) MetricsSource
+
+// MetricsConfig is how to reach Prometheus: prometheus.* from the config, the URL (flag or
+// config), and credentials from the environment (metricsConfig).
+type MetricsConfig struct {
+	URL              string
+	QueryConcurrency int
+	Selector         string // normalized label matchers added to every query ("" = none)
+	Tenant           string // X-Scope-OrgID
+	BearerToken      string
+	Username         string
+	Password         string
+}
+
+// MetricsPreflight is a MetricsSource that can say which metric families it lacks
+// (prom.Source): a missing family reads as zero, so it is checked before usage is trusted.
+type MetricsPreflight interface {
+	MissingMetrics(ctx context.Context) ([]string, error)
+}
 
 // RatesFunc blends node prices into $/core-hour and $/GiB-hour; unknown lists unpriced instance types.
 type RatesFunc func(nodes []kube.Node) (cpuCoreHour, memGiBHour float64, unknown []string, err error)
@@ -112,6 +130,9 @@ type clusterData struct {
 	cpuRate, memRate float64
 	unknownTypes     []string
 	priceRegions     []string // which region's prices priced the nodes (pricing.Catalog.RegionNotes)
+	// missingMetrics are the metric families Prometheus lacks (MetricsPreflight); metricGaps
+	// says in words what that costs. Both empty when all are there or the source cannot tell.
+	missingMetrics, metricGaps []string
 	// ratesByRef is per-workload blend from the nodes its pods run on (§7); missing → cluster blend.
 	ratesByRef map[domain.WorkloadRef]recommender.Rates
 	// nsLabels is read only when costAllocation uses the namespace fallback.
@@ -164,7 +185,15 @@ func gatherCtx(ctx context.Context, deps Deps, fl *scanFlags, configPath string,
 	if err := d.readPrices(ctx, deps, inv, fl.kubeContext); err != nil {
 		return nil, err
 	}
-	if d.rows, err = collectUsage(ctx, deps.NewMetrics(promURL, d.cfg.Prometheus.QueryConcurrency), d.workloads, d.window); err != nil {
+	mc, err := metricsConfig(d.cfg.Prometheus, promURL, os.Getenv)
+	if err != nil {
+		return nil, err
+	}
+	src := deps.NewMetrics(mc)
+	if err := d.checkMetrics(ctx, src); err != nil {
+		return nil, err
+	}
+	if d.rows, err = collectUsage(ctx, src, d.workloads, d.window); err != nil {
 		return nil, err
 	}
 	return d, nil
@@ -283,7 +312,7 @@ func runScan(cmd *cobra.Command, deps Deps, fl *scanFlags, groupBy string) error
 		rows[i].idle = d.idleCost(rows[i])
 	}
 	slices.SortStableFunc(rows, func(a, b usageRow) int { return cmp.Compare(b.idle, a.idle) })
-	if err := printUsage(out, rows, d.window, d.cpuRate, d.memRate, d.unknownTypes, d.priceRegions); err != nil {
+	if err := printUsage(out, rows, d.window, d.cpuRate, d.memRate, d.unknownTypes, d.priceRegions, d.metricGaps); err != nil {
 		return err
 	}
 	if groupBy == "" {
@@ -424,7 +453,7 @@ func collectByNamespace(ctx context.Context, b NamespaceMetrics, ws []domain.Wor
 	return fallback, err
 }
 
-func printUsage(out io.Writer, rows []usageRow, window time.Duration, cpuRate, memRate float64, unknown, regions []string) error {
+func printUsage(out io.Writer, rows []usageRow, window time.Duration, cpuRate, memRate float64, unknown, regions, gaps []string) error {
 	var buf bytes.Buffer
 	tw := tabwriter.NewWriter(&buf, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "NAMESPACE\tKIND\tNAME\tREPLICAS\tCONTAINER\tCPU REQ\tCPU P95\tMEM REQ\tMEM MAX\tCOVERAGE\tIDLE $/MO")
@@ -446,6 +475,7 @@ func printUsage(out io.Writer, rows []usageRow, window time.Duration, cpuRate, m
 	for _, r := range regions {
 		_, _ = fmt.Fprintf(&buf, "Note: prices are estimates. %s.\n", r)
 	}
+	writeWarnings(&buf, gaps)
 	if _, err := out.Write(buf.Bytes()); err != nil {
 		return fmt.Errorf("write table: %w", err)
 	}

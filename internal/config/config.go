@@ -87,6 +87,13 @@ type Prometheus struct {
 	// QueryConcurrency: queries in flight per container (12 per container; containers already
 	// run 8 at a time, so at most 8 × this reach Prometheus at once). Default 4; 1..12.
 	QueryConcurrency int `yaml:"queryConcurrency"`
+	// Selector: label matchers added to every query, e.g. cluster="prod-1", for a Prometheus
+	// (Mimir, Thanos, Grafana Cloud) that holds several clusters. "" = none.
+	Selector string `yaml:"selector"`
+	// Tenant: the X-Scope-OrgID header for a multi-tenant Mimir or Cortex. Not a secret.
+	// Credentials are never read from this file: TRIKOR_PROMETHEUS_TOKEN, or
+	// TRIKOR_PROMETHEUS_USERNAME and TRIKOR_PROMETHEUS_PASSWORD.
+	Tenant string `yaml:"tenant"`
 }
 
 // Namespaces filters which namespaces are scanned.
@@ -312,6 +319,7 @@ func (c Config) Validate() error {
 	if c.Prometheus.URL != "" {
 		u, err := url.Parse(c.Prometheus.URL)
 		check(err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "", "prometheus.url must be an http(s) URL, got %q", c.Prometheus.URL)
+		check(err != nil || u.User == nil, "prometheus.url must not contain credentials: set TRIKOR_PROMETHEUS_USERNAME and TRIKOR_PROMETHEUS_PASSWORD (or TRIKOR_PROMETHEUS_TOKEN) instead")
 	}
 	return errors.Join(errs...)
 }

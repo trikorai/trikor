@@ -14,6 +14,28 @@
 - RBAC: the chart and `deploy/rbac` grant read-only `persistentvolumes` and
   `persistentvolumeclaims`. Without them, every pod with a volume keeps its node (said in the
   assumptions).
+- **Missing metrics are checked, not read as zero:** a collector (Grafana Alloy, an agent with an
+  allowlist) may drop metric families, and a missing one read as zero: without the CPU
+  throttling metrics, the "never reduce a throttled container" rule could not fire. trikor now
+  checks which families exist before it trusts usage (`prom.Source.MissingMetrics`, one query
+  each). No CPU or memory usage: the run stops. No throttling metrics: CPU requests are not
+  reduced (new receipt guard `throttle_unknown_no_reduction`; the CPU limit is left as it is).
+  No OOM-kill metrics: memory requests and limits are not reduced (`oom_unknown_no_reduction`).
+  No `kube_pod_owner`: pods are matched by name alone. Each gap is said in json-v1
+  (`assumptions.metric_gaps`, new, always a list), a warning line in table/explain/md and `scan`,
+  and the PR body; `verify` reports insufficient data rather than verified when the metrics that
+  would show a regression are missing. `make e2e-faults` F9 drops the throttling metrics through
+  a proxy: every lab workload's CPU cut disappears (the control run, with every metric, cuts 12).
+- **One cluster out of a shared backend:** `prometheus.selector` (e.g. `cluster="prod-1"`) is added
+  to every series selector of every query, for Mimir, Thanos or Grafana Cloud holding several
+  clusters. Only label matchers are accepted (no PromQL). Without it, same-named workloads in other
+  clusters were read too.
+- **Authentication:** `TRIKOR_PROMETHEUS_TOKEN` (bearer) or `TRIKOR_PROMETHEUS_USERNAME` and
+  `TRIKOR_PROMETHEUS_PASSWORD` (basic; Grafana Cloud), from the environment only, and
+  `prometheus.tenant` (X-Scope-OrgID, multi-tenant Mimir). Refused: credentials in the URL, a
+  token and basic auth together, and credentials over plain http to anything but localhost. A
+  401/403 says which variables to set. Chart: `prometheus.selector`, `prometheus.tenant`,
+  `prometheus.existingSecret`. F10 checks the header, token and selector on every request.
 - **Price region disclosed:** each embedded price table holds one region (AWS us-east-1, GCP
   us-central1, Azure eastus). Output now says which region's list prices priced the nodes, and
   when that is a fallback (nodes elsewhere) or the nodes have no region label:

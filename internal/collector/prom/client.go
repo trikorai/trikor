@@ -18,14 +18,28 @@ import (
 type Client struct {
 	baseURL string
 	http    *http.Client
+	opts    ClientOptions
+}
+
+// ClientOptions authenticate to a Prometheus-compatible API (Mimir, Thanos, Grafana Cloud, ...).
+// The caller reads secrets from the environment; they are sent as headers, never logged.
+type ClientOptions struct {
+	Tenant             string // X-Scope-OrgID (Mimir, Cortex); "" = none
+	BearerToken        string // Authorization: Bearer
+	Username, Password string // HTTP basic auth (Grafana Cloud: instance ID and token)
 }
 
 // NewClient returns a client for baseURL (e.g. http://localhost:9090). hc may be nil.
 func NewClient(baseURL string, hc *http.Client) *Client {
+	return NewClientWith(baseURL, hc, ClientOptions{})
+}
+
+// NewClientWith is NewClient with authentication headers.
+func NewClientWith(baseURL string, hc *http.Client, o ClientOptions) *Client {
 	if hc == nil {
 		hc = &http.Client{Timeout: 60 * time.Second}
 	}
-	return &Client{baseURL: strings.TrimRight(baseURL, "/"), http: hc}
+	return &Client{baseURL: strings.TrimRight(baseURL, "/"), http: hc, opts: o}
 }
 
 // Sample is one series of an instant vector.
@@ -55,6 +69,15 @@ func (c *Client) Query(ctx context.Context, query string, ts time.Time) ([]Sampl
 		return nil, fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if c.opts.Tenant != "" {
+		req.Header.Set("X-Scope-OrgID", c.opts.Tenant)
+	}
+	switch {
+	case c.opts.BearerToken != "":
+		req.Header.Set("Authorization", "Bearer "+c.opts.BearerToken)
+	case c.opts.Username != "" || c.opts.Password != "":
+		req.SetBasicAuth(c.opts.Username, c.opts.Password)
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("prometheus query: %w", err)
@@ -67,6 +90,10 @@ func (c *Client) Query(ctx context.Context, query string, ts time.Time) ([]Sampl
 	}
 	if len(body) > maxResponse {
 		return nil, ErrResponseTooLarge
+	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		// Auth errors are often not JSON; say what to set, never what was sent.
+		return nil, fmt.Errorf("prometheus refused the query (HTTP %d): set TRIKOR_PROMETHEUS_TOKEN, or TRIKOR_PROMETHEUS_USERNAME and TRIKOR_PROMETHEUS_PASSWORD, and prometheus.tenant if it is multi-tenant", resp.StatusCode)
 	}
 	return decode(body, resp.StatusCode)
 }

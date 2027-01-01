@@ -23,7 +23,8 @@
       "min_coverage_pct": 80,
       "min_monthly_saving_usd": 5,
       "cpu_limits": "keep-ratio"
-    }
+    },
+    "metric_gaps": []
   },
   "savings": {
     "requested_resource_cost": {

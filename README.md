@@ -455,6 +455,8 @@ kube:
 prometheus:
   url: http://localhost:9090
   queryConcurrency: 4     # queries in flight per container (8 containers at a time); lower it for a busy Prometheus
+  selector: ""            # e.g. cluster="prod-1": added to every query, for a backend holding several clusters
+  tenant: ""              # X-Scope-OrgID for a multi-tenant Mimir or Cortex
 window: 14d
 namespaces:
   exclude: [kube-system, monitoring]
@@ -475,6 +477,39 @@ consolidation:
   skipNodesWithSystemPods: true   # Cluster Autoscaler's defaults; false for Karpenter
   skipNodesWithLocalStorage: true
 ```
+
+### Prometheus, Mimir, Grafana Cloud (and Grafana Alloy)
+
+trikor needs a Prometheus-compatible query API (`/api/v1/query`). A collector such as Grafana
+Alloy doesn't answer queries; point trikor at where it sends metrics:
+
+| Backend | `prometheus.url` | Also set |
+|---|---|---|
+| Prometheus | `http://prometheus:9090` | |
+| Mimir | `http://<mimir-nginx or query-frontend>/prometheus` | `tenant` if multi-tenant |
+| Grafana Cloud | `https://prometheus-prod-XX.grafana.net/api/prom` | `TRIKOR_PROMETHEUS_USERNAME` (instance ID), `TRIKOR_PROMETHEUS_PASSWORD` (a token with metrics:read) |
+| VictoriaMetrics | `http://vmselect:8481/select/<account>/prometheus` (cluster) or `http://vm:8428` | |
+| Thanos | the thanos-query service | |
+
+- **Credentials come from the environment only:** `TRIKOR_PROMETHEUS_TOKEN` (bearer), or
+  `TRIKOR_PROMETHEUS_USERNAME` and `TRIKOR_PROMETHEUS_PASSWORD` (basic). A URL with credentials in
+  it is refused, and so are credentials over plain `http` to anything but localhost (a
+  port-forward). In the chart: `prometheus.existingSecret`.
+- **Several clusters in one backend:** set `prometheus.selector` (e.g. `cluster="prod-1"`). It is
+  added to every series selector of every query; only label matchers are accepted.
+- **Dropped metrics are checked, not trusted.** Collectors often drop metrics by allowlist, and a
+  missing metric would read as zero. trikor first checks which metric families exist:
+  - no `container_cpu_usage_seconds_total` or `container_memory_working_set_bytes`: it stops;
+  - no CPU throttling metrics (`container_cpu_cfs_throttled_periods_total`,
+    `container_cpu_cfs_periods_total`): CPU requests are not reduced;
+  - no OOM-kill metrics (`kube_pod_container_status_restarts_total`,
+    `kube_pod_container_status_last_terminated_reason`): memory requests and limits are not
+    reduced;
+  - no `kube_pod_owner`: pods are matched by name alone.
+
+  Each gap is said in every output (`assumptions.metric_gaps` in json-v1, a warning line, the PR
+  body), and `verify` never calls a change verified without the metrics that would show its
+  regression.
 
 ### Choosing the usage window
 

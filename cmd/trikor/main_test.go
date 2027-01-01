@@ -2,13 +2,17 @@ package main
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/trikorai/trikor/internal/cli"
 	"github.com/trikorai/trikor/internal/collector/kube"
 	"github.com/trikorai/trikor/internal/explain"
 	"github.com/trikorai/trikor/internal/locator"
@@ -198,8 +202,39 @@ func TestCloneRepoAndMetrics(t *testing.T) {
 	if repo.Dir() == "" {
 		t.Error("empty clone dir")
 	}
-	if newMetrics("http://127.0.0.1:1", 4) == nil {
+	if newMetrics(cli.MetricsConfig{URL: "http://127.0.0.1:1", QueryConcurrency: 4}) == nil {
 		t.Error("nil metrics source")
+	}
+}
+
+// newMetrics wires the selector into every query and the tenant and credentials into every
+// request.
+func TestNewMetricsWiring(t *testing.T) {
+	var mu sync.Mutex
+	var queries, orgs, auths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		mu.Lock()
+		queries, orgs, auths = append(queries, r.Form.Get("query")), append(orgs, r.Header.Get("X-Scope-OrgID")), append(auths, r.Header.Get("Authorization"))
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[0,"3"]}]}}`))
+	}))
+	defer srv.Close()
+	src := newMetrics(cli.MetricsConfig{URL: srv.URL, QueryConcurrency: 2, Selector: `cluster="prod-1"`, Tenant: "team-a", BearerToken: "t0k"})
+	pf, ok := src.(cli.MetricsPreflight)
+	if !ok {
+		t.Fatal("the Prometheus source must check for missing metrics")
+	}
+	if missing, err := pf.MissingMetrics(context.Background()); err != nil || len(missing) != 0 {
+		t.Fatalf("missing %v, %v", missing, err)
+	}
+	if len(queries) == 0 {
+		t.Fatal("no queries")
+	}
+	for i, q := range queries {
+		if !strings.Contains(q, `{cluster="prod-1"}`) || orgs[i] != "team-a" || auths[i] != "Bearer t0k" {
+			t.Errorf("query %q, org %q, auth %q", q, orgs[i], auths[i])
+		}
 	}
 }
 

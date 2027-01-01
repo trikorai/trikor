@@ -43,10 +43,16 @@ spec:
                 {{- if .Values.prs.createPR }}
                 - --create-pr
                 {{- end }}
-              {{- with .Values.prs.existingSecret }}
+              {{- if or .Values.prs.existingSecret .Values.prometheus.existingSecret }}
               envFrom:
+                {{- with .Values.prs.existingSecret }}
                 - secretRef:
                     name: {{ . }}
+                {{- end }}
+                {{- with .Values.prometheus.existingSecret }}
+                - secretRef:
+                    name: {{ . }}
+                {{- end }}
               {{- end }}
               securityContext:
                 {{- toYaml .Values.securityContext | nindent 16 }}

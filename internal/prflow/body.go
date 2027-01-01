@@ -137,6 +137,9 @@ func Body(g Group, id string, a schema.Assumptions) string {
 	writeReceipts(&b, g)
 	b.WriteString("## Pricing assumptions\n\n")
 	writePricing(&b, a.Pricing)
+	for _, g := range a.MetricGaps {
+		fmt.Fprintf(&b, "- Metrics: %s.\n", g)
+	}
 	b.WriteString("- Cost = requests × replicas × 730 h/month × unit price. It is not usage and not your bill.\n\n")
 
 	fmt.Fprintf(&b, "## Risk and rollback\n\n- Usage window: %s; memory is never set below its observed peak; reductions are capped per PR.\n- Rollback: revert this PR — your GitOps tool will resync the previous values.\n- Validation: trikor rendered the change before and after and confirmed only these `resources` fields changed.\n\n",
@@ -335,12 +338,14 @@ func samePools(a, b *domain.Consolidation) bool {
 
 // guardText says in words what each receipt guard did.
 var guardText = map[string]string{
-	"max_reduction_per_pr":    "capped at the per-PR reduction limit, maxReductionPerPR",
-	"min_change":              "change too small to propose, minChangePct",
-	"min_value":               "raised to the policy minimum",
-	"throttled_no_reduction":  "not reduced: CPU throttled",
-	"oom_never_reduced":       "not reduced: OOM-killed in the window",
-	"hpa_memory_no_reduction": "not reduced: an HPA scales on memory",
+	"max_reduction_per_pr":          "capped at the per-PR reduction limit, maxReductionPerPR",
+	"min_change":                    "change too small to propose, minChangePct",
+	"min_value":                     "raised to the policy minimum",
+	"throttled_no_reduction":        "not reduced: CPU throttled",
+	"oom_never_reduced":             "not reduced: OOM-killed in the window",
+	"hpa_memory_no_reduction":       "not reduced: an HPA scales on memory",
+	"throttle_unknown_no_reduction": "not reduced: Prometheus has no CPU throttling metrics",
+	"oom_unknown_no_reduction":      "not reduced: Prometheus has no OOM-kill metrics",
 }
 
 func guardNote(guards []string) string {

@@ -6,6 +6,8 @@
 #   F2 Prometheus answers HTTP 500     F6 that RBAC without poddisruptionbudgets
 #   F3 Prometheus hangs (--timeout)    F7 that RBAC without cluster-wide pods
 #   F4 Kubernetes API unreachable      F8 Ctrl-C at random points during pr
+#   F9 a collector dropped the CPU throttling metrics (proxy): warned, CPU never reduced
+#   F10 tenant header, token and prometheus.selector reach every query (proxy)
 #
 # F5-F7 create a namespace, ServiceAccounts and ClusterRoles in the kind lab only (context
 # kind-gitsize) and delete them on exit. Needs the same lab and Prometheus as test/e2e/run.sh.
@@ -180,5 +182,69 @@ left=$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'trikor-*' -newer "$mark" ! -nam
 [ "$left" = 0 ] || fail "F8: $left temp dir(s) left behind"
 [ -z "$(git -C "$REPO" status --porcelain)" ] || fail "F8: the lab repo was modified"
 ok "F8 12 random Ctrl-Cs during pr ($interrupted interrupted): exits 0/130, no panic, no temp dirs, repo untouched"
+
+# F9 and F10: a proxy in front of the lab Prometheus. drop-throttle answers the throttling
+# metrics with nothing, as when a collector's allowlist drops them; every request is logged.
+cat > "$OUT/proxyprom.py" <<'EOF'
+import http.server, json, sys, urllib.parse, urllib.request
+port, upstream, mode, log = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        q = urllib.parse.parse_qs(body.decode()).get("query", [""])[0]
+        with open(log, "a") as f:
+            f.write(json.dumps({"query": q, "org": self.headers.get("X-Scope-OrgID"), "auth": self.headers.get("Authorization")}) + "\n")
+        if mode == "drop-throttle" and "container_cpu_cfs" in q:
+            out = b'{"status":"success","data":{"resultType":"vector","result":[]}}'
+        else:
+            req = urllib.request.Request(upstream + self.path, data=body, headers={"Content-Type": "application/x-www-form-urlencoded"})
+            out = urllib.request.urlopen(req, timeout=60).read()
+        self.send_response(200); self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out))); self.end_headers(); self.wfile.write(out)
+class S(http.server.ThreadingHTTPServer):
+    request_queue_size = 128
+    def handle_error(self, *a): pass
+S(("127.0.0.1", port), H).serve_forever()
+EOF
+python3 -I "$OUT/proxyprom.py" 19095 "$PROM" drop-throttle "$OUT/f9.log" & SRV=$!; disown "$SRV"
+sleep 1
+run f9 recommend "${base[@]}" --prometheus http://127.0.0.1:19095 -o json-v1 --confidence low --min-saving 0
+kill "$SRV"; SRV=
+python3 -I - "$OUT/f9.txt" > "$OUT/f9.check" <<'EOF' || fail "F9: throttling metrics dropped (f9.check)"
+import json, sys
+d = json.load(open(sys.argv[1]))
+gaps = d["assumptions"]["metric_gaps"]
+assert any("no CPU throttling metrics" in g for g in gaps), gaps
+cut = [r["workload"]["name"] for r in d["recommendations"] for c in r["containers"]
+       if c["proposed"]["cpu_request_millicores"] < c["current"]["cpu_request_millicores"]]
+assert not cut, "CPU reduced without throttling data: %s" % cut
+print(len(d["recommendations"]))
+EOF
+[ "$(code f9)" = 0 ] || fail "F9: exit $(code f9)"
+# Control: the same run with every metric must cut CPU somewhere, or F9 proves nothing.
+run f9c recommend "${base[@]}" --prometheus "$PROM" -o json-v1 --confidence low --min-saving 0
+cuts=$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(sum(1 for r in d["recommendations"] for c in r["containers"] if c["proposed"]["cpu_request_millicores"] < c["current"]["cpu_request_millicores"]))' "$OUT/f9c.txt")
+[ "$cuts" -gt 0 ] || fail "F9 control: no CPU cut even with every metric (f9c.txt): the check would pass vacuously"
+ok "F9 throttling metrics dropped: said in metric_gaps, no CPU request reduced (control with every metric: $cuts CPU cut(s))"
+
+printf 'kube:\n  allowedContexts: [kind-gitsize]\nprometheus:\n  selector: namespace!="trikor-none"\n  tenant: lab-tenant\n' > "$OUT/f10.yaml"
+python3 -I "$OUT/proxyprom.py" 19096 "$PROM" pass "$OUT/f10.log" & SRV=$!; disown "$SRV"
+sleep 1
+set +e
+TRIKOR_PROMETHEUS_TOKEN=lab-token "$G" recommend --config "$OUT/f10.yaml" "${base[@]}" --prometheus http://127.0.0.1:19096 > "$OUT/f10.txt" 2>&1
+echo $? > "$OUT/f10.code"
+set -e
+kill "$SRV"; SRV=
+[ "$(code f10)" = 0 ] || fail "F10: exit $(code f10) (f10.txt)"
+python3 -I - "$OUT/f10.log" <<'EOF' || fail "F10: headers or selector missing (f10.log)"
+import json, sys
+reqs = [json.loads(l) for l in open(sys.argv[1])]
+assert reqs, "no requests"
+for r in reqs:
+    assert r["org"] == "lab-tenant" and r["auth"] == "Bearer lab-token", r
+    assert 'namespace!="trikor-none"' in r["query"], r["query"]
+EOF
+ok "F10 tenant, token and prometheus.selector on every query ($(wc -l < "$OUT/f10.log" | tr -d ' ') requests)"
 
 echo "e2e-faults: $pass checks passed (outputs in $OUT)"

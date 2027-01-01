@@ -109,27 +109,45 @@ func TestEvaluate(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			v := Evaluate(baseline(), tt.live, opts())
-			w := v.Workloads[0]
-			if w.Status != tt.wantStatus || v.Result != tt.wantResult {
-				t.Fatalf("status %s result %s, want %s %s (%s)", w.Status, v.Result, tt.wantStatus, tt.wantResult, w.Reason)
-			}
-			var rules []string
-			for _, f := range w.Findings {
-				rules = append(rules, f.Severity+":"+f.Rule)
-			}
-			if strings.Join(rules, ",") != strings.Join(tt.wantRules, ",") {
-				t.Errorf("findings = %v, want %v", rules, tt.wantRules)
-			}
-			if !strings.Contains(w.Reason, tt.reason) {
-				t.Errorf("reason = %q, want %q", w.Reason, tt.reason)
-			}
-			if strings.Contains(w.Reason, "NaN%") {
-				t.Errorf("literal NaN%% leaked into reason = %q", w.Reason)
-			}
-			if (w.Rollback != nil) != (w.Status == Regressed) {
-				t.Errorf("rollback = %+v for status %s", w.Rollback, w.Status)
-			}
+			checkEvaluate(t, v, tt.wantStatus, tt.wantResult, tt.wantRules, tt.reason)
 		})
+	}
+}
+
+// A healthy change is not verified when Prometheus lacks the metrics that would show its
+// regression (Options.Unobserved); an observed regression still counts.
+func TestEvaluateUnobserved(t *testing.T) {
+	o := opts()
+	o.Unobserved = []string{"Prometheus has no OOM-kill metrics"}
+	v := Evaluate(baseline(), liveWith(expect, healthy()), o)
+	checkEvaluate(t, v, InsufficientData, "inconclusive", nil, "Prometheus has no OOM-kill metrics")
+	throttled := healthy()
+	throttled.CPUThrottlePct = 0.12
+	v = Evaluate(baseline(), liveWith(expect, throttled), o)
+	checkEvaluate(t, v, Regressed, Regressed, []string{"error:cpu-throttling"}, "regressed")
+}
+
+func checkEvaluate(t *testing.T, v schema.Verification, wantStatus, wantResult string, wantRules []string, reason string) {
+	t.Helper()
+	w := v.Workloads[0]
+	if w.Status != wantStatus || v.Result != wantResult {
+		t.Fatalf("status %s result %s, want %s %s (%s)", w.Status, v.Result, wantStatus, wantResult, w.Reason)
+	}
+	var rules []string
+	for _, f := range w.Findings {
+		rules = append(rules, f.Severity+":"+f.Rule)
+	}
+	if strings.Join(rules, ",") != strings.Join(wantRules, ",") {
+		t.Errorf("findings = %v, want %v", rules, wantRules)
+	}
+	if !strings.Contains(w.Reason, reason) {
+		t.Errorf("reason = %q, want %q", w.Reason, reason)
+	}
+	if strings.Contains(w.Reason, "NaN%") {
+		t.Errorf("literal NaN%% leaked into reason = %q", w.Reason)
+	}
+	if (w.Rollback != nil) != (w.Status == Regressed) {
+		t.Errorf("rollback = %+v for status %s", w.Rollback, w.Status)
 	}
 }
 

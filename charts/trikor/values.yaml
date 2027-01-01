@@ -10,6 +10,14 @@ clusterName: in-cluster
 # Prometheus that has cAdvisor + kube-state-metrics data (kube-prometheus-stack works as-is).
 prometheus:
   url: http://prometheus-operated.monitoring.svc:9090
+  # Label matchers added to every query, for a backend that holds several clusters (Mimir,
+  # Thanos, Grafana Cloud), e.g. 'cluster="prod-1"'. "" = none.
+  selector: ""
+  # X-Scope-OrgID for a multi-tenant Mimir or Cortex. "" = none.
+  tenant: ""
+  # Secret with TRIKOR_PROMETHEUS_TOKEN, or TRIKOR_PROMETHEUS_USERNAME and
+  # TRIKOR_PROMETHEUS_PASSWORD (Grafana Cloud: instance ID and token). "" = no auth.
+  existingSecret: ""
 
 # Usage window for recommendations. Shorter windows mean less evidence (and lower confidence).
 window: 14d

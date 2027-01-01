@@ -182,6 +182,43 @@ func TestRecommend(t *testing.T) {
 			wantReason: "throttling data unavailable",
 		},
 		{
+			// The throttling metrics are missing from Prometheus (e.g. dropped by a collector's
+			// allowlist): throttling is unknown for every container, so it counts as throttled.
+			name: "throttling metrics missing: CPU not reduced, memory still is",
+			mutate: func(_ *domain.Workload, _ map[string]domain.UsageStats, p *Policy) {
+				p.ThrottleUnknown, p.MinMonthlySaving = true, 0 // memory alone saves $2.92
+			},
+			want:       domain.Resources{CPURequestMilli: 1000, CPULimitMilli: 2000, MemRequestBytes: 512 * mi, MemLimitBytes: 512 * mi},
+			wantConf:   domain.Medium,
+			wantReason: "throttling metrics missing from Prometheus",
+		},
+		{
+			// OOM kills cannot be seen: neither the memory request nor its limit is lowered.
+			name: "OOM-kill metrics missing: memory request and limit not reduced, CPU still is",
+			mutate: func(_ *domain.Workload, _ map[string]domain.UsageStats, p *Policy) {
+				p.OOMUnknown = true
+			},
+			want:       domain.Resources{CPURequestMilli: 500, CPULimitMilli: 2000, MemRequestBytes: gi, MemLimitBytes: gi},
+			wantReason: "OOM-kill metrics missing from Prometheus",
+		},
+		{
+			name: "both missing: nothing to reduce",
+			mutate: func(_ *domain.Workload, _ map[string]domain.UsageStats, p *Policy) {
+				p.ThrottleUnknown, p.OOMUnknown = true, true
+			},
+			wantSkip: "no meaningful change",
+		},
+		{
+			// An increase is still proposed: the guards only stop reductions.
+			name: "metrics missing never block an increase",
+			mutate: func(w *domain.Workload, _ map[string]domain.UsageStats, p *Policy) {
+				p.ThrottleUnknown, p.OOMUnknown = true, true
+				w.Containers[0].Current = domain.Resources{CPURequestMilli: 100, MemRequestBytes: 128 * mi, MemLimitBytes: 128 * mi}
+			},
+			want:     domain.Resources{CPURequestMilli: 230, MemRequestBytes: 384 * mi, MemLimitBytes: 384 * mi},
+			wantConf: domain.Medium,
+		},
+		{
 			// No CPU limit in Git, yet throttled (e.g. a LimitRange injects one into the pods): a new
 			// limit at the request would throttle it harder, so match-request adds none.
 			name: "throttled without a CPU limit: match-request adds no limit",

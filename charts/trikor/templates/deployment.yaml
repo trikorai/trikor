@@ -38,6 +38,11 @@ spec:
             - --interval={{ .Values.serve.interval }}
             - --scan-timeout={{ .Values.serve.scanTimeout }}
             - --cluster-name={{ .Values.clusterName }}
+          {{- with .Values.prometheus.existingSecret }}
+          envFrom:
+            - secretRef:
+                name: {{ . }}
+          {{- end }}
           ports:
             - name: http
               containerPort: {{ .Values.serve.port }}

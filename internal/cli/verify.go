@@ -189,6 +189,7 @@ func verifyDoc(ctx context.Context, deps Deps, sf scanFlags, configPath string, 
 	v := verify.Evaluate(b, liveWorkloads(d, policies, sf.kubeContext), verify.Options{
 		Window: window, WindowNotes: notes, Now: now,
 		MinCoverage: policies.base.MinCoverage, ThrottleThreshold: policies.base.ThrottleThreshold,
+		Unobserved: d.unobserved(),
 	})
 	return v, d, policies, nil
 }

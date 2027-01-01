@@ -25,12 +25,18 @@ type Policy struct {
 	MinMonthlySaving  float64 // USD; reductions saving less are skipped
 	MinChangePct      float64 // reductions smaller than this fraction are dropped as noise
 	ThrottleThreshold float64 // CPU throttling above this never reduces CPU
-	MinCPUMilli       int64
-	RoundCPUMilli     int64
-	MinMemBytes       int64
-	RoundMemBytes     int64
-	ReportOnly        bool   // compute and report, never open a PR (e.g. the gpu profile)
-	Profile           string // applied profile names, set by Profiles.PolicyFor ("stateful+jvm")
+	// ThrottleUnknown: Prometheus has no CPU throttling metrics at all (a collector may drop
+	// them), so no container's throttling is known: each counts as throttled (fails closed).
+	ThrottleUnknown bool
+	// OOMUnknown: Prometheus has no OOM-kill metrics (kube-state-metrics' restarts or last
+	// termination reason), so memory requests and limits are never reduced (fails closed).
+	OOMUnknown    bool
+	MinCPUMilli   int64
+	RoundCPUMilli int64
+	MinMemBytes   int64
+	RoundMemBytes int64
+	ReportOnly    bool   // compute and report, never open a PR (e.g. the gpu profile)
+	Profile       string // applied profile names, set by Profiles.PolicyFor ("stateful+jvm")
 	// MissingRequests: "propose" suggests requests for containers that have none (no request and
 	// no limit for that resource); anything else (default "leave") keeps them as they are.
 	MissingRequests string
@@ -262,7 +268,7 @@ func recommendContainer(c domain.Container, u domain.UsageStats, p Policy, w dom
 		admitted: c.PodRequests,
 		rec:      domain.ContainerRec{Container: c.Name, Current: cur, Proposed: cur, Usage: u, Receipt: &domain.Receipt{}},
 		// Written as !(x <= t) so a NaN throttle fraction counts as throttled (fail closed).
-		throttled: !(u.CPUThrottlePct <= p.ThrottleThreshold),
+		throttled: !(u.CPUThrottlePct <= p.ThrottleThreshold) || p.ThrottleUnknown,
 		oom:       u.OOMKills > 0,
 	}
 	o.recommendCPU(u, p)
@@ -299,11 +305,16 @@ func (o *containerOutcome) recommendCPU(u domain.UsageStats, p Policy) {
 		rc.Guards = append(rc.Guards, "min_value")
 	}
 	if o.throttled && target < cur.CPURequestMilli {
-		rc.Guards = append(rc.Guards, "throttled_no_reduction")
 		target = cur.CPURequestMilli
-		if math.IsNaN(u.CPUThrottlePct) {
+		switch {
+		case p.ThrottleUnknown:
+			rc.Guards = append(rc.Guards, "throttle_unknown_no_reduction")
+			o.addReason("cpu: throttling metrics missing from Prometheus (container_cpu_cfs_*; treated as throttled) — request not reduced")
+		case math.IsNaN(u.CPUThrottlePct):
+			rc.Guards = append(rc.Guards, "throttled_no_reduction")
 			o.addReason("cpu: throttling data unavailable (treated as throttled) — request not reduced")
-		} else {
+		default:
+			rc.Guards = append(rc.Guards, "throttled_no_reduction")
 			o.addReason("cpu: throttled %.1f%% of periods (> %.0f%%) — request not reduced", u.CPUThrottlePct*100, p.ThrottleThreshold*100)
 		}
 	} else {
@@ -328,7 +339,9 @@ func (o *containerOutcome) recommendCPU(u domain.UsageStats, p Policy) {
 	} else if done := o.cpuLimitByPolicy(u, p); done {
 		return
 	}
-	if o.throttled && cur.CPULimitMilli > 0 {
+	// Raised only on measured throttling: with the metrics missing it is a guess, and a guess
+	// keeps the limit as it is rather than changing it.
+	if o.throttled && !p.ThrottleUnknown && cur.CPULimitMilli > 0 {
 		raised := roundUp(ceilMul(max(cur.CPULimitMilli, u.CPUMaxMilli), throttleLimitFactor), p.RoundCPUMilli)
 		if raised > prop.CPULimitMilli {
 			prop.CPULimitMilli = raised
@@ -418,6 +431,11 @@ func (o *containerOutcome) recommendMemory(u domain.UsageStats, p Policy, w doma
 		o.addReason("memory: p99 %s, max %s, +%.0f%% headroom → %s (was %s)",
 			fmtMem(u.MemP99Bytes), fmtMem(u.MemMaxBytes), p.MemHeadroom*100, fmtMem(target), fmtMem(cur.MemRequestBytes))
 	}
+	if p.OOMUnknown && target < cur.MemRequestBytes {
+		rc.Guards = append(rc.Guards, "oom_unknown_no_reduction")
+		target = cur.MemRequestBytes
+		o.addReason("memory: OOM-kill metrics missing from Prometheus (kube-state-metrics) — request and limit not reduced")
+	}
 	scaled := memoryScaled(w)
 	if scaled && target < cur.MemRequestBytes {
 		rc.Guards = append(rc.Guards, "hpa_memory_no_reduction")
@@ -432,7 +450,7 @@ func (o *containerOutcome) recommendMemory(u domain.UsageStats, p Policy, w doma
 	// outgrew the request, so the headroom above it is kept for this PR.
 	switch {
 	case cur.MemLimitBytes == 0:
-	case o.oom, scaled:
+	case o.oom, scaled, p.OOMUnknown:
 		prop.MemLimitBytes = max(cur.MemLimitBytes, prop.MemRequestBytes)
 	case prop.MemRequestBytes > cur.MemRequestBytes:
 		prop.MemLimitBytes = max(cur.MemLimitBytes, prop.MemRequestBytes)

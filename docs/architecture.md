@@ -820,6 +820,8 @@ reshapes recommender numbers (totals are sums).
 ```yaml
 prometheus:
   url: http://localhost:9090
+  selector: ""               # label matchers added to every query (prom.WithSelector), e.g. cluster="prod-1"
+  tenant: ""                 # X-Scope-OrgID; credentials only from TRIKOR_PROMETHEUS_TOKEN / _USERNAME + _PASSWORD
 window: 14d
 namespaces:
   exclude: [kube-system, monitoring]

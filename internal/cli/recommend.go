@@ -87,7 +87,13 @@ func runRecommend(cmd *cobra.Command, deps Deps, fl *recommendFlags) error {
 	if fl.output == "json" { // the legacy list stays a bare JSON array
 		return nil
 	}
-	return writeNodesLine(cmd.OutOrStdout(), nodes)
+	if err := writeNodesLine(cmd.OutOrStdout(), nodes); err != nil {
+		return err
+	}
+	var warn bytes.Buffer
+	writeWarnings(&warn, d.metricGaps)
+	_, err = cmd.OutOrStdout().Write(warn.Bytes())
+	return err
 }
 
 // applied keeps the recommendations a PR would apply (not skipped, not report-only).
@@ -231,6 +237,7 @@ func recommendAll(d *clusterData, s policySet) []domain.Recommendation {
 		cpu, mem := d.ratesFor(w.Ref)
 		p := s.forWorkload(w)
 		p.Now, p.Window = d.scannedAt, d.window // age guard: one clock reading per scan
+		p.ThrottleUnknown, p.OOMUnknown = d.metricsUnknown()
 		rec := recommender.Recommend(w, usage[w.Ref], p, recommender.Rates{CPUCoreHour: cpu, MemGiBHour: mem})
 		rec.Allocation = d.allocation(w) // grouping only: never changes a number
 		out = append(out, rec)

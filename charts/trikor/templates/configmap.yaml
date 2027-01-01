@@ -8,6 +8,12 @@ data:
   .trikor.yaml: |
     prometheus:
       url: {{ required "prometheus.url is required" .Values.prometheus.url | quote }}
+      {{- with .Values.prometheus.selector }}
+      selector: {{ . | quote }}
+      {{- end }}
+      {{- with .Values.prometheus.tenant }}
+      tenant: {{ . | quote }}
+      {{- end }}
     window: {{ .Values.window | quote }}
     namespaces:
       {{- toYaml .Values.namespaces | nindent 6 }}
